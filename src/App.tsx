@@ -105,10 +105,12 @@ import {
   extractKyujinViaServer,
   extractNormalizedKyujinConditions,
   extractNormalizedMendanInfo,
+  extractPlainTextFromLocalDocumentFile,
   extractRirekishoTextFromLocalFile,
   extractRirekishoViaServer,
   findDuplicateCandidate,
   formatAnonymousJobCodeBadge,
+  formatFriendlyAiError,
   formatPublicArea,
   generateDeterministicShortJobCode,
   getEffectiveProposedCompany,
@@ -133,6 +135,7 @@ import {
   parseExcelFileToKyujinEntries,
   parseFlexibleDateToTimestamp,
   parseRawKyujinTextFallback,
+  parseStructuredRirekishoFromText,
   recognizeCandidateImageWithTesseract,
   sanitizeJobDescriptionForCandidate,
   sanitizeOvertimeHoursText,
@@ -2111,56 +2114,49 @@ export default function App() {
     sourceFileName?: string
   ) => {
     if (!extracted || typeof extracted !== 'object') return 0;
+
+    const scalarMappings: Array<[string[], keyof RirekishoDraft]> = [
+      [['furigana'], 'furigana'],
+      [['fullName', 'name'], 'fullName'],
+      [['birthDate'], 'birthDate'],
+      [['gender'], 'gender'],
+      [['postalCode'], 'postalCode'],
+      [['address'], 'address'],
+      [['phone'], 'phone'],
+      [['email'], 'email'],
+      [['nationality'], 'nationality'],
+      [['visaExpiry'], 'visaExpiry'],
+      [['visaType', 'visaStatus'], 'visaStatus'],
+      [['nativeLanguage'], 'nativeLanguage'],
+      [['spokenLanguages', 'availableLanguages'], 'availableLanguages'],
+      [['speakingLevel', 'caSpeaking'], 'caSpeaking'],
+      [['listeningLevel', 'caListening'], 'caListening'],
+      [['motivation'], 'motivation'],
+      [['selfPr'], 'selfPr'],
+      [['allergies', 'allergy'], 'allergy'],
+      [['dependentsCount'], 'dependentsCount'],
+      [['hasSpouse', 'spouse'], 'spouse'],
+      [['spouseSupportObligation', 'spouseSupport'], 'spouseSupport'],
+      [['wishes', 'personalRequests'], 'personalRequests'],
+    ];
+
+    const resolvedScalars: Partial<Record<keyof RirekishoDraft, string>> = {};
     let filledCount = 0;
 
-    setRirekishoModal((prev) => {
-      if (!prev) return prev;
-      const d: RirekishoDraft = { ...prev.draft };
-
-      const mapScalar = (srcKeys: string[], targetKey: keyof RirekishoDraft) => {
-        for (const k of srcKeys) {
-          const v = extracted[k];
-          if (typeof v === 'string' && v.trim()) {
-            (d[targetKey] as string) = v.trim();
-            filledCount += 1;
-            return;
-          }
+    for (const [srcKeys, targetKey] of scalarMappings) {
+      for (const k of srcKeys) {
+        const v = extracted[k];
+        if (typeof v === 'string' && v.trim()) {
+          resolvedScalars[targetKey] = v.trim();
+          filledCount += 1;
+          break;
         }
-      };
-
-      mapScalar(['furigana'], 'furigana');
-      mapScalar(['fullName', 'name'], 'fullName');
-      mapScalar(['birthDate'], 'birthDate');
-      mapScalar(['gender'], 'gender');
-      mapScalar(['postalCode'], 'postalCode');
-      mapScalar(['address'], 'address');
-      mapScalar(['phone'], 'phone');
-      mapScalar(['email'], 'email');
-      mapScalar(['nationality'], 'nationality');
-      mapScalar(['visaExpiry'], 'visaExpiry');
-      mapScalar(['visaType', 'visaStatus'], 'visaStatus');
-      mapScalar(['nativeLanguage'], 'nativeLanguage');
-      mapScalar(['spokenLanguages', 'availableLanguages'], 'availableLanguages');
-      mapScalar(['speakingLevel', 'caSpeaking'], 'caSpeaking');
-      mapScalar(['listeningLevel', 'caListening'], 'caListening');
-      mapScalar(['motivation'], 'motivation');
-      mapScalar(['selfPr'], 'selfPr');
-      mapScalar(['allergies', 'allergy'], 'allergy');
-      mapScalar(['dependentsCount'], 'dependentsCount');
-      mapScalar(['hasSpouse', 'spouse'], 'spouse');
-      mapScalar(['spouseSupportObligation', 'spouseSupport'], 'spouseSupport');
-      mapScalar(['wishes', 'personalRequests'], 'personalRequests');
-
-      if (d.birthDate) {
-        const autoAge = calcJapaneseAgeFromBirthDate(d.birthDate);
-        if (autoAge) d.age = autoAge;
       }
+    }
 
-      const mapRows = (
-        arr: unknown,
-        targetKey: 'educationRows' | 'workRows' | 'licenseRows'
-      ) => {
-        if (!Array.isArray(arr)) return;
+    const extractCleanRows = (...candidates: unknown[]) => {
+      for (const arr of candidates) {
+        if (!Array.isArray(arr)) continue;
         const cleanRows = arr
           .map((item) => {
             const obj = (item || {}) as Record<string, unknown>;
@@ -2171,15 +2167,39 @@ export default function App() {
             };
           })
           .filter((r) => r.year || r.month || r.content);
-        if (cleanRows.length > 0) {
-          d[targetKey] = cleanRows;
-          filledCount += cleanRows.length;
-        }
-      };
+        if (cleanRows.length > 0) return cleanRows;
+      }
+      return null;
+    };
 
-      mapRows(extracted.educationList, 'educationRows');
-      mapRows(extracted.workHistoryList, 'workRows');
-      mapRows(extracted.qualificationsList, 'licenseRows');
+    const nextEduRows = extractCleanRows(extracted.educationList, extracted.educationRows);
+    const nextWorkRows = extractCleanRows(extracted.workHistoryList, extracted.workRows);
+    const nextLicenseRows = extractCleanRows(
+      extracted.qualificationsList,
+      extracted.licenseRows
+    );
+
+    if (nextEduRows) filledCount += nextEduRows.length;
+    if (nextWorkRows) filledCount += nextWorkRows.length;
+    if (nextLicenseRows) filledCount += nextLicenseRows.length;
+
+    if (filledCount === 0 && !sourceFileName) return 0;
+
+    setRirekishoModal((prev) => {
+      if (!prev) return prev;
+      const d: RirekishoDraft = { ...prev.draft };
+      for (const [k, v] of Object.entries(resolvedScalars)) {
+        if (typeof v === 'string' && v) {
+          (d[k as keyof RirekishoDraft] as string) = v;
+        }
+      }
+      if (d.birthDate) {
+        const autoAge = calcJapaneseAgeFromBirthDate(d.birthDate);
+        if (autoAge) d.age = autoAge;
+      }
+      if (nextEduRows) d.educationRows = nextEduRows;
+      if (nextWorkRows) d.workRows = nextWorkRows;
+      if (nextLicenseRows) d.licenseRows = nextLicenseRows;
 
       return {
         ...prev,
@@ -2197,23 +2217,60 @@ export default function App() {
     setIsParsingRirekisho(true);
     setRirekishoStatusBanner({
       type: 'loading',
-      text: `⏳ Đang đọc và phân tích "${file.name}" để điền vào mẫu Rirekisho 2 cột...`,
+      text:
+        uiLang === 'jp'
+          ? `⏳ 「${file.name}」を読み込み、履歴書フォームへ反映しています...`
+          : `⏳ Đang đọc và phân tích "${file.name}" để điền vào mẫu Rirekisho 2 cột...`,
     });
+
+    const lowerName = file.name.toLowerCase();
+    const isLocalStructuredFile =
+      lowerName.endsWith('.xlsx') ||
+      lowerName.endsWith('.xls') ||
+      lowerName.endsWith('.docx') ||
+      lowerName.endsWith('.csv') ||
+      lowerName.endsWith('.txt') ||
+      file.type.startsWith('text/');
 
     let extractedTextFallback = '';
     try {
-      const token = await getFirebaseIdToken();
       const partsPayload = await extractRirekishoTextFromLocalFile(file);
       extractedTextFallback = partsPayload
         .map((p) => p.text || '')
         .filter(Boolean)
         .join('\n');
 
+      // 1. Read Excel/Word/CSV/TXT locally first to avoid burning Gemini API quota
+      if (isLocalStructuredFile && extractedTextFallback.trim()) {
+        const localStructured = parseStructuredRirekishoFromText(
+          extractedTextFallback,
+          rirekishoModal.person
+        );
+        if (localStructured.filledFieldCount >= 4) {
+          const localFilled = applyExtractedRirekishoToDraft(
+            localStructured.extracted,
+            file.name
+          );
+          const localOkMsg =
+            uiLang === 'jp'
+              ? `✅ 「${file.name}」から${localFilled}項目をブラウザ上で直接読み取りました（API回数消費なし）。`
+              : `✅ Đã đọc trực tiếp ${localFilled} mục từ "${file.name}" ngay trên trình duyệt (không tốn lượt AI)!`;
+          setRirekishoStatusBanner({ type: 'success', text: localOkMsg });
+          showToast(localOkMsg);
+          return;
+        }
+      }
+
+      // 2. Call Gemini API when file is PDF/image or unstructured local file with < 4 matched fields
       try {
+        const token = await getFirebaseIdToken();
         const extracted = await extractRirekishoViaServer(partsPayload, token);
         const filledCount = applyExtractedRirekishoToDraft(extracted, file.name);
         if (filledCount > 0) {
-          const msg = `✅ Đã bóc tách ${filledCount} mục từ "${file.name}" và tự động lưu vào Sơ yếu lý lịch 2 cột!`;
+          const msg =
+            uiLang === 'jp'
+              ? `✅ 「${file.name}」から${filledCount}項目を自動抽出し、履歴書に反映しました！`
+              : `✅ Đã bóc tách ${filledCount} mục từ "${file.name}" và tự động lưu vào Sơ yếu lý lịch 2 cột!`;
           setRirekishoStatusBanner({ type: 'success', text: msg });
           showToast(msg);
           return;
@@ -2228,11 +2285,11 @@ export default function App() {
             localParsed as Record<string, unknown>,
             file.name
           );
-          const reason =
-            aiErr instanceof Error && aiErr.message.includes('GEMINI_API_KEY')
-              ? 'Chưa cấu hình GEMINI_API_KEY trên máy chủ'
-              : 'AI tạm gián đoạn';
-          const fallbackMsg = `ℹ️ ${reason} — Đã tự động điền ${localFilled} mục cơ bản từ nội dung văn bản của "${file.name}". Vui lòng kiểm tra và bổ sung thêm nếu cần.`;
+          const friendlyReason = formatFriendlyAiError(aiErr, uiLang);
+          const fallbackMsg =
+            uiLang === 'jp'
+              ? `ℹ️ ${friendlyReason} — 「${file.name}」のテキストから${localFilled}項目をローカル補完しました。必要に応じて手修正してください。`
+              : `ℹ️ ${friendlyReason} — Đã tự động điền ${localFilled} mục từ nội dung "${file.name}" bằng bộ đọc cục bộ.`;
           setRirekishoStatusBanner({ type: 'success', text: fallbackMsg });
           showToast(fallbackMsg);
           return;
@@ -2250,19 +2307,26 @@ export default function App() {
           file.name
         );
         if (localFilled > 0) {
-          const msg = `✅ Đã trích xuất ${localFilled} mục từ văn bản "${file.name}" vào Rirekisho!`;
+          const msg =
+            uiLang === 'jp'
+              ? `✅ 「${file.name}」から${localFilled}項目を抽出して反映しました！`
+              : `✅ Đã trích xuất ${localFilled} mục từ văn bản "${file.name}" vào Rirekisho!`;
           setRirekishoStatusBanner({ type: 'success', text: msg });
           showToast(msg);
           return;
         }
       }
 
-      const warnMsg = `⚠️ Không tìm thấy mục Rirekisho rõ ràng trong "${file.name}". Bạn có thể kiểm tra và chỉnh sửa trực tiếp bên dưới.`;
+      const warnMsg =
+        uiLang === 'jp'
+          ? `⚠️ 「${file.name}」から履歴書項目を検出できませんでした。手入力または別形式（Excel/Word）をお試しください。`
+          : `⚠️ Không tìm thấy mục Rirekisho rõ ràng trong "${file.name}". Bạn có thể kiểm tra và chỉnh sửa trực tiếp bên dưới.`;
       setRirekishoStatusBanner({ type: 'error', text: warnMsg });
       showToast(warnMsg);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Vui lòng kiểm tra lại định dạng file';
-      const errMsg = `❌ Lỗi đọc file: ${message}`;
+      const friendly = formatFriendlyAiError(err, uiLang);
+      const errMsg =
+        uiLang === 'jp' ? `❌ ファイル読込エラー: ${friendly}` : `❌ Lỗi đọc file: ${friendly}`;
       setRirekishoStatusBanner({ type: 'error', text: errMsg });
       showToast(errMsg);
     } finally {
@@ -2275,7 +2339,10 @@ export default function App() {
     if (!rirekishoModal) return;
     const text = String(rirekishoChatInput || '').trim();
     if (!text) {
-      const warn = '⚠️ Vui lòng dán nội dung chat / ghi chú phỏng vấn của ứng viên trước khi tạo';
+      const warn =
+        uiLang === 'jp'
+          ? '⚠️ 作成前にチャット内容や面談メモを貼り付けてください'
+          : '⚠️ Vui lòng dán nội dung chat / ghi chú phỏng vấn của ứng viên trước khi tạo';
       setRirekishoStatusBanner({ type: 'error', text: warn });
       showToast(warn);
       return;
@@ -2284,7 +2351,10 @@ export default function App() {
     setIsParsingRirekisho(true);
     setRirekishoStatusBanner({
       type: 'loading',
-      text: '⏳ Đang phân tích lịch sử chat & hồ sơ để điền Rirekisho 2 cột...',
+      text:
+        uiLang === 'jp'
+          ? '⏳ チャット履歴とプロフィールを解析して履歴書へ入力中...'
+          : '⏳ Đang phân tích lịch sử chat & hồ sơ để điền Rirekisho 2 cột...',
     });
 
     const p = rirekishoModal.person || {};
@@ -2304,24 +2374,30 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
       const filledCount = applyExtractedRirekishoToDraft(extracted);
       if (filledCount > 0) {
-        const okMsg = `✨ AI đã trích xuất ${filledCount} mục từ nội dung chat vào Sơ yếu lý lịch 2 cột!`;
+        const okMsg =
+          uiLang === 'jp'
+            ? `✨ チャット内容から${filledCount}項目を履歴書へ自動反映しました！`
+            : `✨ AI đã trích xuất ${filledCount} mục từ nội dung chat vào Sơ yếu lý lịch 2 cột!`;
         setRirekishoStatusBanner({ type: 'success', text: okMsg });
         showToast(okMsg);
       } else {
         const localParsed = buildRirekishoFallbackFromText(text, p);
         const localFilled = applyExtractedRirekishoToDraft(localParsed as Record<string, unknown>);
-        const okMsg = `✅ Đã điền ${localFilled} mục từ hồ sơ & nội dung chat bằng bộ tách nhanh!`;
+        const okMsg =
+          uiLang === 'jp'
+            ? `✅ ローカル解析により${localFilled}項目を入力しました！`
+            : `✅ Đã điền ${localFilled} mục từ hồ sơ & nội dung chat bằng bộ tách nhanh!`;
         setRirekishoStatusBanner({ type: 'success', text: okMsg });
         showToast(okMsg);
       }
     } catch (err) {
       const localParsed = buildRirekishoFallbackFromText(text, p);
       const localFilled = applyExtractedRirekishoToDraft(localParsed as Record<string, unknown>);
-      const reason =
-        err instanceof Error && err.message.includes('GEMINI_API_KEY')
-          ? 'Chưa cấu hình GEMINI_API_KEY trên máy chủ'
-          : 'Kết nối AI tạm gián đoạn';
-      const fallbackMsg = `ℹ️ ${reason} — Đã tự động điền ${localFilled} mục từ hồ sơ & đoạn chat bằng bộ trích xuất cục bộ. Bạn có thể chỉnh sửa trực tiếp ngay bên dưới.`;
+      const friendlyReason = formatFriendlyAiError(err, uiLang);
+      const fallbackMsg =
+        uiLang === 'jp'
+          ? `ℹ️ ${friendlyReason} — ローカル解析で${localFilled}項目を自動入力しました。下欄で調整できます。`
+          : `ℹ️ ${friendlyReason} — Đã tự động điền ${localFilled} mục từ hồ sơ & đoạn chat bằng bộ trích xuất cục bộ.`;
       setRirekishoStatusBanner({ type: 'success', text: fallbackMsg });
       showToast(fallbackMsg);
     } finally {
@@ -3943,6 +4019,30 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     };
   };
 
+  const countParsedCandidateFields = (parsed: Partial<Candidate>) => {
+    const keys: Array<keyof Candidate> = [
+      'name',
+      'fbName',
+      'nationality',
+      'jlpt',
+      'desiredIndustry',
+      'desiredArea',
+      'visaStatus',
+      'visaExpiry',
+      'phone',
+      'email',
+      'birthDate',
+      'passedExam',
+      'japanExperience',
+      'salaryExpectation',
+      'startDate',
+    ];
+    return keys.filter((k) => {
+      const v = parsed[k];
+      return typeof v === 'string' && v.trim() !== '' && v.trim() !== '要確認';
+    }).length;
+  };
+
   const runCandidateExtraction = async (options?: {
     imagePayload?: {
       mimeType: string;
@@ -3951,6 +4051,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       fileName: string;
     } | null;
     rawTextOverride?: string;
+    skipAiIfLocalStructured?: boolean;
   }) => {
     if (!editingPerson) return;
     const activeImage =
@@ -3960,7 +4061,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     ).trim();
 
     if (!activeImage && !activeText) {
-      const warnMsg = '⚠️ Vui lòng dán đoạn chat hoặc tải/dán ảnh chụp màn hình trước';
+      const warnMsg =
+        uiLang === 'jp'
+          ? '⚠️ 先にチャット内容やファイル・スクリーンショットを入力してください'
+          : '⚠️ Vui lòng dán đoạn chat, tải file hoặc ảnh chụp màn hình trước';
       setCandidateExtractBanner({ type: 'warning', text: warnMsg });
       showToast(warnMsg);
       return;
@@ -3970,43 +4074,59 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     setCandidateExtractBanner({
       type: 'loading',
       text: activeImage
-        ? '⏳ AI Vision đang đọc ảnh và bóc tách dữ liệu...'
-        : '⏳ AI đang bóc tách đoạn hội thoại...',
+        ? uiLang === 'jp'
+          ? '⏳ AI Visionで画像からデータを抽出中...'
+          : '⏳ AI Vision đang đọc ảnh và bóc tách dữ liệu...'
+        : uiLang === 'jp'
+          ? '⏳ テキスト・会話内容を解析中...'
+          : '⏳ Đang phân tích & bóc tách nội dung...',
     });
 
     let usedAi = false;
     let usedOcrFallback = false;
+    let lastAiErr: unknown = null;
 
     try {
       let aiExtracted: (Partial<Candidate> & { memoLine?: string; fbUrl?: string }) | null = null;
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-      if (activeImage) {
-        parts.push({
-          inlineData: {
-            mimeType: activeImage.mimeType,
-            data: activeImage.base64Data,
-          },
-        });
-      }
-      if (activeText) {
-        parts.push({ text: activeText });
-      }
+      const preLocalParsed = activeText ? parseChatIntoUpdates(activeText) : {};
+      const shouldUseLocalOnly =
+        !activeImage &&
+        Boolean(activeText) &&
+        (options?.skipAiIfLocalStructured ||
+          activeText.includes('【シート:') ||
+          countParsedCandidateFields(preLocalParsed) >= 5);
 
-      try {
-        const token = await getFirebaseIdToken();
-        const aiData = await extractCandidateViaServer(
-          {
-            text: activeText || undefined,
-            parts: parts.length > 0 ? parts : undefined,
-          },
-          token
-        );
-        if (aiData && Object.keys(aiData).length > 0) {
-          aiExtracted = aiData;
-          usedAi = true;
+      if (!shouldUseLocalOnly) {
+        const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> =
+          [];
+        if (activeImage) {
+          parts.push({
+            inlineData: {
+              mimeType: activeImage.mimeType,
+              data: activeImage.base64Data,
+            },
+          });
         }
-      } catch {
-        // Vision AI unavailable or not configured -> fall through to Tesseract.js OCR / parser
+        if (activeText) {
+          parts.push({ text: activeText });
+        }
+
+        try {
+          const token = await getFirebaseIdToken();
+          const aiData = await extractCandidateViaServer(
+            {
+              text: activeText || undefined,
+              parts: parts.length > 0 ? parts : undefined,
+            },
+            token
+          );
+          if (aiData && Object.keys(aiData).length > 0) {
+            aiExtracted = aiData;
+            usedAi = true;
+          }
+        } catch (aiErr) {
+          lastAiErr = aiErr;
+        }
       }
 
       let combinedRawSource = activeText;
@@ -4026,14 +4146,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             combinedRawSource = [activeText, ocrText].filter(Boolean).join('\n\n');
           }
         } catch (ocrErr) {
-          const ocrMsg =
-            ocrErr instanceof Error ? ocrErr.message : 'Không thể chạy OCR đọc ảnh';
+          const friendlyMsg = formatFriendlyAiError(lastAiErr || ocrErr, uiLang);
           if (!activeText) {
             setCandidateExtractBanner({
               type: 'warning',
-              text: `⚠️ Không đọc được ảnh (${ocrMsg}). Vui lòng thử ảnh rõ nét hơn hoặc dán nội dung chat.`,
+              text: `⚠️ ${friendlyMsg}`,
             });
-            showToast(`⚠️ Lỗi đọc ảnh: ${ocrMsg}`);
+            showToast(`⚠️ ${friendlyMsg}`);
             return;
           }
         }
@@ -4092,15 +4211,28 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         setEditChatSnippet('');
       }
 
+      const aiWarningPrefix = lastAiErr ? `${formatFriendlyAiError(lastAiErr, uiLang)} ` : '';
       const successText = activeImage
         ? usedOcrFallback
-          ? '✅ Đã bóc tách thành công từ ảnh chụp! (OCR)'
-          : '✅ Đã bóc tách thành công từ ảnh chụp!'
+          ? uiLang === 'jp'
+            ? `✅ ${aiWarningPrefix}OCRで画像からテキストを抽出しました！`
+            : `✅ ${aiWarningPrefix}Đã bóc tách thành công từ ảnh chụp (OCR)!`
+          : uiLang === 'jp'
+            ? '✅ 画像からデータを抽出しました！'
+            : '✅ Đã bóc tách thành công từ ảnh chụp!'
         : usedAi
-          ? '✅ AI đã bóc tách & bảo toàn 100% nguyên văn vào hồ sơ!'
-          : '✅ Đã bóc tách bằng bộ lọc dự phòng & lưu 100% nguyên văn!';
+          ? uiLang === 'jp'
+            ? '✅ AI自動抽出＆原文を100%保存しました！'
+            : '✅ AI đã bóc tách & bảo toàn 100% nguyên văn vào hồ sơ!'
+          : shouldUseLocalOnly
+            ? uiLang === 'jp'
+              ? '✅ ローカル解析で即時抽出し、原文を保存しました（AI回数消費なし）！'
+              : '✅ Đã bóc tách trực tiếp trên trình duyệt (không tốn lượt AI) & lưu nguyên văn!'
+            : uiLang === 'jp'
+              ? `✅ ${aiWarningPrefix}ローカル解析で抽出し、原文を100%保存しました！`
+              : `✅ ${aiWarningPrefix}Đã bóc tách bằng bộ lọc cục bộ & lưu 100% nguyên văn!`;
 
-      setCandidateExtractBanner({ type: 'success', text: successText });
+      setCandidateExtractBanner({ type: lastAiErr ? 'warning' : 'success', text: successText });
       showToast(successText);
     } finally {
       setIsExtractingCandidateAi(false);
@@ -4111,12 +4243,66 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     await runCandidateExtraction();
   };
 
+  const handleExtractCandidateDocumentFile = async (
+    file: File,
+    target: 'edit' | 'fbChat'
+  ) => {
+    try {
+      if (target === 'edit') {
+        setCandidateExtractBanner({
+          type: 'loading',
+          text:
+            uiLang === 'jp'
+              ? `⏳ 「${file.name}」をブラウザで直接読み取っています...`
+              : `⏳ Đang đọc trực tiếp "${file.name}" trên trình duyệt...`,
+        });
+      }
+      const doc = await extractPlainTextFromLocalDocumentFile(file);
+      if (!doc.text.trim()) {
+        const emptyMsg =
+          uiLang === 'jp'
+            ? `⚠️ 「${file.name}」からテキストを読み取れませんでした`
+            : `⚠️ Không tìm thấy nội dung văn bản trong "${file.name}"`;
+        if (target === 'edit') {
+          setCandidateExtractBanner({ type: 'warning', text: emptyMsg });
+        }
+        showToast(emptyMsg);
+        return;
+      }
+
+      if (target === 'edit') {
+        await runCandidateExtraction({
+          imagePayload: null,
+          rawTextOverride: doc.text,
+          skipAiIfLocalStructured: true,
+        });
+      } else {
+        setFbChatRawText((prev) => (prev.trim() ? `${prev.trim()}\n\n${doc.text}` : doc.text));
+        showToast(
+          uiLang === 'jp'
+            ? `✅ 「${file.name}」を読み込みました（API回数消費なし）。下のボタンで登録できます。`
+            : `✅ Đã đọc trực tiếp "${file.name}" trên trình duyệt (không tốn lượt AI)!`
+        );
+      }
+    } catch (err) {
+      const friendly = formatFriendlyAiError(err, uiLang);
+      if (target === 'edit') {
+        setCandidateExtractBanner({ type: 'warning', text: `⚠️ ${friendly}` });
+      }
+      showToast(`⚠️ ${friendly}`);
+    }
+  };
+
   const handleExtractCandidateScreenshot = async (
     file: File,
     target: 'edit' | 'fbChat'
   ) => {
     if (!file.type.startsWith('image/')) {
-      showToast('⚠️ Vui lòng chọn hoặc dán ảnh chụp màn hình hợp lệ');
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ 有効な画像ファイルを選択してください'
+          : '⚠️ Vui lòng chọn hoặc dán ảnh chụp màn hình hợp lệ'
+      );
       return;
     }
 
@@ -4124,7 +4310,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       try {
         setCandidateExtractBanner({
           type: 'loading',
-          text: '⏳ Đang nén và chuẩn bị ảnh chụp...',
+          text:
+            uiLang === 'jp'
+              ? '⏳ 画像を最適化して解析準備中...'
+              : '⏳ Đang nén và chuẩn bị ảnh chụp...',
         });
         const compressed = await compressImageFileToBase64(file, 1600, 0.82);
         const imagePayload = {
@@ -4134,14 +4323,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         setCurrentImageBase64(imagePayload);
         await runCandidateExtraction({ imagePayload });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Không thể đọc tệp ảnh';
-        setCandidateExtractBanner({ type: 'warning', text: `⚠️ Lỗi đọc ảnh: ${msg}` });
-        showToast(`⚠️ Lỗi đọc ảnh: ${msg}`);
+        const msg = formatFriendlyAiError(err, uiLang);
+        setCandidateExtractBanner({ type: 'warning', text: `⚠️ ${msg}` });
+        showToast(`⚠️ ${msg}`);
       }
       return;
     }
 
     setIsExtractingFbChatAi(true);
+    let lastAiErr: unknown = null;
     try {
       const compressed = await compressImageFileToBase64(file, 1600, 0.82);
       let extracted: Partial<Candidate> | null = null;
@@ -4165,8 +4355,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         if (aiRes && Object.keys(aiRes).length > 0) {
           extracted = aiRes;
         }
-      } catch {
-        // Vision AI failed -> fallback to Tesseract.js OCR
+      } catch (aiErr) {
+        lastAiErr = aiErr;
       }
 
       if (!extracted) {
@@ -4201,10 +4391,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       setFbChatRawText((prev) =>
         prev.trim() ? `${prev.trim()}\n\n${formattedSummary}` : formattedSummary
       );
-      showToast('✅ Đã bóc tách thành công từ ảnh chụp!');
+      showToast(
+        lastAiErr
+          ? `✅ ${formatFriendlyAiError(lastAiErr, uiLang)} (OCR)`
+          : uiLang === 'jp'
+            ? '✅ 画像からテキストを抽出しました！'
+            : '✅ Đã bóc tách thành công từ ảnh chụp!'
+      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể đọc ảnh chụp lúc này';
-      showToast(`⚠️ Lỗi đọc ảnh: ${msg}`);
+      const msg = formatFriendlyAiError(lastAiErr || err, uiLang);
+      showToast(`⚠️ ${msg}`);
     } finally {
       setIsExtractingFbChatAi(false);
     }
@@ -4213,24 +4409,35 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const handleSubmitFbChatModal = async () => {
     const raw = fbChatRawText.trim();
     if (!raw) {
-      showToast('⚠️ Vui lòng dán nội dung chat hoặc ảnh chụp trước');
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ 先にチャット内容やファイル・画像を入力してください'
+          : '⚠️ Vui lòng dán nội dung chat, tải file hoặc ảnh chụp trước'
+      );
       return;
     }
     setIsExtractingFbChatAi(true);
     let usedAi = false;
+    let lastAiErr: unknown = null;
     try {
-      let aiExtracted: Partial<Candidate> | null = null;
-      try {
-        const token = await getFirebaseIdToken();
-        const aiRes = await extractCandidateViaServer({ text: raw }, token);
-        if (aiRes && Object.keys(aiRes).length > 0) {
-          aiExtracted = aiRes;
-          usedAi = true;
-        }
-      } catch {
-        // Fallback to zero-truncation parser
-      }
       const fallback = parseChatIntoUpdates(raw);
+      const shouldUseLocalOnly =
+        raw.includes('【シート:') || countParsedCandidateFields(fallback) >= 5;
+
+      let aiExtracted: Partial<Candidate> | null = null;
+      if (!shouldUseLocalOnly) {
+        try {
+          const token = await getFirebaseIdToken();
+          const aiRes = await extractCandidateViaServer({ text: raw }, token);
+          if (aiRes && Object.keys(aiRes).length > 0) {
+            aiExtracted = aiRes;
+            usedAi = true;
+          }
+        } catch (aiErr) {
+          lastAiErr = aiErr;
+        }
+      }
+
       const extracted: Partial<Candidate> & { memoLine?: string } = {
         ...fallback,
         ...(aiExtracted || {}),
@@ -4297,7 +4504,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         showToast(
           usedAi
             ? '🔄 AI đã cập nhật & bảo toàn 100% nguyên văn đoạn chat!'
-            : '🔄 Đã cập nhật bằng bộ lọc dự phòng & bảo toàn 100% nguyên văn!'
+            : lastAiErr
+              ? `🔄 ${formatFriendlyAiError(lastAiErr, uiLang)} — Đã cập nhật hồ sơ bằng bộ đọc cục bộ!`
+              : '🔄 Đã cập nhật bằng bộ lọc cục bộ & bảo toàn 100% nguyên văn!'
         );
         return;
       }
@@ -4378,10 +4587,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           : fbChatChannel === 'school'
           ? t.tabs.school
           : t.tabs.personal;
+      const modeSuffix = usedAi
+        ? ''
+        : lastAiErr
+          ? ` (${formatFriendlyAiError(lastAiErr, uiLang)})`
+          : uiLang === 'jp'
+            ? '（ローカル解析）'
+            : ' (bộ lọc cục bộ)';
       showToast(
         uiLang === 'jp'
-          ? `✅ ${channelToastLabel} に新規相談者を登録しました: ${newPerson.name}${usedAi ? '' : '（フォールバック解析）'}`
-          : `✅ Đã tạo hồ sơ mới tại ${channelToastLabel}: ${newPerson.name}${usedAi ? '' : ' (bộ lọc dự phòng)'}`
+          ? `✅ ${channelToastLabel} に新規相談者を登録しました: ${newPerson.name}${modeSuffix}`
+          : `✅ Đã tạo hồ sơ mới tại ${channelToastLabel}: ${newPerson.name}${modeSuffix}`
       );
     } finally {
       setIsExtractingFbChatAi(false);
@@ -5393,10 +5609,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             }
           }
         } catch (singleErr) {
-          const msg =
-            singleErr instanceof Error
-              ? singleErr.message
-              : `Lỗi đọc file "${file.name}"`;
+          const msg = formatFriendlyAiError(singleErr, uiLang);
           fileErrors.push(msg);
         }
       }
@@ -5416,7 +5629,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         showToast('⚠️ Không tìm thấy dữ liệu đơn tuyển dụng hợp lệ trong file đã chọn');
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Lỗi đọc phiếu tuyển dụng';
+      const message = formatFriendlyAiError(err, uiLang);
       showToast(`⚠️ ${message}`);
     } finally {
       setIsImportingKyujin(false);
@@ -9626,6 +9839,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     : 'Dán đoạn chat / ghi chú dài hoặc Ctrl+V ảnh chụp Messenger / Thẻ ngoại kiều'}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50">
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    {uiLang === 'jp' ? 'Excel/Word/CSV読込' : 'Đọc Excel/Word/CSV'}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.docx,.csv,.txt"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleExtractCandidateDocumentFile(f, 'edit');
+                      }}
+                    />
+                  </label>
                   <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-50">
                     <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
                     {uiLang === 'jp' ? '画像をアップロード' : 'Tải ảnh chụp'}
@@ -10559,23 +10786,39 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <label className="font-semibold">
                   {uiLang === 'jp'
-                    ? 'Messenger履歴・メモ貼り付け または スクリーンショット（Ctrl+V）'
-                    : 'Dán đoạn chat Messenger, ghi chú hoặc Ctrl+V ảnh chụp màn hình'}
+                    ? 'Messenger履歴・メモ貼り付け または Excel/Word・画像'
+                    : 'Dán đoạn chat Messenger, ghi chú hoặc tải Excel/Word/Ảnh'}
                 </label>
-                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100">
-                  <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                  {uiLang === 'jp' ? '画像を選択' : 'Chọn ảnh chụp màn hình'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) void handleExtractCandidateScreenshot(f, 'fbChat');
-                    }}
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100">
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    {uiLang === 'jp' ? 'Excel/Word/CSV読込' : 'Đọc Excel/Word/CSV'}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.docx,.csv,.txt"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleExtractCandidateDocumentFile(f, 'fbChat');
+                      }}
+                    />
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100">
+                    <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    {uiLang === 'jp' ? '画像を選択' : 'Chọn ảnh chụp màn hình'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleExtractCandidateScreenshot(f, 'fbChat');
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
               <textarea
                 rows={6}

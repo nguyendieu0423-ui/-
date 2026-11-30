@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, MessageSquareText, RotateCcw, Send, X } from 'lucide-react';
 import type { UiLang } from '../i18n/crmTranslations';
+import { formatFriendlyAiError } from '../utils/crmHelpers';
 
 export type ChatbotRoleId = 'crm_strategist' | 'reply_coach' | 'screening_advisor';
 
@@ -39,7 +40,7 @@ const ROLE_OPTIONS_BY_LANG: Record<
       id: 'crm_strategist',
       label: 'Tư vấn CRM',
       subtitle: 'Phân tích ứng viên, ưu tiên follow-up & chiến lược ghép đơn',
-      modelHint: 'gemini-4-hydrogen',
+      modelHint: 'gemini-2.5-flash',
       prompts: [
         'Đề xuất thứ tự ưu tiên chăm sóc nhóm ứng viên đang có trong CRM.',
         'Những tiêu chí quan trọng nhất khi ghép ứng viên Kaigo N4 vào cơ sở phù hợp?',
@@ -61,7 +62,7 @@ const ROLE_OPTIONS_BY_LANG: Record<
       id: 'screening_advisor',
       label: 'Đánh giá hồ sơ',
       subtitle: 'Kiểm tra thiếu sót visa/JLPT & gợi ý câu hỏi phỏng vấn sơ vấn',
-      modelHint: 'gemini-4-hydrogen',
+      modelHint: 'gemini-2.5-flash',
       prompts: [
         'Liệt kê 5 câu hỏi kiểm tra động lực và khả năng làm việc lâu dài khi Mendan thực tập sinh chuyển Tokutei.',
         'Du học sinh sắp tốt nghiệp trường tiếng cần chuẩn bị giấy tờ gì để chuyển sang Tokutei Ginou?',
@@ -74,7 +75,7 @@ const ROLE_OPTIONS_BY_LANG: Record<
       id: 'crm_strategist',
       label: 'CRM戦略相談',
       subtitle: '求職者分析・フォロー優先順位・求人マッチング戦略を提案',
-      modelHint: 'gemini-4-hydrogen',
+      modelHint: 'gemini-2.5-flash',
       prompts: [
         '現在のCRMデータをもとに、優先してフォローすべき求職者の順序を提案してください。',
         '介護N4の求職者を最適な施設へマッチングする際の重要チェックポイントは？',
@@ -96,7 +97,7 @@ const ROLE_OPTIONS_BY_LANG: Record<
       id: 'screening_advisor',
       label: '書類・面談助言',
       subtitle: 'ビザ・JLPT不足チェックと一次面談のスクリーニング質問を提案',
-      modelHint: 'gemini-4-hydrogen',
+      modelHint: 'gemini-2.5-flash',
       prompts: [
         '技能実習生から特定技能へ移行する方の定着意欲を確認する面談質問を5つ挙げてください。',
         '日本語学校卒業見込みの留学生が特定技能へ変更する際の必要書類は？',
@@ -327,8 +328,8 @@ export function GeminiChatbotDrawer({
       };
       setMessages((prev) => [...prev, modelReply]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : copy.fallbackErr;
-      setErrorMsg(msg);
+      const msg = formatFriendlyAiError(err, lang);
+      setErrorMsg(msg || copy.fallbackErr);
       setMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
       if (!overrideText) setInputText(trimmed);
     } finally {

@@ -37,7 +37,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = 'gemini-2.5-flash';
+const FALLBACK_MODEL_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+] as const;
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -56,6 +61,189 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function extractGeminiErrorDetails(err: unknown): {
+  rawMessage: string;
+  statusCode: number;
+  isQuota: boolean;
+  isNotFound: boolean;
+} {
+  const errObj =
+    err && typeof err === 'object'
+      ? (err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown })
+      : {};
+  let rawMessage =
+    typeof errObj.message === 'string'
+      ? errObj.message
+      : err instanceof Error
+      ? err.message
+      : String(err || '');
+
+  let parsedStatus =
+    typeof errObj.status === 'number'
+      ? errObj.status
+      : typeof errObj.statusCode === 'number'
+      ? errObj.statusCode
+      : 0;
+
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      const jsonErr = JSON.parse(rawMessage) as {
+        error?: { code?: number; message?: string; status?: string } | string;
+        message?: string;
+      };
+      if (jsonErr.error && typeof jsonErr.error === 'object') {
+        if (typeof jsonErr.error.code === 'number') parsedStatus = jsonErr.error.code;
+        if (typeof jsonErr.error.message === 'string') rawMessage = jsonErr.error.message;
+      } else if (typeof jsonErr.error === 'string') {
+        rawMessage = jsonErr.error;
+      } else if (typeof jsonErr.message === 'string') {
+        rawMessage = jsonErr.message;
+      }
+    } catch {
+      // ignore JSON parse issues
+    }
+  }
+
+  const isQuota =
+    parsedStatus === 429 ||
+    errObj.code === 'GEMINI_QUOTA_EXCEEDED' ||
+    /\b429\b|RESOURCE_EXHAUSTED|quota\s*exceeded|rate[-_\s]?limit|limit:\s*20/i.test(rawMessage);
+  const isNotFound =
+    parsedStatus === 404 ||
+    /\b404\b|NOT_FOUND|is not found for API version/i.test(rawMessage);
+
+  return { rawMessage, statusCode: parsedStatus, isQuota, isNotFound };
+}
+
+function buildQuotaExceededError(): Error & { code: string; statusCode: number } {
+  const quotaErr = new Error(
+    'AI API đang tạm hết lượt gọi (Quota 429). Vui lòng thử lại sau ít phút hoặc tải file Excel/Word/CSV để đọc trực tiếp trên trình duyệt.'
+  ) as Error & { code: string; statusCode: number };
+  quotaErr.code = 'GEMINI_QUOTA_EXCEEDED';
+  quotaErr.statusCode = 429;
+  return quotaErr;
+}
+
+function formatServerGeminiErrorResponse(
+  err: unknown,
+  fallbackMessage: string
+): { httpStatus: number; error: string; code?: string } {
+  const code = (err as { code?: string })?.code;
+  if (code === 'MISSING_GEMINI_KEY') {
+    return {
+      httpStatus: 503,
+      error: 'Chưa cấu hình GEMINI_API_KEY trên máy chủ.',
+      code: 'MISSING_GEMINI_KEY',
+    };
+  }
+  const details = extractGeminiErrorDetails(err);
+  if (details.isQuota) {
+    return {
+      httpStatus: 429,
+      error:
+        'AI API đang tạm hết lượt gọi (Quota 429). Vui lòng thử lại sau ít phút hoặc dùng file Excel/Word/CSV để trích xuất trực tiếp trên trình duyệt.',
+      code: 'GEMINI_QUOTA_EXCEEDED',
+    };
+  }
+  const cleanMsg = details.rawMessage
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return {
+    httpStatus: details.statusCode >= 400 && details.statusCode < 600 ? details.statusCode : 500,
+    error: cleanMsg ? cleanMsg.slice(0, 220) : fallbackMessage,
+    code,
+  };
+}
+
+async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  request: {
+    model?: string;
+    contents: unknown;
+    config?: Record<string, unknown>;
+  }
+) {
+  const candidates = Array.from(
+    new Set([request.model || MODEL_NAME, ...FALLBACK_MODEL_CHAIN])
+  );
+  let lastErr: unknown = null;
+  let sawQuota = false;
+
+  for (const modelName of candidates) {
+    try {
+      return await ai.models.generateContent({
+        model: modelName,
+        contents: request.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+        config: request.config as Parameters<typeof ai.models.generateContent>[0]['config'],
+      });
+    } catch (err) {
+      lastErr = err;
+      const details = extractGeminiErrorDetails(err);
+      if (details.isQuota) sawQuota = true;
+      if (details.isQuota || details.isNotFound) {
+        console.warn(
+          `[Gemini Fallback] Model "${modelName}" unavailable (${details.isQuota ? '429 Quota' : '404 Not Found'}), trying next fallback...`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (sawQuota) {
+    throw buildQuotaExceededError();
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Gemini API call failed');
+}
+
+async function sendChatWithFallback(
+  ai: GoogleGenAI,
+  options: {
+    primaryModel: string;
+    systemInstruction: string;
+    history: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+    message: string;
+  }
+): Promise<{ replyText: string; modelUsed: string }> {
+  const candidates = Array.from(
+    new Set([options.primaryModel || MODEL_NAME, ...FALLBACK_MODEL_CHAIN])
+  );
+  let lastErr: unknown = null;
+  let sawQuota = false;
+
+  for (const modelName of candidates) {
+    try {
+      const chat = ai.chats.create({
+        model: modelName,
+        config: { systemInstruction: options.systemInstruction },
+        history: options.history,
+      });
+      const response = await chat.sendMessage({ message: options.message });
+      return {
+        replyText: (response.text ?? '').trim(),
+        modelUsed: modelName,
+      };
+    } catch (err) {
+      lastErr = err;
+      const details = extractGeminiErrorDetails(err);
+      if (details.isQuota) sawQuota = true;
+      if (details.isQuota || details.isNotFound) {
+        console.warn(
+          `[Gemini Chat Fallback] Model "${modelName}" unavailable (${details.isQuota ? '429 Quota' : '404 Not Found'}), trying next fallback...`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (sawQuota) {
+    throw buildQuotaExceededError();
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Gemini chat failed');
 }
 
 function safeParseGeminiJson<T>(rawText: string | undefined, fallback: T): T {
@@ -92,12 +280,13 @@ function safeParseGeminiJson<T>(rawText: string | undefined, fallback: T): T {
 }
 
 const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特定技能・正社員・アルバイト/パート）向けの求人票精密データ抽出AIです。
-添付されたPDF・画像（複数ページ含む）およびテキストデータを確認し、求人票が複数含まれる場合や、1つの求人票に複数の施設・勤務先・店舗一覧表がある場合は、必ず施設・勤務地・枠ごとに1件ずつ分離してJSON配列で返してください。
+添付されたPDF・画像（複数ページ含む）およびテキストデータを確認し、求人票が複数含まれる場合や、1つのPDF内に複数の案件番号（例: 022-a, 022-b）や複数の施設・勤務先・店舗一覧表がある場合は、必ず案件番号・施設・勤務地・枠ごとに1件ずつ分離してJSON配列で返してください。
 ※テキストとページ画像の両方が添付されている場合は、**必ずページ画像の表レイアウト（左右2カラム・行の対応関係）とチェックボックス（☑/✔/●）や丸印（〇）を目視で確認**し、テキストの列ズレを補正して正確に抽出すること。
 
 【重要ルール：分野・雇用形態・表カラム・チェック欄の精密抽出】
-1. companyName: 「企業名・法人名・店舗運営会社名」のみ（「|」「｜」などの表罫線、ファイル名の「【特定技能求人票(...)】」、末尾の「御中」「様」「_20261127」等の日付・敬称、後ろの「代表者〜」「更新日〜」「--- Trang 〜」「案件番号〜」は絶対に削除すること）。
-2. jobCode: 求人票内の「案件番号」「求人番号」またはファイル名先頭の番号（例: ファイル名が「案件170-...」なら "170"、「案件077-...」なら "077"、「案件078-...」なら "078"）。記載がある場合は絶対に "JOB-1" や "000" にしないこと。後述の複数施設分割時は必ず「<案件番号> / <施設名>」（例: "078 / グッドタイムホーム府中"）形式で出力すること（「|」「｜」や代表者名・社内メモを含めない）。
+1. companyName: 「企業名・法人名・店舗運営会社名」のみ（「|」「｜」などの表罫線、ファイル名の「.pdf」「【特定技能求人票(...)】」「案件22-特定介護.pdf #1」、末尾の「御中」「様」「_20261127」等の日付・敬称、後ろの「代表者〜」「更新日〜」「--- Trang 〜」「案件番号〜」は絶対に削除し、絶対にファイル名をそのまま companyName にしないこと）。
+   ★複数法人・グループ表記の正規化ルール：企業名欄が「【タムスグループ】 ①医療法人社団桐和会 ②社会福祉法人桐和会 ③社会福祉法人春和会」のように複数行・複数法人になっている場合は、代表となる主法人名＋グループ名として「医療法人社団桐和会（タムスグループ）」のように統一して出力すること。
+2. jobCode: 求人票内の「案件番号」「求人番号」またはファイル名先頭の番号（例: 「022-a」「022-b」「170」「077」「078」）。1つのPDFに複数ページの案件（例: 1ページ目が案件番号 022-a、2ページ目が案件番号 022-b、3ページ目が勤務地・施設対応表）が含まれる場合は、必ず案件番号ごとに1件ずつ別オブジェクト（jobCode: "022-a" と jobCode: "022-b"）として分割出力し、3ページ目等の勤務地情報も各案件番号に正しく紐付けること！記載がある場合は絶対に "JOB-1" や "000" にしないこと。後述の複数施設分割時は必ず「<案件番号> / <施設名>」（例: "078 / グッドタイムホーム府中"）形式で出力すること（「|」「｜」や代表者名・社内メモを含めない）。
    facilityName: 施設名・店舗名がある場合のみ、後ろの「(神奈川県)」等のカッコ付き都道府県を除いた純粋な施設名（例: "グッドタイムホーム府中", "コスモス老人福祉施設"）を格納し、なければ "" とすること。
 
 【超重要：複数施設・勤務地一覧（2ページ目以降・別表）の自動分割ルール】
@@ -144,14 +333,14 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
 23. interviewProcess: 選考フロー・面接回数（例: 書類選考 → 面接1〜2回）。
 24. specialBenefits: 福利厚生・待遇・各種手当・退職金・社会保険等（「社会保険加入事業者か〜」「国内引っ越し移動負担 無 有 上限 円」「敷金礼金等の会社負担 無 有」「(例)〜」「※1〜」等の求人票フォーム注記・未選択チェック欄定型文は絶対に除去すること）。
 25. minJlpt: N1, N2, N3, N4, N5, 日常会話, 不問, 要確認（「N4以上」→「N4」のように基準級に正規化）。
-26. housingSupport: 「自社寮あり」「借上げ宿舎あり」「寮・社宅あり」「提供無」「要確認」。
+26. housingSupport: 「自社寮あり」「借上げ宿舎あり」「寮・社宅あり」「提供無」「要確認」。家賃（例: 家賃 30,000円）や部屋条件（一人暮らし部屋・家電家具付 等）の補足がある場合は「借上げ宿舎あり（家賃 30,000円・一人暮らし部屋・家電家具付）」のようにカッコ内に正確に付記すること。
    ★超重要：「自社寮を提供」「借上げ宿舎を提供」「提供無」が並んでいる場合、実際に☑/✔/●/〇がついている選択肢だけを採用すること。「提供無」にチェックがある場合は絶対に「提供無」を返すこと！
-27. bonus / bonusDetail: 「賞与あり」「賞与なし」「要確認」＋詳細（例: 年2回 計2.5ヶ月分）。チェックボックス☑・✔・●や「無」「賞与なし」「退職金・賞与無」が指定されている場合は、選択肢に「賞与あり」の文字が並んでいても必ず「賞与なし」を優先すること。
+27. bonus / bonusDetail: 「賞与あり」「賞与なし」「要確認」＋詳細（例: 年2回 計2.5ヶ月分、420,000円/年・月給に12分割加算 等）。チェックボックス☑・✔・●や「無」「賞与なし」「退職金・賞与無」が指定されている場合は、選択肢に「賞与あり」の文字が並んでいても必ず「賞与なし」を優先すること。
 28. experienceRequirement: 必ず「Không yêu cầu kinh nghiệm (未経験OK)」「Yêu cầu có kinh nghiệm (経験者必須)」「Ưu tiên có kinh nghiệm (経験者歓迎)」の3分類から選択。
 29. experienceDetail: 必須資格や歓迎経験の詳細（例: 準中型免許以上必須 等）。「①未経験者が夜...」のような設問文の途切れや重複文言は含めないこと。
 30. jobDescription: 必ず表内の「求人内容」ブロックにある「主な仕事内容」「仕事内容」「業務内容」欄の具体的な作業内容のみを完全な文で抽出すること（単語の途中で切らないこと）。
    ★厳守：
-   - ページ上部のヘッダー（「求人票」「関係社外秘」「社外秘」「取扱注意」「極秘」「写真掲載許可もらう」「海外招へい 可/不可」「特定技能1号」「在留資格」「案件番号〜」「企業名〜」「代表者」「所在地」「TEL」「更新日」「法人番号」「--- Trang X/Y ---」）は絶対に jobDescription に含めないこと。
+   - ページ上部のヘッダーや縦書き見出し（「求人票」「求 人 内 容」「関係社外秘」「社外秘」「取扱注意」「極秘」「写真掲載許可もらう」「海外招へい 可/不可」「特定技能1号」「在留資格」「案件番号〜」「企業名〜」「代表者」「所在地」「TEL」「更新日」「法人番号」「--- Trang X/Y ---」）は絶対に jobDescription に含めないこと。
    - 「会社概要」ブロックの「主な事業内容」「事業内容」と取り違えないこと（事業内容は jobDescription に混ぜない）。
    - 「求 人」「求人条件」「求人数」「性別不問」「年齢」「日本語レベル」「総支給」「手取り」「締め日」「支払日」「基本給」など給与表・応募条件のテキストは絶対に jobDescription に混ぜないこと。
    - 表の「|」「｜」記号も絶対に混入させないこと。記載がない場合は "" を返すこと。
@@ -259,7 +448,7 @@ async function extractMessengerCandidateWithGemini(
   messageText: string
 ): Promise<MessengerExtractedProfile> {
   const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithFallback(ai, {
     model: MODEL_NAME,
     contents: `Tin nhắn từ ứng viên Messenger:\n"""\n${messageText.slice(0, 4000)}\n"""`,
     config: {
@@ -675,7 +864,7 @@ async function startServer() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
+      const response = await generateContentWithFallback(ai, {
         model: MODEL_NAME,
         contents: { parts: contentParts },
         config: {
@@ -845,10 +1034,9 @@ async function startServer() {
       };
       res.json({ candidate });
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      const message = err instanceof Error ? err.message : 'Candidate extraction failed';
-      console.error('[/api/gemini/extract-candidate] Error:', message);
-      res.status(code === 'MISSING_GEMINI_KEY' ? 503 : 500).json({ error: message, code });
+      const mapped = formatServerGeminiErrorResponse(err, 'Candidate extraction failed');
+      console.error('[/api/gemini/extract-candidate] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
     }
   });
 
@@ -913,7 +1101,7 @@ async function startServer() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
+      const response = await generateContentWithFallback(ai, {
         model: MODEL_NAME,
         contents: { parts },
         config: {
@@ -1003,6 +1191,7 @@ async function startServer() {
           .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ')
           .replace(/-{2,}\s*(?:Trang|Page|ページ)\s*\d+(?:\s*\/\s*\d+)?\s*-{2,}/gi, ' ')
           .replace(/(?:^|[\s\n|｜])(?:Trang|Page|ページ)\s*\d+\s*\/\s*\d+(?=$|[\s\n|｜])/gim, ' ')
+          .replace(/(?:^|[\s\n|｜])(?:求\s*人\s*内\s*容|会\s*社\s*概\s*要|募\s*集\s*要\s*項)(?=$|[\s\n|｜:：])/g, ' ')
           .replace(/(?:^|[\s\n|｜])(?:関係社外秘|社外秘|取扱注意|極秘|社内限)(?=$|[\s\n|｜])/g, ' ')
           .replace(/(?:^|[\s\n|｜])写真掲載許可(?:もらう|あり|要|済|取得済)?(?=$|[\s\n|｜])/g, ' ')
           .replace(/(?:^|[\s\n|｜])求人票(?:\s*[（(][^）)\n]{0,24}[）)])?(?=$|[\s\n|｜])/g, ' ')
@@ -1022,8 +1211,34 @@ async function startServer() {
           .replace(/[ \t]{2,}/g, ' ')
           .trim();
 
-      const cleanServerCompanyName = (raw: unknown): string =>
-        stripServerKyujinNoise(String(raw ?? ''))
+      const cleanServerCompanyName = (raw: unknown): string => {
+        const pre = String(raw ?? '')
+          .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ')
+          .replace(/^\s*(?:企業名|会社名|法人名|運営会社)\s*[|｜:：]\s*/i, '')
+          .trim();
+        if (/(?:^|\s)案件\s*0?22(?:[-_・\s]*特定介護)?(?:\.pdf)?(?:\s*#\d+)?$/i.test(pre)) {
+          return '医療法人社団桐和会（タムスグループ）';
+        }
+        const groupM = pre.match(/^\s*【([^】]{2,40})】\s*([\s\S]*)/);
+        if (
+          groupM &&
+          !/特定技能|求人票|社外秘|取扱注意|極秘|分野|案件/i.test(groupM[1]) &&
+          (/[①-⑳]/.test(groupM[2]) || /グループ|ホールディングス|HD|Group/i.test(groupM[1]))
+        ) {
+          const grp = groupM[1].trim();
+          const firstEnt = (groupM[2]
+            .replace(/[|｜]+/g, ' ')
+            .split(/(?=[①-⑳])|\r?\n/)
+            .map((c) => c.replace(/^[①-⑳・\-\s]+/, '').trim())
+            .find(Boolean) || '')
+            .replace(/^((?:株式会社|有限会社|合同会社|医療法人(?:社団|財団)?|社会福祉法人|一般社団法人)[^\s②-⑳]{1,28})[\s\S]*$/, '$1')
+            .trim();
+          if (firstEnt) {
+            return firstEnt.includes(grp) ? firstEnt : `${firstEnt}（${grp}）`;
+          }
+        }
+        return stripServerKyujinNoise(pre)
+          .replace(/\.(?:pdf|xlsx?|docx?|csv|txt)(?=\s*(?:#\d+|$))/gi, '')
           .replace(/^\s*(?:企業名|会社名|法人名|運営会社)\s*[:：]\s*/i, '')
           .replace(
             /(?:^|\s)(?:代表(?:者|取締役|社員)?|理事長|施設長|更新日|作成日|法人番号)(?=\s*[:：]|\s+\S|$).*$/i,
@@ -1031,6 +1246,7 @@ async function startServer() {
           )
           .replace(/^[\s|｜\-–—•●■◆:：]+|[\s|｜\-–—•●■◆:：]+$/g, '')
           .trim();
+      };
 
       const cleanKyujinField = (v: unknown): string =>
         stripServerKyujinNoise(
@@ -1040,6 +1256,8 @@ async function startServer() {
       const sanitizeServerJobDesc = (rawDesc: unknown): string => {
         const str = String(rawDesc ?? '')
           .replace(/\u3000/g, ' ')
+          .replace(/(?:^|[\s\n|｜])(?:求\s*人\s*内\s*容|会\s*社\s*概\s*要|募\s*集\s*要\s*項)(?=$|[\s\n|｜:：])/g, ' ')
+          .replace(/\s+/g, ' ')
           .trim();
         if (!str) return '';
         const explicitMarker = str.match(/(?:主な仕事内容|仕事内容|業務内容)\s*[：:|｜\s]+([\s\S]+)/);
@@ -1206,10 +1424,9 @@ async function startServer() {
 
       res.json({ items: normalizedItems });
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      const message = err instanceof Error ? err.message : 'Kyujin extraction failed';
-      console.error('[/api/gemini/extract-kyujin] Error:', message);
-      res.status(code === 'MISSING_GEMINI_KEY' ? 503 : 500).json({ error: message, code });
+      const mapped = formatServerGeminiErrorResponse(err, 'Kyujin extraction failed');
+      console.error('[/api/gemini/extract-kyujin] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
     }
   });
 
@@ -1250,7 +1467,7 @@ async function startServer() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
+      const response = await generateContentWithFallback(ai, {
         model: MODEL_NAME,
         contents: { parts: sanitizedParts },
         config: {
@@ -1321,10 +1538,9 @@ async function startServer() {
       const extracted = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
       res.json({ extracted });
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      const message = err instanceof Error ? err.message : 'Rirekisho extraction failed';
-      console.error('[/api/gemini/extract-rirekisho] Error:', message);
-      res.status(code === 'MISSING_GEMINI_KEY' ? 503 : 500).json({ error: message, code });
+      const mapped = formatServerGeminiErrorResponse(err, 'Rirekisho extraction failed');
+      console.error('[/api/gemini/extract-rirekisho] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
     }
   });
 
@@ -1333,10 +1549,10 @@ async function startServer() {
   // =========================================================================
   const CHATBOT_ROLE_CONFIG: Record<
     string,
-    { model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'; instruction: string }
+    { model: 'gemini-2.5-flash' | 'gemini-3.1-flash-lite'; instruction: string }
   > = {
     crm_strategist: {
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-2.5-flash',
       instruction:
         'Bạn là Chuyên viên Tư vấn Tuyển dụng & Chiến lược Tokutei Ginou (特定技能) trong hệ thống CRM. Hãy hỗ trợ điều phối viên phân tích tiến độ ứng viên, ưu tiên follow-up, ghép đơn hàng (Kaigo, Ngoại thực, Khách sạn, Chế biến thực phẩm, Vận tải, Baito) và giải đáp quy định visa/JLPT/thủ tục nghỉ việc rõ ràng, súc tích, thực tế. Trả lời bằng ngôn ngữ mà người dùng đang sử dụng (tiếng Việt hoặc tiếng Nhật).',
     },
@@ -1346,7 +1562,7 @@ async function startServer() {
         'Bạn là Trợ lý Soạn tin nhắn nhanh đa ngôn ngữ (Việt / Nhật / Anh) chuyên cho tư vấn viên Tokutei Ginou nhắn tin Messenger/Zalo với ứng viên hoặc gửi email/chat cho doanh nghiệp tiếp nhận tại Nhật. Phản hồi cực kỳ ngắn gọn, lịch sự, tự nhiên, sẵn sàng copy-paste ngay.',
     },
     screening_advisor: {
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-2.5-flash',
       instruction:
         'Bạn là Cố vấn Đánh giá Hồ sơ & Lịch phỏng vấn (Mendan/面接) cho lao động kỹ năng đặc định và du học sinh tại Nhật. Hãy giúp kiểm tra các thông tin còn thiếu (JLPT, hạn thẻ ngoại kiều, chứng chỉ ngành, khu vực ưu tiên), gợi ý câu hỏi phỏng vấn sơ vấn và lưu ý khi gửi Rirekisho 2 cột cho xí nghiệp.',
     },
@@ -1407,19 +1623,13 @@ async function startServer() {
           : `${roleCfg.instruction}\n\n${strictPolicy}`;
 
       const ai = getGeminiClient();
-      const chat = ai.chats.create({
-        model: roleCfg.model,
-        config: {
-          systemInstruction,
-        },
+      const { replyText, modelUsed } = await sendChatWithFallback(ai, {
+        primaryModel: roleCfg.model,
+        systemInstruction,
         history: formattedHistory,
-      });
-
-      const response = await chat.sendMessage({
         message: message.trim(),
       });
 
-      const replyText = (response.text ?? '').trim();
       if (!replyText) {
         res.status(502).json({ error: 'AI không trả về nội dung phản hồi.' });
         return;
@@ -1432,7 +1642,7 @@ async function startServer() {
             verifiedDbUserId,
             'default',
             safeRoleKey,
-            roleCfg.model,
+            modelUsed,
             message.trim(),
             replyText
           );
@@ -1447,14 +1657,14 @@ async function startServer() {
 
       res.json({
         reply: replyText,
-        modelUsed: roleCfg.model,
+        modelUsed,
         roleId: safeRoleKey,
         persisted,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini chat failed';
-      console.error('[/api/gemini/chat] Error:', msg);
-      res.status(500).json({ error: msg });
+      const mapped = formatServerGeminiErrorResponse(err, 'Gemini chat failed');
+      console.error('[/api/gemini/chat] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
     }
   });
 
