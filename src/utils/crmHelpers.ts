@@ -3681,14 +3681,42 @@ const buildVisaAndEmploymentSummary = (
   return tagsVi.length > 0 ? `${baseVi} — ${tagsVi.join(' · ')}` : baseVi;
 };
 
-export const formatAnonymousJobCodeBadge = (
-  comp?: Partial<KyujinCompany> | null,
-  slot?: Partial<KyujinSlot> | null
+const JOB_CODE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+const isNonCodeJobToken = (
+  part: string,
+  facilityName = '',
+  companyName = '',
+  area = ''
+): boolean => {
+  const p = String(part || '').trim();
+  if (!p) return true;
+  if (/^(?:0+|新規枠|Slot|未設定|JOB[-_]?\d*|Sheet\d*|求人票.*)$/i.test(p)) return true;
+  if (/-\d+$/.test(p) && p.length > 8) return true;
+  if (facilityName && (p === facilityName || p.includes(facilityName) || facilityName.includes(p))) {
+    return true;
+  }
+  const compRoot = stripCorporateAffixes(normalizeKyujinCompanyName(companyName || ''));
+  if (compRoot && compRoot.length >= 2 && p.includes(compRoot)) return true;
+  if (area && (p === area || p === formatPublicArea(area))) return true;
+  if (
+    FACILITY_NAME_KEYWORD_RX.test(p) ||
+    new RegExp(FACILITY_PREFIX_STRIP_RX.source).test(p)
+  ) {
+    return true;
+  }
+  if (new RegExp(`^(?:${PREFECTURE_47_RX_SRC})$`).test(p)) return true;
+  return false;
+};
+
+export const extractCleanJobCodeToken = (
+  rawJobCode = '',
+  facilityName = '',
+  companyName = '',
+  area = ''
 ): string => {
-  const rawCode = stripKyujinPdfNoise(String(slot?.jobCode || '')).trim();
-  const facName = String(slot?.facilityName || '').trim();
-  const compName = normalizeKyujinCompanyName(String(comp?.companyName || '')).trim();
-  const compRoot = stripCorporateAffixes(compName);
+  const rawCode = stripKyujinPdfNoise(String(rawJobCode || '')).trim();
+  if (!rawCode) return '';
 
   const parts = rawCode
     .split(/\s*[/／|｜]+\s*/)
@@ -3696,28 +3724,82 @@ export const formatAnonymousJobCodeBadge = (
     .filter(Boolean);
 
   for (const part of parts) {
-    if (/^(?:0+|新規枠|Slot|未設定|JOB[-_]?\d*)$/i.test(part)) continue;
-    if (/-\d+$/.test(part) && part.length > 8) continue; // skip long filename-1 fallback
-    if (facName && (part === facName || part.includes(facName) || facName.includes(part))) continue;
-    if (compRoot && compRoot.length >= 2 && part.includes(compRoot)) continue;
-    if (FACILITY_NAME_KEYWORD_RX.test(part) || new RegExp(FACILITY_PREFIX_STRIP_RX.source).test(part)) {
-      continue;
-    }
-    if (new RegExp(`^(?:${PREFECTURE_47_RX_SRC})`).test(part)) continue;
-    return `#${part}`;
+    if (isNonCodeJobToken(part, facilityName, companyName, area)) continue;
+    return part;
   }
 
-  // Try extracting any numeric case code embedded in rawCode (e.g., "案件078")
   const numM = rawCode.match(/(?:案件|No\.?|#)\s*([0-9]{2,5})/i);
   if (numM && !/^0+$/.test(numM[1])) {
-    return `#${numM[1]}`;
+    return numM[1];
   }
 
-  const slotFallback = String(slot?.slotId || '')
+  return '';
+};
+
+export const generateDeterministicShortJobCode = (
+  seedStr = '',
+  slotId = '',
+  usedCodesLower?: Set<string>
+): string => {
+  const tail = String(slotId || '')
     .replace(/[^A-Za-z0-9]/g, '')
     .slice(-4)
     .toUpperCase();
-  return `#${slotFallback || 'JOB'}`;
+  if (
+    tail.length === 4 &&
+    !/^(?:SLOT|LOT\d|JOB\d|\d{4})$/i.test(tail) &&
+    /[A-Z]/.test(tail) &&
+    (!usedCodesLower || !usedCodesLower.has(tail.toLowerCase()))
+  ) {
+    return tail;
+  }
+
+  const baseSeed = `${seedStr}::${slotId}`.trim() || 'KYUJIN_SLOT';
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const input = attempt === 0 ? baseSeed : `${baseSeed}#${attempt}`;
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i += 1) {
+      hash ^= input.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    let val = hash >>> 0;
+    const chars: string[] = [];
+    for (let k = 0; k < 4; k += 1) {
+      chars.push(JOB_CODE_ALPHABET[val % JOB_CODE_ALPHABET.length]);
+      val = Math.floor(val / JOB_CODE_ALPHABET.length);
+    }
+    // Ensure at least one letter so auto-codes look like e.g. LTC8 rather than numeric 案件番号
+    if (!/[A-Z]/.test(chars.join(''))) {
+      const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+      chars[0] = letters[(hash >>> 0) % letters.length];
+    }
+    const candidate = chars.join('');
+    if (!usedCodesLower || !usedCodesLower.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+
+  return (tail || 'JOB1').slice(0, 4).padEnd(4, 'X');
+};
+
+export const formatAnonymousJobCodeBadge = (
+  comp?: Partial<KyujinCompany> | null,
+  slot?: Partial<KyujinSlot> | null
+): string => {
+  const clean = extractCleanJobCodeToken(
+    String(slot?.jobCode || ''),
+    String(slot?.facilityName || ''),
+    String(comp?.companyName || ''),
+    String(slot?.area || '')
+  );
+  if (clean) {
+    return `#${clean}`;
+  }
+  const deterministic = generateDeterministicShortJobCode(
+    `${comp?.id || comp?.companyName || ''}::${slot?.area || ''}::${slot?.facilityName || ''}`,
+    String(slot?.slotId || '')
+  );
+  return `#${deterministic}`;
 };
 
 export const buildAnonymousJobPostText = (
@@ -5056,14 +5138,44 @@ export const normalizeKyujinItem = (
         stripKyujinFormBoilerplate(cleanLegacyStr(sl.annualSalary ?? sl.annual_salary))
       ) || compAnnualSalary;
 
+    const slotIdResolved = cleanLegacyStr(sl.slotId ?? sl.slot_id) || `${compId}_slot_${idx + 1}`;
+    const slAreaResolved = stripKyujinPdfNoise(cleanLegacyStr(sl.area)) || compArea;
+    const rawSlotJobCode = stripKyujinPdfNoise(cleanLegacyStr(sl.jobCode ?? sl.job_code)) || compJobCode;
+    const existingFacilityName = stripKyujinPdfNoise(cleanLegacyStr(sl.facilityName ?? sl.facility_name));
+    let resolvedFacilityName = existingFacilityName;
+    if (!resolvedFacilityName && rawSlotJobCode.includes('/')) {
+      const slashParts = rawSlotJobCode.split(/\s*[/／]+\s*/).map((p) => p.trim()).filter(Boolean);
+      const facPart = slashParts.find((p) =>
+        isNonCodeJobToken(p, '', compCompanyName, slAreaResolved) &&
+        !/^(?:0+|新規枠|Slot|未設定|JOB[-_]?\d*)$/i.test(p)
+      );
+      if (facPart) resolvedFacilityName = facPart;
+    }
+    if (!resolvedFacilityName && rawSlotJobCode && isNonCodeJobToken(rawSlotJobCode, '', compCompanyName, slAreaResolved)) {
+      if (
+        FACILITY_NAME_KEYWORD_RX.test(rawSlotJobCode) ||
+        new RegExp(FACILITY_PREFIX_STRIP_RX.source).test(rawSlotJobCode)
+      ) {
+        resolvedFacilityName = rawSlotJobCode;
+      }
+    }
+
+    const cleanJobCode =
+      extractCleanJobCodeToken(rawSlotJobCode, resolvedFacilityName, compCompanyName, slAreaResolved) ||
+      generateDeterministicShortJobCode(
+        `${compId}::${compCompanyName}::${slAreaResolved}::${resolvedFacilityName}::${idx}`,
+        slotIdResolved
+      );
+
     return {
       ...sl,
-      slotId: cleanLegacyStr(sl.slotId ?? sl.slot_id) || `${compId}_slot_${idx + 1}`,
+      slotId: slotIdResolved,
       sector: slSector,
       industry: slIndustry,
       employmentType: slEmploymentType,
-      jobCode: stripKyujinPdfNoise(cleanLegacyStr(sl.jobCode ?? sl.job_code)) || compJobCode,
-      area: stripKyujinPdfNoise(cleanLegacyStr(sl.area)) || compArea,
+      jobCode: cleanJobCode,
+      ...(resolvedFacilityName ? { facilityName: resolvedFacilityName } : {}),
+      area: slAreaResolved,
       shiftTime: slShiftTime,
       shiftType: slShiftType,
       holidays: slHolidays,
@@ -5190,6 +5302,7 @@ export const deduplicateAndNormalizeKyujins = (
   const buildSlotContentSignature = (sl: KyujinSlot) => {
     const pubArea = formatPublicArea(sl.area || '') || stripKyujinPdfNoise(sl.area || '');
     const normArea = pubArea.replace(/\s+/g, '').toLowerCase();
+    const normFac = String(sl.facilityName || '').replace(/\s+/g, '').toLowerCase();
     const normInd = String(sl.industry || '').replace(/\s+/g, '').toLowerCase();
     const normEmp = String(sl.employmentType || '').replace(/\s+/g, '').toLowerCase();
     const normSal = String(sl.salary || '').replace(/[\s,、]/g, '').toLowerCase();
@@ -5199,7 +5312,7 @@ export const deduplicateAndNormalizeKyujins = (
       .replace(/[\s、。・]/g, '')
       .slice(0, 120)
       .toLowerCase();
-    return [normArea, normInd, normEmp, normSal, normHour, normShift, normDesc].join('::');
+    return [normArea, normFac, normInd, normEmp, normSal, normHour, normShift, normDesc].join('::');
   };
 
   const isGenericJobCode = (code: string, area: string) => {
@@ -5290,7 +5403,54 @@ export const deduplicateAndNormalizeKyujins = (
     );
   }
 
-  return Array.from(groupedMap.values());
+  // Ensure every slot without an explicit 案件番号 / manual code gets a globally unique deterministic 4-char code
+  const resultList = Array.from(groupedMap.values());
+  const usedCodesLower = new Set<string>();
+
+  for (const comp of resultList) {
+    for (const sl of comp.areaBreakdown || []) {
+      const tok = extractCleanJobCodeToken(
+        sl.jobCode || '',
+        sl.facilityName || '',
+        comp.companyName || '',
+        sl.area || ''
+      );
+      const isManuallyProtected =
+        Array.isArray(sl.manualProtectedFields) && sl.manualProtectedFields.includes('jobCode');
+      if (tok && (!usedCodesLower.has(tok.toLowerCase()) || isManuallyProtected)) {
+        usedCodesLower.add(tok.toLowerCase());
+      }
+    }
+  }
+
+  const seenAutoCodesLower = new Set<string>();
+  return resultList.map((comp) => ({
+    ...comp,
+    areaBreakdown: (comp.areaBreakdown || []).map((sl, slIdx) => {
+      const tok = extractCleanJobCodeToken(
+        sl.jobCode || '',
+        sl.facilityName || '',
+        comp.companyName || '',
+        sl.area || ''
+      );
+      const isManuallyProtected =
+        Array.isArray(sl.manualProtectedFields) && sl.manualProtectedFields.includes('jobCode');
+      const isRealNumericCase = /^\d{2,5}$/.test(tok);
+      if (tok && (isManuallyProtected || isRealNumericCase || !seenAutoCodesLower.has(tok.toLowerCase()))) {
+        seenAutoCodesLower.add(tok.toLowerCase());
+        usedCodesLower.add(tok.toLowerCase());
+        return sl.jobCode === tok ? sl : { ...sl, jobCode: tok };
+      }
+      const uniqueCode = generateDeterministicShortJobCode(
+        `${comp.id}::${comp.companyName}::${sl.area}::${sl.facilityName || ''}::${slIdx}`,
+        sl.slotId,
+        usedCodesLower
+      );
+      usedCodesLower.add(uniqueCode.toLowerCase());
+      seenAutoCodesLower.add(uniqueCode.toLowerCase());
+      return { ...sl, jobCode: uniqueCode };
+    }),
+  }));
 };
 
 const extractJlptLevel = (
@@ -5702,12 +5862,11 @@ const parseExcelBlockToKyujin = (
     employmentType: finalEmploymentType,
   });
 
+  const slotIdExcel = `slot_xl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const resolvedCaseCode =
     extractKyujinCaseNumber(fullText, jobCode, fileName) ||
-    (jobCode && !/^0+$/.test(jobCode) ? jobCode : '') ||
-    sheetName ||
-    cleanArea ||
-    '新規枠';
+    extractCleanJobCodeToken(jobCode, '', finalCompany, cleanArea) ||
+    generateDeterministicShortJobCode(`${finalCompany}::${cleanArea}::${sheetName}`, slotIdExcel);
 
   return {
     companyName: finalCompany,
@@ -5722,7 +5881,7 @@ const parseExcelBlockToKyujin = (
     requiredConditions: conds.requiredConditions,
     ngConditions: conds.ngConditions,
     slot: {
-      slotId: `slot_xl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      slotId: slotIdExcel,
       sector,
       industry,
       employmentType: finalEmploymentType,
@@ -5817,12 +5976,18 @@ export const parseExcelFileToKyujinEntries = async (file: File) => {
               formatPublicArea(parsed.slot.area || '') ||
               parsed.slot.area ||
               '勤務地要確認';
-            const facJobCode = caseNo ? `${caseNo} / ${fr.facilityName}` : fr.facilityName;
+            const facSlotId = `${parsed.slot.slotId}_fac_${fIdx + 1}`;
+            const facJobCode =
+              caseNo ||
+              generateDeterministicShortJobCode(
+                `${parsed.companyName}::${areaClean}::${fr.facilityName}::${fIdx}`,
+                facSlotId
+              );
             entries.push({
               ...parsed,
               slot: {
                 ...parsed.slot,
-                slotId: `${parsed.slot.slotId}_fac_${fIdx + 1}`,
+                slotId: facSlotId,
                 facilityName: fr.facilityName,
                 jobCode: facJobCode,
                 area: areaClean,
@@ -5849,12 +6014,18 @@ export const parseExcelFileToKyujinEntries = async (file: File) => {
             formatPublicArea(baseEntry.slot.area || '') ||
             baseEntry.slot.area ||
             '勤務地要確認';
-          const facJobCode = caseNo ? `${caseNo} / ${fr.facilityName}` : fr.facilityName;
+          const facSlotId = `${baseEntry.slot.slotId}_fac_${fIdx + 1}`;
+          const facJobCode =
+            caseNo ||
+            generateDeterministicShortJobCode(
+              `${baseEntry.companyName}::${areaClean}::${fr.facilityName}::${fIdx}`,
+              facSlotId
+            );
           return {
             ...baseEntry,
             slot: {
               ...baseEntry.slot,
-              slotId: `${baseEntry.slot.slotId}_fac_${fIdx + 1}`,
+              slotId: facSlotId,
               facilityName: fr.facilityName,
               jobCode: facJobCode,
               area: areaClean,
@@ -6216,10 +6387,15 @@ export const expandKyujinItemsWithFacilityRows = <T extends Record<string, unkno
   const caseNo = extractKyujinCaseNumber(rawText, String(base.jobCode || ''), sourceName);
   const baseArea = formatPublicArea(String(base.area || '')) || String(base.area || '');
 
-  return facilityRows.map((fr) => {
+  return facilityRows.map((fr, fIdx) => {
     const areaFromRow = formatPublicArea(fr.rawAreaHint);
     const resolvedArea = areaFromRow || baseArea || '勤務地要確認';
-    const resolvedJobCode = caseNo ? `${caseNo} / ${fr.facilityName}` : fr.facilityName;
+    const resolvedJobCode =
+      caseNo ||
+      generateDeterministicShortJobCode(
+        `${String(base.companyName || '')}::${resolvedArea}::${fr.facilityName}::${fIdx}`,
+        `${sourceName}_${fIdx}`
+      );
     return {
       ...base,
       facilityName: fr.facilityName,
@@ -6312,7 +6488,12 @@ export const parseRawKyujinTextFallback = (rawText: string, sourceTitle = 'Text 
       sector,
       industry,
       employmentType,
-      jobCode: caseNo || `JOB-${idx + 1}`,
+      jobCode:
+        caseNo ||
+        generateDeterministicShortJobCode(
+          `${compM ? compM[1] : sourceTitle}::${inferredArea}::${idx}`,
+          `${sourceTitle}_${idx}`
+        ),
       area: stripKyujinPdfNoise(inferredArea),
       shiftTime: specs.shiftTime,
       shiftType: specs.shiftType,

@@ -97,6 +97,7 @@ import {
   evaluateCandidateKyujinMatches,
   exportRirekishoToExcelFile,
   extractCandidateViaServer,
+  extractCleanJobCodeToken,
   extractDeclineReason,
   extractKintoneIdAndCleanName,
   extractKyujinCaseNumber,
@@ -109,6 +110,7 @@ import {
   findDuplicateCandidate,
   formatAnonymousJobCodeBadge,
   formatPublicArea,
+  generateDeterministicShortJobCode,
   getEffectiveProposedCompany,
   getInitialRirekishoDraftForCandidate,
   getMissingInfoForCandidate,
@@ -479,6 +481,10 @@ export default function App() {
     isSchool?: boolean;
   } | null>(null);
   const [previewTargetCandidateId, setPreviewTargetCandidateId] = useState<string>('');
+  const [previewEditingCode, setPreviewEditingCode] = useState<{ value: string } | null>(null);
+  useEffect(() => {
+    setPreviewEditingCode(null);
+  }, [previewModal?.company.id, previewModal?.slot.slotId]);
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
     message: string;
@@ -3214,10 +3220,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       if (q) {
         const histText = (p.proposalHistory || [])
           .map((h) => {
+            const matchedComp = h.slotId
+              ? kyujins.find((k) => (k.areaBreakdown || []).some((s) => s.slotId === h.slotId))
+              : kyujins.find(
+                  (k) =>
+                    normalizeKyujinCompanyName(k.companyName).toLowerCase() ===
+                    normalizeKyujinCompanyName(h.companyName).toLowerCase()
+                );
+            const matchedSlot = h.slotId
+              ? matchedComp?.areaBreakdown?.find((s) => s.slotId === h.slotId)
+              : undefined;
+            const liveBadge =
+              matchedComp && matchedSlot
+                ? formatAnonymousJobCodeBadge(matchedComp, matchedSlot).replace(/^#+/, '')
+                : '';
             const cleanCode = String(h.jobCode || '').replace(/^#+/, '').trim();
             return [
               cleanCode ? `#${cleanCode}` : '',
               cleanCode,
+              liveBadge ? `#${liveBadge}` : '',
+              liveBadge,
               h.companyName,
               h.industry,
               h.area,
@@ -3367,6 +3389,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     jitaiSubFilter,
     careFilter,
     declineReasonQuery,
+    kyujins,
     uiLang,
   ]);
 
@@ -3454,12 +3477,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           if (q) {
             const qNoHash = q.replace(/^#+/, '').trim();
             const cleanCode = String(sl.jobCode || '').replace(/^#+/, '').trim();
+            const anonBadge = formatAnonymousJobCodeBadge(comp, sl).replace(/^#+/, '').trim();
             const hay = [
               comp.companyName,
               slotSector,
               slotInd,
               slotEmp,
               cleanCode ? `#${cleanCode}` : '',
+              cleanCode,
+              anonBadge ? `#${anonBadge}` : '',
+              anonBadge,
               sl.jobCode,
               sl.facilityName,
               sl.area,
@@ -4755,6 +4782,122 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     );
   };
 
+  const handleSaveSlotJobCode = (
+    companyId: string,
+    slotId: string,
+    rawValue: string
+  ) => {
+    const cleanedCode = String(rawValue || '')
+      .replace(/^#+/, '')
+      .trim();
+    if (!cleanedCode) return;
+
+    const currentComp = kyujins.find((c) => c.id === companyId);
+    const currentSlot = currentComp?.areaBreakdown?.find((s) => s.slotId === slotId);
+    const prevCleanCode = String(currentSlot?.jobCode || '').replace(/^#+/, '').trim();
+    if (prevCleanCode === cleanedCode) return;
+
+    let duplicateCompanyName = '';
+    for (const comp of kyujins) {
+      for (const sl of comp.areaBreakdown || []) {
+        if (sl.slotId === slotId) continue;
+        const otherCode = String(sl.jobCode || '').replace(/^#+/, '').trim().toLowerCase();
+        const otherBadge = formatAnonymousJobCodeBadge(comp, sl).replace(/^#+/, '').trim().toLowerCase();
+        if (otherCode === cleanedCode.toLowerCase() || otherBadge === cleanedCode.toLowerCase()) {
+          duplicateCompanyName = comp.companyName;
+          break;
+        }
+      }
+      if (duplicateCompanyName) break;
+    }
+
+    const updatedList = kyujins.map((comp) => {
+      if (comp.id !== companyId) return comp;
+      const updatedSlots = (comp.areaBreakdown || []).map((sl) => {
+        if (sl.slotId !== slotId) return sl;
+        const protectedSet = new Set<string>([
+          ...(Array.isArray(sl.manualProtectedFields) ? sl.manualProtectedFields : []),
+          'jobCode',
+        ]);
+        return {
+          ...sl,
+          jobCode: cleanedCode,
+          manualProtectedFields: Array.from(protectedSet),
+        };
+      });
+      return normalizeKyujinItem({
+        ...comp,
+        areaBreakdown: updatedSlots,
+      });
+    });
+
+    setKyujins(updatedList);
+    persistJsonWithQuotaCheck(STORAGE_KEYS.KYUJINS, updatedList);
+
+    const updatedComp = updatedList.find((c) => c.id === companyId);
+    const updatedSlot = updatedComp?.areaBreakdown?.find((s) => s.slotId === slotId);
+    if (updatedComp && updatedSlot) {
+      setPreviewModal((prev) =>
+        prev && prev.slot.slotId === slotId
+          ? { ...prev, company: updatedComp, slot: updatedSlot }
+          : prev
+      );
+    }
+
+    const syncHistoryCode = (list: Candidate[]): Candidate[] =>
+      list.map((cand) => {
+        if (!Array.isArray(cand.proposalHistory) || !cand.proposalHistory.some((h) => h.slotId === slotId)) {
+          return cand;
+        }
+        return {
+          ...cand,
+          proposalHistory: cand.proposalHistory.map((h) =>
+            h.slotId === slotId ? { ...h, jobCode: cleanedCode } : h
+          ),
+        };
+      });
+    setCandidates(syncHistoryCode);
+    setSchoolStudents(syncHistoryCode);
+
+    const trimmedGasUrl = gasWebAppUrl.trim();
+    const hasGas = Boolean(trimmedGasUrl && isValidSafeGasUrl(trimmedGasUrl));
+    if (hasGas) {
+      void fetch(trimmedGasUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'syncAll',
+          respectManualProtection: true,
+          candidates,
+          schoolStudents,
+          kyujins: updatedList,
+          ptPartners,
+          resignations: resignations.map((r) => ({
+            ...r,
+            nationality: normalizeResignationNationality(r.nationality),
+          })),
+        }),
+      }).catch(() => {
+        // ignore network error in background GAS sync
+      });
+    }
+
+    if (duplicateCompanyName) {
+      showToast(
+        uiLang === 'jp'
+          ? `⚠️ 求人番号 #${cleanedCode} は「${duplicateCompanyName}」と重複していますが保存しました${hasGas ? '（GAS同期済み）' : ''}`
+          : `⚠️ Mã đơn #${cleanedCode} bị trùng với "${duplicateCompanyName}" — đã lưu${hasGas ? ' & đồng bộ GAS' : ''}`
+      );
+    } else {
+      showToast(
+        uiLang === 'jp'
+          ? `✅ 求人番号を #${cleanedCode} に更新しました${hasGas ? '（GAS同期済み）' : ''}`
+          : `✅ Đã lưu mã đơn #${cleanedCode}${hasGas ? ' & đồng bộ GAS' : ''}`
+      );
+    }
+  };
+
   const handleSaveInlineKyujinField = (
     companyId: string,
     slotId: string,
@@ -4764,6 +4907,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     setEditingKyujinField(null);
     const trimmed = String(rawValue || '').trim();
     if (!trimmed) return;
+    if (field === 'jobCode') {
+      handleSaveSlotJobCode(companyId, slotId, trimmed);
+      return;
+    }
     handleQuickUpdateSlotField(companyId, slotId, field, trimmed);
     if (field === 'shiftTime') {
       const detected = detectKyujinShiftType(trimmed, '');
@@ -5102,31 +5249,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       const cleanFacilityName = stripKyujinPdfNoise(str('facilityName'))
         .replace(/[（(]\s*(?:東京都|北海道|大阪府|京都府|[^()（）]{2,4}[都道府県])[^()（）]*[)）]\s*$/, '')
         .trim();
+      const cleanCompName =
+        normalizeKyujinCompanyName(str('companyName') || fallbackComp) || '新規取込企業';
       const rawJobCode = stripKyujinPdfNoise(str('jobCode'));
+      const slotIdGenerated = `slot_vis_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
       const extractedCaseFromCodeOrName = extractKyujinCaseNumber('', rawJobCode, sourceName);
-      const normalizedRawCode = rawJobCode
-        .replace(/^案件(?:番号)?[：:\s#No.]*/i, '')
-        .replace(/^#+/, '')
-        .trim();
-      const isPlaceholderOrZero =
-        !normalizedRawCode ||
-        /^0+$/.test(normalizedRawCode) ||
-        /^(?:JOB|SLOT|新規枠)[-_\s#]*\d*$/i.test(normalizedRawCode);
-      let derivedCode =
-        (!isPlaceholderOrZero ? normalizedRawCode : extractedCaseFromCodeOrName) ||
+      const cleanToken = extractCleanJobCodeToken(
+        rawJobCode,
+        cleanFacilityName,
+        cleanCompName,
+        cleanArea
+      );
+      const cleanedJobCode =
+        cleanToken ||
         extractedCaseFromCodeOrName ||
-        cleanArea ||
-        `${sourceName.replace(/\.[^.]+$/, '')}-${idx + 1}`;
-      if (cleanFacilityName && !derivedCode.includes(cleanFacilityName)) {
-        const isGenericCode =
-          /^(?:JOB|SLOT|新規枠)[-_\s#]*\d*$/i.test(derivedCode) ||
-          /^0+$/.test(derivedCode) ||
-          derivedCode === cleanArea ||
-          derivedCode === `${sourceName.replace(/\.[^.]+$/, '')}-${idx + 1}`;
-        derivedCode = isGenericCode
-          ? cleanFacilityName
-          : `${derivedCode} / ${cleanFacilityName}`;
-      }
+        generateDeterministicShortJobCode(
+          `${cleanCompName}::${cleanArea}::${cleanFacilityName}::${sourceName}::${idx}`,
+          slotIdGenerated
+        );
       const bonusNorm = normalizeBonusInfo(str('bonus'), str('bonusDetail'), cleanDesc);
       const overseasRecruitOk = str('overseasRecruitOk');
       const conds = extractNormalizedKyujinConditions({
@@ -5142,9 +5282,6 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         existingNgConditions: strArr('ngConditions'),
       });
 
-      const cleanCompName =
-        normalizeKyujinCompanyName(str('companyName') || fallbackComp) || '新規取込企業';
-      const cleanedJobCode = stripKyujinPdfNoise(derivedCode) || derivedCode;
       const cleanTargetVisa = stripKyujinPdfNoise(str('targetVisa'));
       const cleanTrialPeriodNote = stripKyujinPdfNoise(str('trialPeriodNote'));
 
@@ -5155,7 +5292,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         employmentType,
         recruitmentStatus: '募集中',
         slot: {
-          slotId: `slot_vis_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          slotId: slotIdGenerated,
           sector,
           industry,
           employmentType,
@@ -5804,7 +5941,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     (h.slotId &&
                       matchedComp?.areaBreakdown?.find((s) => s.slotId === h.slotId)) ||
                     matchedComp?.areaBreakdown?.[0];
-                  const rawCode = String(h.jobCode || matchedSlot?.jobCode || '')
+                  const rawCode = String(
+                    (h.slotId && matchedSlot?.jobCode) || h.jobCode || matchedSlot?.jobCode || ''
+                  )
                     .replace(/^案件(?:番号)?[：:\s#No.]*/i, '')
                     .replace(/^#+/, '')
                     .trim();
@@ -7622,6 +7761,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         type="text"
                                         autoFocus
                                         value={editingKyujinField.value}
+                                        placeholder="078 / LTC8"
                                         onChange={(e) =>
                                           setEditingKyujinField((prev) =>
                                             prev ? { ...prev, value: e.target.value } : null
@@ -7653,19 +7793,22 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     ) : (
                                       <button
                                         type="button"
+                                        title={
+                                          uiLang === 'jp'
+                                            ? 'クリックして求人番号を編集'
+                                            : 'Bấm để sửa mã đơn'
+                                        }
                                         onClick={() =>
                                           setEditingKyujinField({
                                             companyId: comp.id,
                                             slotId: sl.slotId,
                                             field: 'jobCode',
-                                            value: sl.jobCode || '',
+                                            value: String(sl.jobCode || '').replace(/^#+/, ''),
                                           })
                                         }
                                         className="group inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
                                       >
-                                        <span>
-                                          #{String(sl.jobCode || 'Slot').replace(/^#+/, '')}
-                                        </span>
+                                        <span>{formatAnonymousJobCodeBadge(comp, sl)}</span>
                                         <span className="text-[10px] opacity-60 group-hover:opacity-100">
                                           ✎
                                         </span>
@@ -7724,6 +7867,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                           ✎
                                         </span>
                                       </button>
+                                    )}
+                                    {sl.facilityName && (
+                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                                        🏢 {sl.facilityName}
+                                      </span>
                                     )}
                                     {sl.facilityType && (
                                       <span className="text-[11px] font-semibold text-purple-700">
@@ -11497,10 +11645,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </div>
 
             {(() => {
-              const { company, slot, person: modalPerson } = previewModal;
-              const jpIntroText = buildAnonymousJobPostText(company, slot, 'jp');
-              const viIntroText = buildAnonymousJobPostText(company, slot, 'vi');
-              const anonCodeBadge = formatAnonymousJobCodeBadge(company, slot);
+              const liveCompany =
+                kyujins.find((c) => c.id === previewModal.company.id) || previewModal.company;
+              const liveSlot =
+                liveCompany.areaBreakdown?.find((s) => s.slotId === previewModal.slot.slotId) ||
+                previewModal.slot;
+              const modalPerson = previewModal.person;
+              const jpIntroText = buildAnonymousJobPostText(liveCompany, liveSlot, 'jp');
+              const viIntroText = buildAnonymousJobPostText(liveCompany, liveSlot, 'vi');
+              const anonCodeBadge = formatAnonymousJobCodeBadge(liveCompany, liveSlot);
               const activeTargetPerson =
                 (previewTargetCandidateId &&
                   allPeopleCombined.find((p) => p.id === previewTargetCandidateId)) ||
@@ -11515,8 +11668,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 recordCandidateJobHistory(
                   activeTargetPerson.id,
                   isSchoolTarget,
-                  company,
-                  slot,
+                  liveCompany,
+                  liveSlot,
                   'sent'
                 );
               };
@@ -11525,9 +11678,74 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <div className="space-y-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2">
                     <div className="flex items-center gap-2">
-                      <span className="rounded bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
-                        {anonCodeBadge}
-                      </span>
+                      {previewEditingCode ? (
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={previewEditingCode.value}
+                            placeholder="078 / LTC8"
+                            onChange={(e) =>
+                              setPreviewEditingCode({ value: e.target.value })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSaveSlotJobCode(
+                                  liveCompany.id,
+                                  liveSlot.slotId,
+                                  previewEditingCode.value
+                                );
+                                setPreviewEditingCode(null);
+                              } else if (e.key === 'Escape') {
+                                setPreviewEditingCode(null);
+                              }
+                            }}
+                            className="w-24 rounded border border-indigo-500 bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-950 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSaveSlotJobCode(
+                                liveCompany.id,
+                                liveSlot.slotId,
+                                previewEditingCode.value
+                              );
+                              setPreviewEditingCode(null);
+                            }}
+                            className="rounded bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-indigo-700 cursor-pointer"
+                          >
+                            {uiLang === 'jp' ? '保存' : 'Lưu'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewEditingCode(null)}
+                            className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-300 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          title={
+                            uiLang === 'jp'
+                              ? 'クリックして求人番号を編集'
+                              : 'Bấm để sửa mã đơn'
+                          }
+                          onClick={() =>
+                            setPreviewEditingCode({
+                              value: anonCodeBadge.replace(/^#+/, ''),
+                            })
+                          }
+                          className="group inline-flex items-center gap-1 rounded bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white hover:bg-indigo-700 cursor-pointer"
+                        >
+                          <span>{anonCodeBadge}</span>
+                          <span className="text-[10px] opacity-80 group-hover:opacity-100">
+                            ✎
+                          </span>
+                        </button>
+                      )}
                       <span className="font-semibold text-indigo-950">
                         {uiLang === 'jp'
                           ? '送信履歴を記録する求職者（コピー時に自動保存）'
