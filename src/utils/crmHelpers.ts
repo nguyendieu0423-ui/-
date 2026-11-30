@@ -3777,11 +3777,8 @@ export const buildAnonymousJobPostText = (
     slot,
     lang
   );
-  const cleanShiftTime = anonymizeKyujinTextForCandidate(
-    stripKyujinPdfNoise(slot.shiftTime || ''),
-    comp,
-    slot,
-    lang
+  const cleanShiftTime = cleanKyujinShiftTimeText(
+    anonymizeKyujinTextForCandidate(stripKyujinPdfNoise(slot.shiftTime || ''), comp, slot, lang)
   );
   const cleanHolidays = anonymizeKyujinTextForCandidate(
     stripKyujinPdfNoise(slot.holidays || ''),
@@ -3789,11 +3786,8 @@ export const buildAnonymousJobPostText = (
     slot,
     lang
   );
-  const cleanOvertime = anonymizeKyujinTextForCandidate(
-    stripKyujinPdfNoise(slot.overtimeHours || ''),
-    comp,
-    slot,
-    lang
+  const cleanOvertime = sanitizeOvertimeHoursText(
+    anonymizeKyujinTextForCandidate(stripKyujinPdfNoise(slot.overtimeHours || ''), comp, slot, lang)
   );
   const cleanCommute = anonymizeKyujinTextForCandidate(
     stripKyujinPdfNoise(slot.commuteAllowance || ''),
@@ -3821,69 +3815,87 @@ export const buildAnonymousJobPostText = (
   if (lang === 'jp') {
     const jpSector = formatKyujinSectorForJp(sector, industry);
     const jpIndustry = sanitizeTextForJpOutput(industry);
-    const jpEmpType = formatKyujinEmploymentForJp(empType);
     const jpSalary = sanitizeTextForJpOutput(slot.salary || '') || '応相談';
     const jpHourly = sanitizeTextForJpOutput(slot.hourlyWage || '');
     const jpNet = sanitizeTextForJpOutput(slot.estimatedNetSalary || '');
     const jpAnnual = sanitizeTextForJpOutput(slot.annualSalary || '');
     const jpCommute = isBoilerplateOrEmptyValue(cleanCommute) ? '' : sanitizeTextForJpOutput(cleanCommute);
     const jpHousing = isBoilerplateOrEmptyValue(slot.housingSupport || '') ? '要確認' : sanitizeTextForJpOutput(slot.housingSupport || '') || '要確認';
-    const jpJobDesc = sanitizeTextForJpOutput(cleanJobDesc);
+    const jpJobDesc = sanitizeTextForJpOutput(cleanJobDesc)
+      .replace(/^[・●■◆▶▸★☆※\s/／]+/, '')
+      .trim();
     const jpExpDetail = isBoilerplateOrEmptyValue(cleanExpDetail) ? '' : sanitizeTextForJpOutput(cleanExpDetail);
     const jpInterview = isBoilerplateOrEmptyValue(cleanInterview) ? '' : sanitizeTextForJpOutput(cleanInterview);
     const jpBenefits = isBoilerplateOrEmptyValue(cleanBenefits) ? '' : sanitizeTextForJpOutput(cleanBenefits);
     const jpFacilityType = sanitizeTextForJpOutput(slot.facilityType || '');
-    const jpRecruit = sanitizeTextForJpOutput(slot.recruitCount || '');
-    const jpShift = sanitizeTextForJpOutput(cleanShiftTime);
+    const jpShift = cleanKyujinShiftTimeText(sanitizeTextForJpOutput(cleanShiftTime));
     const jpShiftType = sanitizeTextForJpOutput(slot.shiftType || '');
     const jpHolidays = isBoilerplateOrEmptyValue(cleanHolidays) ? '' : sanitizeTextForJpOutput(cleanHolidays);
-    const jpOvertime = isBoilerplateOrEmptyValue(cleanOvertime) ? '' : sanitizeTextForJpOutput(cleanOvertime);
-
-    const shiftLinePartsJp = [
-      jpShift,
-      jpShiftType ? `(${jpShiftType})` : '',
-      jpHolidays ? `休日：${jpHolidays}` : '',
-      jpOvertime ? `残業：${jpOvertime}` : '',
-    ].filter(Boolean);
-
-    const compPay = isBaito
-      ? [
-          jpHourly ? `時給 ${jpHourly}` : jpSalary,
-          jpCommute ? `交通費 ${jpCommute}` : '',
-          slot.shiftsPerWeek ? `シフト ${sanitizeTextForJpOutput(slot.shiftsPerWeek)}` : '',
-        ]
-          .filter(Boolean)
-          .join(' / ')
-      : [
-          `月給・総支給 ${jpSalary}`,
-          slot.nightShiftAllowance && !isBoilerplateOrEmptyValue(slot.nightShiftAllowance)
-            ? `夜勤手当 ${sanitizeTextForJpOutput(slot.nightShiftAllowance)}`
-            : '',
-          jpNet && /\d/.test(jpNet) ? `手取り目安 ${jpNet}` : '',
-          jpAnnual && /\d/.test(jpAnnual) ? `想定年収 ${jpAnnual}` : '',
-          jpCommute ? `交通費 ${jpCommute}` : '',
-          slot.bonus === '賞与あり'
-            ? `賞与あり${cleanBonusDetail ? `（${sanitizeTextForJpOutput(cleanBonusDetail)}）` : ''}`
-            : slot.bonus === '賞与なし'
-            ? `賞与なし${cleanBonusDetail ? `（${sanitizeTextForJpOutput(cleanBonusDetail)}）` : ''}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' / ');
+    const jpOvertime = isBoilerplateOrEmptyValue(cleanOvertime)
+      ? ''
+      : sanitizeOvertimeHoursText(sanitizeTextForJpOutput(cleanOvertime));
 
     const headerTitle = `【求人番号 ${anonJobCode}｜${sanitizeTextForJpOutput(visaEmploymentSummary)}｜${jpSector.includes(jpIndustry) ? jpSector : `${jpSector}・${jpIndustry}`}${jpFacilityType ? `（${jpFacilityType}）` : ''}】`;
+
+    const payBulletsJp: string[] = isBaito
+      ? [
+          jpHourly ? `・時給：${jpHourly}` : `・給与：${jpSalary}`,
+          jpCommute ? `・交通費：${jpCommute}` : '',
+          slot.shiftsPerWeek ? `・勤務日数：${sanitizeTextForJpOutput(slot.shiftsPerWeek)}` : '',
+        ].filter(Boolean)
+      : [
+          `・月給（総支給）：${jpSalary}`,
+          jpNet && /\d/.test(jpNet) ? `・手取り目安：${jpNet}` : '',
+          jpAnnual && /\d/.test(jpAnnual) ? `・想定年収：${jpAnnual}` : '',
+          slot.nightShiftAllowance && !isBoilerplateOrEmptyValue(slot.nightShiftAllowance)
+            ? `・夜勤手当：${sanitizeTextForJpOutput(slot.nightShiftAllowance)}`
+            : '',
+          slot.bonus === '賞与あり'
+            ? `・賞与：あり${cleanBonusDetail ? `（${sanitizeTextForJpOutput(cleanBonusDetail)}）` : ''}`
+            : slot.bonus === '賞与なし'
+            ? `・賞与：なし${cleanBonusDetail ? `（${sanitizeTextForJpOutput(cleanBonusDetail)}）` : ''}`
+            : '',
+          jpCommute ? `・交通費：${jpCommute}` : '',
+        ].filter(Boolean);
+
+    const timeBulletsJp: string[] = [
+      `・勤務時間：${jpShift ? `${jpShift}${jpShiftType ? `（${jpShiftType}）` : ''}` : jpShiftType || 'シフト応相談'}`,
+      hasNumericOvertimeValue(jpOvertime) ? `・残業：${jpOvertime}` : '',
+      `・休日：${jpHolidays || 'シフト・応相談'}`,
+    ].filter(Boolean);
+
+    const { insuranceLabel, otherBenefits } = extractInsuranceAndOtherBenefitsForJp(
+      jpBenefits,
+      sanitizeTextForJpOutput(slot.jobDescription || '')
+    );
+
+    const reqBulletsJp: string[] = [
+      `・住宅・寮：${jpHousing}`,
+      insuranceLabel ? `・加入保険：${insuranceLabel}` : '',
+      jpInterview ? `・選考フロー：${jpInterview}` : '',
+      otherBenefits && otherBenefits.length >= 2 ? `・福利厚生・特典：${otherBenefits}` : '',
+    ].filter(Boolean);
+
     const assembledJp = [
       `📢 ${headerTitle}`,
-      `📍 勤務地：${sanitizeTextForJpOutput(publicAreaJp)}（${jpEmpType}${jpRecruit ? ` / 募集 ${jpRecruit}` : ''}）`,
-      `💼 仕事内容：${jpJobDesc || '面談時に詳しくご説明いたします。'}｜経験：${expText}${jpExpDetail && jpExpDetail !== expText ? `（${jpExpDetail}）` : ''}｜日本語：${sanitizeTextForJpOutput(slot.minJlpt || '') || '応相談'}`,
-      `💰 給与・待遇：${compPay}`,
-      shiftLinePartsJp.length > 0
-        ? `⏰ 勤務時間・休日：${shiftLinePartsJp.join(' / ')}`
-        : `⏰ 勤務時間・休日：シフト・休日応相談`,
-      `✅ 寮・特典・選考：住宅 ${jpHousing}${jpInterview ? ` / 選考 ${jpInterview}` : ''}${jpBenefits ? ` / ${jpBenefits}` : ''}\nご興味がございましたら、ぜひお気軽にお返信ください！`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+      `📍 勤務地：${sanitizeTextForJpOutput(publicAreaJp)}`,
+      '',
+      '💼 仕事内容',
+      `・${jpJobDesc || '面談時に詳しくご説明いたします。'}`,
+      `・経験：${expText}${jpExpDetail && jpExpDetail !== expText ? `（${jpExpDetail}）` : ''}`,
+      `・日本語：${sanitizeTextForJpOutput(slot.minJlpt || '') || '応相談'}`,
+      '',
+      '💰 給与・待遇',
+      ...payBulletsJp,
+      '',
+      '⏰ 勤務時間・休日',
+      ...timeBulletsJp,
+      '',
+      '✅ 寮・特典・選考',
+      ...reqBulletsJp,
+      '',
+      'ご興味がございましたら、ぜひお気軽にお返信ください！',
+    ].join('\n');
 
     return anonymizeKyujinTextForCandidate(assembledJp, comp, slot, 'jp', {
       preservePipes: true,
@@ -4395,8 +4407,11 @@ export const stripKyujinPdfNoise = (
     .replace(
       /(?:^|[\s\n|｜])求人票(?:\s*[（(][^）)\n]{0,24}[）)])?(?=$|[\s\n|｜])/g,
       ' '
-    )
-    .replace(/(?:就業時間|勤務時間)\s*(?:[：:|｜]\s*|\s+)/g, '')
+    );
+  if (!options?.preservePipes) {
+    out = out.replace(/(?:就業時間|勤務時間)\s*(?:[：:|｜]\s*|\s+)/g, '');
+  }
+  out = out
     .replace(/[■●◆]\s*(?:夜間|介護|業務|清掃|調理|接客|作業|管理|補助)?$/g, '')
     .replace(
       /(?:^|[\s\n|｜])(?:更新日|作成日|公開日|掲載日)\s*[|｜:：]\s*(?:\d{4}[年\/\-]\d{1,2}[月\/\-]\d{1,2}日?|[令和平成]\d+年\d{1,2}月\d{1,2}日?|[^\s|｜\n]{1,24})/gi,
@@ -4429,8 +4444,83 @@ export const stripKyujinPdfNoise = (
     .trim();
 };
 
+const JOB_DESC_TRAILING_GARBAGE_RX =
+  /(?:求\s*人(?=\s|$|[：:|｜条件数内容票])|求人条件|求人数|性別不問|年齢(?=\s|[：:|｜不問制限満歳代]|$)|日本語レベル|日本語能力|総支給(?:額)?|手取り(?:目安)?|締め日|支払日|基本給|想定月収|想定年収|モデル年収|主な事業内容|会社概要|就業時間|勤務時間|休憩時間|受動喫煙|試用期間|選考方法|選考フロー|面接回数|応募書類|連絡先|電話番号|FAX|メールアドレス|社会保険(?:加入)?|加入保険)[\s\S]*$/i;
+
+export const cleanKyujinShiftTimeText = (raw = ''): string => {
+  const s = stripKyujinPdfNoise(String(raw || ''))
+    .replace(/(?:就業時間|勤務時間)\s*[：:|｜\s]*/g, '')
+    .replace(/\s*[/／]+\s*(?=[/／]|$)/g, '')
+    .replace(/^[\s/／・|｜、,：:]+|[\s/／・|｜、,：:]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!s || /^[/／・|｜、,\-]+$/.test(s)) return '';
+  return s;
+};
+
+export const sanitizeOvertimeHoursText = (raw = ''): string => {
+  const s = stripKyujinPdfNoise(String(raw || ''))
+    .replace(/^(?:月平均残業時間|平均残業時間|残業時間|時間外労働(?:時間)?|残業)\s*[：:|｜\s]*/i, '')
+    .replace(/^[\s/／・|｜、,：:]+|[\s/／・|｜、,：:]+$/g, '')
+    .trim();
+  if (!s) return '';
+  if (/^(?:代|手当|の有無|割増|支給|別途|含む|あり|有|円|分|時間|要確認|応相談|不明|未定|[-ー〜・/／]+)$/i.test(s)) {
+    return '';
+  }
+  if (/^(?:代|手当|の有無|割増)/.test(s)) return '';
+  if (/(?:残業代|固定残業代)/.test(s) && !/(?:時間|h\b)/i.test(s)) return '';
+  if (s.length <= 1 && !/[0-9０-９無]/.test(s)) return '';
+  return s;
+};
+
+const hasNumericOvertimeValue = (raw = ''): boolean => {
+  const cleaned = sanitizeOvertimeHoursText(raw);
+  if (!cleaned) return false;
+  const asciiDigits = cleaned.replace(/[０-９]/g, (c) =>
+    String.fromCharCode(c.charCodeAt(0) - 0xfee0)
+  );
+  if (!/\d/.test(asciiDigits)) return false;
+  if (/^\s*[0-9,，]+\s*円\s*$/.test(asciiDigits)) return false;
+  return true;
+};
+
+const extractInsuranceAndOtherBenefitsForJp = (
+  benefitsRaw = '',
+  extraRaw = ''
+): { insuranceLabel: string; otherBenefits: string } => {
+  const cleanBenefits = stripKyujinFormBoilerplate(String(benefitsRaw || '')).trim();
+  const cleanExtra = stripKyujinFormBoilerplate(String(extraRaw || '')).trim();
+  const combined = `${cleanBenefits} ${cleanExtra}`.trim();
+
+  let insuranceLabel = '';
+  const detailMatch = combined.match(
+    /(?:各種)?社会保険完備(?:\s*[（(][^）)\n]{2,36}[）)])?|社保完備|((?:健康|厚生|雇用|労災)(?:保険|年金)?(?:[・、,\s]+(?:健康|厚生|雇用|労災)(?:保険|年金)?){1,3})/
+  );
+  if (detailMatch) {
+    insuranceLabel = detailMatch[0].replace(/\s+/g, '').trim();
+  } else if (/社会保険(?:あり|加入)/.test(combined)) {
+    insuranceLabel = '社会保険あり';
+  }
+
+  let otherBenefits = cleanBenefits;
+  if (insuranceLabel) {
+    otherBenefits = otherBenefits
+      .replace(
+        /(?:各種)?社会保険完備(?:\s*[（(][^）)\n]{2,36}[）)])?|社保完備|社会保険(?:あり|加入)|(?:健康|厚生|雇用|労災)(?:保険|年金)?(?:[・、,\s]+(?:健康|厚生|雇用|労災)(?:保険|年金)?){1,3}/g,
+        ''
+      )
+      .replace(/^[\s、・,/／|｜]+|[\s、・,/／|｜]+$/g, '')
+      .replace(/[、・,]{2,}/g, '・')
+      .trim();
+  }
+
+  return { insuranceLabel, otherBenefits };
+};
+
 export const sanitizeJobDescriptionForCandidate = (desc = ''): string => {
-  const rawStr = String(desc || '').trim();
+  const rawStr = String(desc || '')
+    .replace(/\u3000/g, ' ')
+    .trim();
   if (!rawStr) return '';
 
   // 1. If a polluted string contains an explicit "主な仕事内容 / 仕事内容 / 業務内容" section, slice strictly from AFTER it!
@@ -4441,7 +4531,7 @@ export const sanitizeJobDescriptionForCandidate = (desc = ''): string => {
 
   // 2. If there was NO explicit job-content marker and the text starts with / is dominated by Kyujin sheet headers or 会社概要/事業内容, reject it cleanly!
   const headerBannerPollutedRx =
-    /^(?:\s*(?:特定技能\s*[12]?\s*号?|在留資格|関係社外秘|社外秘|海外招へい|求人票|案件番号|企業名|会社名|代表者|法人番号|事業所番号|所在地|本社所在地|TEL|FAX|設立|資本金|従業員数|ホームページ|URL|会社概要|主な事業内容|事業内容)\b)/i;
+    /^(?:\s*(?:特定技能\s*[12]?\s*号?|在留資格|関係社外秘|社外秘|海外招へい|求人票|求\s*人(?:条件|数|内容|詳細)?|性別不問|年齢(?:制限|不問)?|日本語レベル|総支給|手取り|締め日|支払日|基本給|案件番号|企業名|会社名|代表者|法人番号|事業所番号|所在地|本社所在地|TEL|FAX|設立|資本金|従業員数|ホームページ|URL|会社概要|主な事業内容|事業内容)(?=$|[\s:：|｜]))/i;
   if (!explicitJobMarker && headerBannerPollutedRx.test(targetText.trim())) {
     return '';
   }
@@ -4452,7 +4542,8 @@ export const sanitizeJobDescriptionForCandidate = (desc = ''): string => {
     .replace(
       /(?:^|\n)\s*(?:海外招へい\s*(?:可|不可)?|特定技能\s*[12]?\s*号?\s*求人票?|在留資格\s*[：:|｜]?\s*[^\n]*|所在地\s*[：:|｜]?[^\n]*|TEL\s*[：:|｜]?[^\n]*|FAX\s*[：:|｜]?[^\n]*)/gi,
       '\n'
-    );
+    )
+    .replace(JOB_DESC_TRAILING_GARBAGE_RX, '');
 
   const cleaned = stripKyujinPdfNoise(targetText);
   return cleaned
@@ -4461,10 +4552,8 @@ export const sanitizeJobDescriptionForCandidate = (desc = ''): string => {
     .replace(/(?:[※＊]\s*(?:社内用|内部メモ|担当メモ|紹介手数料)[^\n。]*[。\n]?)/g, '')
     .replace(/(?:[（(](?:社内メモ|担当用|内部用)[^)）]*[)）])/g, '')
     .replace(/(?:^|[\s\n])(?:企業名|会社名|代表者|所在地|TEL|FAX|主な事業内容|事業内容)\s*[:：]\s*[^\n]{1,60}/g, ' ')
-    .replace(
-      /(?:主な事業内容|会社概要|就業時間|勤務時間|受動喫煙|試用期間|選考方法|応募書類|連絡先|電話番号|FAX|メールアドレス)[\s\S]*$/i,
-      ''
-    )
+    .replace(JOB_DESC_TRAILING_GARBAGE_RX, '')
+    .replace(/^[・●■◆▶▸★☆※\s/／]+|[\s/／・]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 };
@@ -4737,10 +4826,10 @@ export const normalizeKyujinItem = (
   const compEmploymentType = cleanLegacyStr(comp.employmentType ?? comp.employment_type);
   const compJobCode = stripKyujinPdfNoise(cleanLegacyStr(comp.jobCode ?? comp.job_code));
   const compArea = stripKyujinPdfNoise(cleanLegacyStr(comp.area));
-  const compShiftTime = stripKyujinPdfNoise(cleanLegacyStr(comp.shiftTime ?? comp.shift_time));
+  const compShiftTime = cleanKyujinShiftTimeText(cleanLegacyStr(comp.shiftTime ?? comp.shift_time));
   const compShiftType = cleanLegacyStr(comp.shiftType ?? comp.shift_type);
   const compHolidays = stripKyujinPdfNoise(cleanLegacyStr(comp.holidays));
-  const compOvertimeHours = stripKyujinPdfNoise(
+  const compOvertimeHours = sanitizeOvertimeHoursText(
     cleanLegacyStr(comp.overtimeHours ?? comp.overtime_hours)
   );
   const compSalary = sanitizeExcelFloatText(
@@ -4946,7 +5035,7 @@ export const normalizeKyujinItem = (
       (effectiveHourly ? `時給 ${effectiveHourly}` : '給与要確認');
 
     const slShiftTime =
-      stripKyujinPdfNoise(cleanLegacyStr(sl.shiftTime ?? sl.shift_time)) || compShiftTime;
+      cleanKyujinShiftTimeText(cleanLegacyStr(sl.shiftTime ?? sl.shift_time)) || compShiftTime;
     const slShiftType =
       cleanLegacyStr(sl.shiftType ?? sl.shift_type) ||
       compShiftType ||
@@ -4954,7 +5043,7 @@ export const normalizeKyujinItem = (
     const slHolidays =
       stripKyujinPdfNoise(cleanLegacyStr(sl.holidays)) || compHolidays;
     const slOvertimeHours =
-      stripKyujinPdfNoise(cleanLegacyStr(sl.overtimeHours ?? sl.overtime_hours)) ||
+      sanitizeOvertimeHoursText(cleanLegacyStr(sl.overtimeHours ?? sl.overtime_hours)) ||
       compOvertimeHours;
     const slEstNet =
       sanitizeExcelFloatText(
@@ -5433,13 +5522,16 @@ const extractDetailedKyujinSpecs = (
     }
   }
 
+  shiftTime = cleanKyujinShiftTimeText(shiftTime);
+
   const holidayM =
     cleanedText.match(/(?:年間休日日数|年間休日|休日(?:・休暇)?)\s*[：:|｜\s]*([^\n|｜]{2,60})/i);
   const holidays = holidayM ? holidayM[1].trim() : '';
 
-  const overtimeM =
-    cleanedText.match(/(?:残業(?:時間)?|時間外労働(?:時間)?)\s*[：:|｜\s]*([^\n|｜]{2,45})/i);
-  const overtimeHours = overtimeM ? overtimeM[1].trim() : '';
+  const overtimeM = cleanedText.match(
+    /(?:月平均残業時間|平均残業時間|残業時間|時間外労働(?:時間)?|残業(?!(?:代|手当)))\s*[：:|｜\s]*([^\n|｜]{1,45})/i
+  );
+  const overtimeHours = overtimeM ? sanitizeOvertimeHoursText(overtimeM[1]) : '';
 
   const commuteM =
     cleanedText.match(/(?:交通費|通勤手当)\s*[：:|｜\s]*([^\n|｜]{2,45})/i);
@@ -5455,7 +5547,13 @@ const extractDetailedKyujinSpecs = (
   const interviewProcess = interviewM ? interviewM[1].trim() : '';
 
   const benefitsM = cleanedText.match(/(?:福利厚生|諸手当|特別待遇|資格取得支援)\s*[：:|｜\s]*([^\n]{2,120})/i);
-  const specialBenefits = benefitsM ? benefitsM[1].trim() : '';
+  const insuranceM = cleanedText.match(/(?:加入保険|社会保険)\s*[：:|｜\s]*([^\n|｜]{2,60})/i);
+  let specialBenefits = benefitsM ? benefitsM[1].trim() : '';
+  if (insuranceM && insuranceM[1].trim() && !/保険/.test(specialBenefits)) {
+    specialBenefits = specialBenefits
+      ? `${insuranceM[1].trim()}、${specialBenefits}`
+      : insuranceM[1].trim();
+  }
 
   const shiftType = detectKyujinShiftType(shiftTime, cleanedText);
 
@@ -5532,7 +5630,7 @@ const parseExcelBlockToKyujin = (
           const nextRow = (blockRows[nr] || []).map((v) => sanitizeExcelFloatText(v));
           const nextFirst = nextRow.find(Boolean) || '';
           if (
-            /^(?:給与|月給|基本給|時給|賃金|就業時間|勤務時間|休憩時間|休日|年間休日|残業|応募条件|資格|経験|日本語|福利厚生|賞与|交通費|勤務地|勤務先|会社概要|主な事業内容|選考|試用期間)/.test(
+            /^(?:給与|月給|基本給|時給|賃金|総支給|手取り|締め日|支払日|求\s*人|求人条件|求人数|性別不問|年齢|日本語レベル|就業時間|勤務時間|休憩時間|休日|年間休日|残業|応募条件|資格|経験|日本語|福利厚生|社会保険|加入保険|賞与|交通費|勤務地|勤務先|会社概要|主な事業内容|選考|試用期間)/.test(
               nextFirst
             )
           ) {
@@ -6179,7 +6277,7 @@ export const parseRawKyujinTextFallback = (rawText: string, sourceTitle = 'Text 
     );
     const descSearchTarget = kyujinContentSliceM ? kyujinContentSliceM[1] : block;
     const jobDescM = descSearchTarget.match(
-      /(?:主な仕事内容|仕事内容|業務内容)\s*[：:|｜\s]+([\s\S]{4,600}?)(?=\n\s*(?:就業時間|勤務時間|給与|月給|基本給|時給|休日|年間休日|福利厚生|選考|主な事業内容|会社概要|$))/i
+      /(?:主な仕事内容|仕事内容|業務内容)\s*[：:|｜\s]+([\s\S]{4,600}?)(?=\n\s*(?:求\s*人|求人条件|求人数|性別不問|年齢|日本語レベル|総支給|手取り|締め日|支払日|就業時間|勤務時間|給与|月給|基本給|時給|休日|年間休日|福利厚生|社会保険|加入保険|選考|主な事業内容|会社概要|$))/i
     );
     const extractedDesc = jobDescM ? sanitizeJobDescriptionForCandidate(jobDescM[1]) : '';
     const housingMarked =

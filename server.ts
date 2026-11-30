@@ -128,10 +128,10 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
 8. overseasRecruitOk: 「海外招へい 可 / 不可」の丸印・チェックを確認し、可なら "可"、不可なら "不可"、記載不明なら ""。
 9. facilityType: 介護の場合の施設形態（デイサービス、グループホーム、有料老人ホーム、特別養護老人ホーム、老健、訪問介護）。
 10. area: 勤務地を「都道府県＋市区町村・区」レベル（例: "大阪府堺市美原区", "滋賀県大津市"）までで記載し、施設名・建物名（例: レストコート堺、グッドタイムホーム等）や町名・番地（小平尾267-1等）は絶対に混入させないこと。複数拠点がある場合は「・」で区切って「都道府県＋市区町村/区」のみ列挙すること。
-11. shiftTime: 勤務時間・シフト枠（「就業時間」という項目ラベル自体は含めず値のみ抽出。例: "9:00 ～ 18:00 (休憩1時間)" や、複数シフト ①08:00〜17:00 / ②09:00〜18:00 等）。他行の項目と取り違えないこと。
+11. shiftTime: 勤務時間・シフト枠（「就業時間」という項目ラベル自体や先頭・末尾の余分な「/」は絶対に含めず値のみ抽出。例: "9:00 ～ 18:00 (休憩1時間)" や、複数シフト ①08:00〜17:00 / ②09:00〜18:00 等）。他行の項目と取り違えないこと。
 12. shiftType: 勤務形態を「日勤のみ」「シフト制」「夜勤あり」から正確に判定（22:00以降の深夜・夜勤シフトがなければ「日勤のみ」または「シフト制（夜勤なし）」として扱う）。
 13. holidays: 年間休日日数・休日形態（例: 110日/年・月7〜10日、完全週休2日制 等）。「はあるか、あれば何時間か」などの設問定型文は絶対に混ぜないこと。
-14. overtimeHours: 残業時間・みなし残業・月平均残業時間（例: 月平均10時間、なし）。「はあるか、あれば何時間か」などの設問定型文は絶対に混ぜないこと。
+14. overtimeHours: 残業時間・みなし残業・月平均残業時間（例: 月平均10時間、なし）。「はあるか、あれば何時間か」などの設問定型文や「残業代」の切り取り文字（"代" 等）は絶対に混ぜないこと。
 15. salary: 給与・月給・基本給・想定月収・総支給から必ず抽出（例: 280,000円, 22万円, 月給215,000円）。※試用期間中のアルバイト時給より、本採用時の「月給」「基本給」「想定月収」を最優先すること！純粋なアルバイト求人のみ「時給 1,150円〜」とする。金額の記載がある場合は絶対に「給与要確認」にしないこと。
 16. nightShiftAllowance: 夜勤手当（例: 6,000円/回、なし）。
 17. estimatedNetSalary: 「手取り」欄の金額（例: 223,270円、約185,000円）。表の隣・別行の値と取り違えないこと。
@@ -152,6 +152,7 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
    ★厳守：
    - ページ上部のヘッダー（「求人票」「関係社外秘」「社外秘」「取扱注意」「極秘」「写真掲載許可もらう」「海外招へい 可/不可」「特定技能1号」「在留資格」「案件番号〜」「企業名〜」「代表者」「所在地」「TEL」「更新日」「法人番号」「--- Trang X/Y ---」）は絶対に jobDescription に含めないこと。
    - 「会社概要」ブロックの「主な事業内容」「事業内容」と取り違えないこと（事業内容は jobDescription に混ぜない）。
+   - 「求 人」「求人条件」「求人数」「性別不問」「年齢」「日本語レベル」「総支給」「手取り」「締め日」「支払日」「基本給」など給与表・応募条件のテキストは絶対に jobDescription に混ぜないこと。
    - 表の「|」「｜」記号も絶対に混入させないこと。記載がない場合は "" を返すこと。
 31. excludedNationalities: 採用不可・NGと明記された国籍の配列（例: ["ネパール"], ["ベトナム"]）。記載がなければ []。
 32. excludedGenders: 採用不可・NGと明記された性別の配列（例: "男性NG" や "女性限定" なら ["男性"]、"女性NG" や "男性限定" なら ["女性"]）。記載がなければ []。
@@ -1036,22 +1037,51 @@ async function startServer() {
         );
 
       const sanitizeServerJobDesc = (rawDesc: unknown): string => {
-        const str = String(rawDesc ?? '').trim();
+        const str = String(rawDesc ?? '')
+          .replace(/\u3000/g, ' ')
+          .trim();
         if (!str) return '';
         const explicitMarker = str.match(/(?:主な仕事内容|仕事内容|業務内容)\s*[：:|｜\s]+([\s\S]+)/);
         let body = explicitMarker ? explicitMarker[1] : str;
         if (
           !explicitMarker &&
-          /^(?:\s*(?:特定技能\s*[12]?\s*号?|在留資格|関係社外秘|社外秘|海外招へい|求人票|案件番号|企業名|会社名|代表者|法人番号|所在地|TEL|FAX|会社概要|主な事業内容|事業内容)\b)/i.test(
+          /^(?:\s*(?:特定技能\s*[12]?\s*号?|在留資格|関係社外秘|社外秘|海外招へい|求人票|求\s*人(?:条件|数|内容|詳細)?|性別不問|年齢(?:制限|不問)?|日本語レベル|総支給|手取り|締め日|支払日|基本給|案件番号|企業名|会社名|代表者|法人番号|所在地|TEL|FAX|会社概要|主な事業内容|事業内容)(?=$|[\s:：|｜]))/i.test(
             body.trim()
           )
         ) {
           return '';
         }
         body = body
-          .replace(/(?:主な事業内容|会社概要|就業時間|勤務時間|受動喫煙|試用期間|選考方法|応募書類|連絡先)[\s\S]*$/i, '')
+          .replace(
+            /(?:求\s*人(?=\s|$|[：:|｜条件数内容票])|求人条件|求人数|性別不問|年齢(?=\s|[：:|｜不問制限満歳代]|$)|日本語レベル|日本語能力|総支給(?:額)?|手取り(?:目安)?|締め日|支払日|基本給|想定月収|想定年収|モデル年収|主な事業内容|会社概要|就業時間|勤務時間|休憩時間|受動喫煙|試用期間|選考方法|応募書類|連絡先|社会保険(?:加入)?|加入保険)[\s\S]*$/i,
+            ''
+          )
           .trim();
-        return cleanKyujinField(body);
+        return cleanKyujinField(body).replace(/^[・●■◆▶▸★☆※\s/／]+|[\s/／・]+$/g, '').trim();
+      };
+
+      const cleanServerShiftTime = (rawShift: unknown): string =>
+        cleanKyujinField(rawShift)
+          .replace(/^(?:就業時間|勤務時間)\s*[：:|｜\s]*/g, '')
+          .replace(/^[\s/／・|｜、,：:]+|[\s/／・|｜、,：:]+$/g, '')
+          .trim();
+
+      const cleanServerOvertime = (rawOt: unknown): string => {
+        const s = cleanKyujinField(rawOt)
+          .replace(/^(?:月平均残業時間|平均残業時間|残業時間|時間外労働(?:時間)?|残業)\s*[：:|｜\s]*/i, '')
+          .replace(/^[\s/／・|｜、,：:]+|[\s/／・|｜、,：:]+$/g, '')
+          .trim();
+        if (
+          !s ||
+          /^(?:代|手当|の有無|割増|支給|別途|含む|あり|有|円|分|時間|要確認|応相談|不明|未定|[-ー〜・/／]+)$/i.test(
+            s
+          ) ||
+          /^(?:代|手当|の有無|割増)/.test(s) ||
+          (s.length <= 1 && !/[0-9０-９無]/.test(s))
+        ) {
+          return '';
+        }
+        return s;
       };
 
       const normalizedItems = rawItems.map((item) => {
@@ -1138,10 +1168,10 @@ async function startServer() {
           trialPeriodNote: cleanTrialNote,
           overseasRecruitOk: cleanOverseas,
           area: cleanKyujinField(item.area),
-          shiftTime: cleanKyujinField(item.shiftTime),
+          shiftTime: cleanServerShiftTime(item.shiftTime),
           shiftType: cleanKyujinField(item.shiftType),
           holidays: cleanKyujinField(item.holidays),
-          overtimeHours: cleanKyujinField(item.overtimeHours),
+          overtimeHours: cleanServerOvertime(item.overtimeHours),
           salary: sanitizeExcelFloatText(finalSalary),
           hourlyWage: sanitizeExcelFloatText(finalHourly),
           estimatedNetSalary: cleanNet,
