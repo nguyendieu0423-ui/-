@@ -4910,11 +4910,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     items: Array<Record<string, unknown>>,
     sourceName: string
   ) => {
-    const fallbackComp = sourceName
-      .replace(/^求人票[_・\-\s]*/i, '')
-      .replace(/様.*$/, '')
-      .replace(/\.[^.]+$/, '')
-      .trim();
+    const fallbackComp = normalizeKyujinCompanyName(
+      sourceName
+        .replace(/^求人票[_・\-\s]*/i, '')
+        .replace(/\.[^.]+$/, '')
+        .trim()
+    );
 
     return items.map((parsed, idx) => {
       const str = (key: string) => String(parsed[key] ?? '').trim();
