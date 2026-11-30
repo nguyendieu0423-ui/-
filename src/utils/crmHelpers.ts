@@ -6329,6 +6329,7 @@ export const extractPlainTextFromLocalDocumentFile = async (
       const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sName], {
         header: 1,
         defval: '',
+        raw: false,
       });
       const lines = rows
         .map((r) =>
@@ -6403,7 +6404,24 @@ export const extractRirekishoTextFromLocalFile = async (
 
   const base64Data = await fileToBase64(file);
   const mimeType = file.type || (lower.endsWith('.pdf') ? 'application/pdf' : 'image/png');
-  return [{ inlineData: { mimeType, data: base64Data } }];
+  const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+    { inlineData: { mimeType, data: base64Data } },
+  ];
+
+  if (lower.endsWith('.pdf') || mimeType === 'application/pdf') {
+    try {
+      const pdfResult = await extractPdfWithOcrFallback(file, undefined, {
+        includeVisualImages: false,
+      });
+      if (pdfResult.text && pdfResult.meaningfulCharCount >= 30) {
+        parts.push({ text: `【PDFテキスト抽出参考データ】\n${pdfResult.text}` });
+      }
+    } catch {
+      // Keep PDF inlineData even if local pdfjs text extraction fails
+    }
+  }
+
+  return parts;
 };
 
 export const fileToBase64 = (file: Blob): Promise<string> => fileToBase64Raw(file);
@@ -7164,34 +7182,313 @@ export interface LocalRirekishoParseResult {
   filledFieldCount: number;
 }
 
-const parseRirekishoHistoryRowLine = (
-  line: string
-): { year: string; month: string; content: string } | null => {
-  const clean = line.replace(/\s+/g, ' ').trim();
-  if (!clean || /^(?:年|西暦|学歴|職歴|免許|資格|以上)[|\s｜]*$/i.test(clean)) return null;
+const toAsciiRirekishoDigits = (val = ''): string =>
+  String(val || '').replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
 
-  // Format 1: "2018 | 09 | 〇〇高等学校 卒業" or "2018年 | 9月 | 〇〇入社"
-  const pipeM = clean.match(
+const convertJapaneseEraToYearText = (raw = ''): string => {
+  const s = toAsciiRirekishoDigits(raw).trim();
+  const reiwa = s.match(/(?:令和|R)\s*(元|\d{1,2})\s*年?/i);
+  if (reiwa) return String(2018 + (reiwa[1] === '元' ? 1 : Number(reiwa[1])));
+  const heisei = s.match(/(?:平成|H)\s*(元|\d{1,2})\s*年?/i);
+  if (heisei) return String(1988 + (heisei[1] === '元' ? 1 : Number(heisei[1])));
+  const showa = s.match(/(?:昭和|S)\s*(元|\d{1,2})\s*年?/i);
+  if (showa) return String(1925 + (showa[1] === '元' ? 1 : Number(showa[1])));
+  return s;
+};
+
+export const normalizeRirekishoHistoryRow = (rawItem: {
+  year?: unknown;
+  month?: unknown;
+  content?: unknown;
+}): { year: string; month: string; content: string } | null => {
+  let year = toAsciiRirekishoDigits(String(rawItem?.year ?? '')).trim();
+  let month = toAsciiRirekishoDigits(String(rawItem?.month ?? '')).trim();
+  let content = String(rawItem?.content ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Convert Japanese era strings (e.g. 平成28年 / 令和3年4月) in year field
+  const yearEraReplaced = year
+    .replace(/(?:令和|R)\s*(元|\d{1,2})\s*年?/gi, (_, num) =>
+      `${2018 + (num === '元' ? 1 : Number(num))}年`
+    )
+    .replace(/(?:平成|H)\s*(元|\d{1,2})\s*年?/gi, (_, num) =>
+      `${1988 + (num === '元' ? 1 : Number(num))}年`
+    )
+    .replace(/(?:昭和|S)\s*(元|\d{1,2})\s*年?/gi, (_, num) =>
+      `${1925 + (num === '元' ? 1 : Number(num))}年`
+    );
+
+  // Split YYYY.MM.DD / YYYY/MM/DD / YYYY年M月D日 / YYYY年M月 / YYYY.MM if mistakenly placed in year
+  const fullDateInYear = yearEraReplaced.match(
+    /^(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*月?(?:\s*[.\-\/]\s*\d{1,2}\s*日?)?(?:\s+(.+))?$/
+  );
+  if (fullDateInYear) {
+    year = fullDateInYear[1];
+    const mNum = Number(fullDateInYear[2]);
+    if (!month && mNum >= 1 && mNum <= 12) {
+      month = String(mNum).padStart(2, '0');
+    }
+    if (!content && fullDateInYear[3]) {
+      content = fullDateInYear[3].trim();
+    }
+  } else {
+    const pureYearM = yearEraReplaced.match(/^(\d{4})\s*年?$/);
+    if (pureYearM) {
+      year = pureYearM[1];
+    } else {
+      year = convertJapaneseEraToYearText(yearEraReplaced);
+    }
+  }
+
+  // If year or month is missing, check if content begins with a date or month
+  if (content) {
+    const normContent = toAsciiRirekishoDigits(content)
+      .replace(/(?:令和|R)\s*(元|\d{1,2})\s*年/gi, (_, num) =>
+        `${2018 + (num === '元' ? 1 : Number(num))}年`
+      )
+      .replace(/(?:平成|H)\s*(元|\d{1,2})\s*年/gi, (_, num) =>
+        `${1988 + (num === '元' ? 1 : Number(num))}年`
+      )
+      .replace(/(?:昭和|S)\s*(元|\d{1,2})\s*年/gi, (_, num) =>
+        `${1925 + (num === '元' ? 1 : Number(num))}年`
+      );
+
+    if (!year || !month) {
+      const leadFull = normContent.match(
+        /^(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*月?(?:\s*[.\-\/]\s*\d{1,2}\s*日?)?\s+(.+)$/
+      );
+      if (leadFull) {
+        if (!year) year = leadFull[1];
+        const mNum = Number(leadFull[2]);
+        if (!month && mNum >= 1 && mNum <= 12) month = String(mNum).padStart(2, '0');
+        content = leadFull[3].trim();
+      } else if (year && !month) {
+        const leadMonth = normContent.match(/^(\d{1,2})\s*月\s+(.+)$/);
+        if (leadMonth) {
+          const mNum = Number(leadMonth[1]);
+          if (mNum >= 1 && mNum <= 12) {
+            month = String(mNum).padStart(2, '0');
+            content = leadMonth[2].trim();
+          }
+        }
+      }
+    }
+  }
+
+  month = month.replace(/月/g, '').trim();
+  if (/^\d{1,2}$/.test(month)) {
+    const mNum = Number(month);
+    month = mNum >= 1 && mNum <= 12 ? String(mNum).padStart(2, '0') : '';
+  } else {
+    month = '';
+  }
+
+  if (
+    /^(?:以上|西暦|年|月|学\s*歴|職\s*歴|学\s*歴\s*[・･]\s*職\s*歴|免許\s*[・･]\s*資格|資格\s*[・･]\s*免許)$/i.test(
+      content
+    )
+  ) {
+    return null;
+  }
+
+  if (!year && !month && !content) return null;
+  return { year, month, content };
+};
+
+export const normalizeRirekishoHistoryRows = (
+  rows: unknown
+): Array<{ year: string; month: string; content: string }> => {
+  if (!Array.isArray(rows)) return [];
+  const out: Array<{ year: string; month: string; content: string }> = [];
+  const seen = new Set<string>();
+  for (const item of rows) {
+    const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+    const norm = normalizeRirekishoHistoryRow(obj);
+    if (!norm) continue;
+    const sig = `${norm.year}|${norm.month}|${norm.content}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(norm);
+  }
+  return out;
+};
+
+const isDateCellToken = (cell: string): boolean => {
+  const s = toAsciiRirekishoDigits(cell).trim();
+  return (
+    /^\d{4}\s*年?$/.test(s) ||
+    /^\d{4}\s*[.\-\/年]\s*\d{1,2}(?:\s*[.\-\/月]\s*\d{1,2}\s*日?)?$/.test(s) ||
+    /^(?:令和|平成|昭和|R|H|S)\s*(?:元|\d{1,2})\s*年(?:\s*\d{1,2}\s*月?)?$/i.test(s)
+  );
+};
+
+const parseRirekishoSingleSegment = (
+  segment: string
+): { year: string; month: string; content: string } | null => {
+  const clean = toAsciiRirekishoDigits(segment)
+    .replace(/\u3000/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    !clean ||
+    /^(?:年|月|西暦|学\s*歴|職\s*歴|学歴・職歴|免許[・･]資格|以上)[|\s｜]*$/i.test(clean)
+  ) {
+    return null;
+  }
+
+  const withWesternYears = clean
+    .replace(/(?:令和|R)\s*(元|\d{1,2})\s*年/gi, (_, num) =>
+      `${2018 + (num === '元' ? 1 : Number(num))}年`
+    )
+    .replace(/(?:平成|H)\s*(元|\d{1,2})\s*年/gi, (_, num) =>
+      `${1988 + (num === '元' ? 1 : Number(num))}年`
+    )
+    .replace(/(?:昭和|S)\s*(元|\d{1,2})\s*年/gi, (_, num) =>
+      `${1925 + (num === '元' ? 1 : Number(num))}年`
+    );
+
+  // Format A: "2018 | 09 | 〇〇高等学校 卒業" or "2018年 | 9月 | 〇〇入社"
+  const pipe3M = withWesternYears.match(
     /^(?:(\d{4})\s*年?)?\s*[|｜\t]\s*(?:(\d{1,2})\s*月?)?\s*[|｜\t]\s*(.+)$/
   );
-  if (pipeM && pipeM[3].trim()) {
-    return {
-      year: pipeM[1] || '',
-      month: pipeM[2] ? pipeM[2].padStart(2, '0') : '',
-      content: pipeM[3].replace(/[|｜]+/g, ' ').trim(),
-    };
+  if (pipe3M && pipe3M[3].trim()) {
+    return normalizeRirekishoHistoryRow({
+      year: pipe3M[1] || '',
+      month: pipe3M[2] || '',
+      content: pipe3M[3].replace(/[|｜]+/g, ' ').trim(),
+    });
   }
 
-  // Format 2: "2018年9月 〇〇高等学校 卒業" or "2018/09 〇〇入社"
-  const inlineM = clean.match(/^(\d{4})\s*[年\/\-]\s*(\d{1,2})\s*月?\s+(.+)$/);
-  if (inlineM && inlineM[3].trim()) {
-    return {
-      year: inlineM[1],
-      month: inlineM[2].padStart(2, '0'),
-      content: inlineM[3].replace(/[|｜]+/g, ' ').trim(),
-    };
+  // Format B: "2018.09.01 | 〇〇高等学校 入学" or "2018/09 | 〇〇" or "2018年9月 | 〇〇"
+  const pipeFullDateM = withWesternYears.match(
+    /^(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*月?(?:\s*[.\-\/]\s*\d{1,2}\s*日?)?\s*[|｜\t]\s*(.+)$/
+  );
+  if (pipeFullDateM && pipeFullDateM[3].trim()) {
+    return normalizeRirekishoHistoryRow({
+      year: pipeFullDateM[1],
+      month: pipeFullDateM[2],
+      content: pipeFullDateM[3].replace(/[|｜]+/g, ' ').trim(),
+    });
   }
 
+  // Format C: "2018 09 | 〇〇高等学校 入学" (year and month in same PDF block before pipe)
+  const pipeYearMonthSpaceM = withWesternYears.match(
+    /^(\d{4})\s*年?\s+(\d{1,2})\s*月?\s*[|｜\t]\s*(.+)$/
+  );
+  if (pipeYearMonthSpaceM && pipeYearMonthSpaceM[3].trim()) {
+    return normalizeRirekishoHistoryRow({
+      year: pipeYearMonthSpaceM[1],
+      month: pipeYearMonthSpaceM[2],
+      content: pipeYearMonthSpaceM[3].replace(/[|｜]+/g, ' ').trim(),
+    });
+  }
+
+  // Format D: "2018.09.01 〇〇高等学校 入学" / "2018年9月 〇〇高等学校 卒業" / "2018/09 〇〇入社"
+  const inlineFullDateM = withWesternYears.match(
+    /^(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*月?(?:\s*[.\-\/]\s*\d{1,2}\s*日?)?\s+(.+)$/
+  );
+  if (inlineFullDateM && inlineFullDateM[3].trim()) {
+    return normalizeRirekishoHistoryRow({
+      year: inlineFullDateM[1],
+      month: inlineFullDateM[2],
+      content: inlineFullDateM[3].replace(/[|｜]+/g, ' ').trim(),
+    });
+  }
+
+  // Format E: "2018 09 〇〇高等学校 入学" (pure space-separated 3 columns)
+  const space3M = withWesternYears.match(
+    /^(\d{4})\s*年?\s+(\d{1,2})\s*月?\s+([^\d\s|｜].+)$/
+  );
+  if (space3M && space3M[3].trim()) {
+    return normalizeRirekishoHistoryRow({
+      year: space3M[1],
+      month: space3M[2],
+      content: space3M[3].replace(/[|｜]+/g, ' ').trim(),
+    });
+  }
+
+  return null;
+};
+
+const parseRirekishoHistoryRowLine = (
+  line: string
+): Array<{ year: string; month: string; content: string }> => {
+  const cells = line
+    .split(/\s*[|｜\t]+\s*/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  if (cells.length >= 4) {
+    // Split 2-column Rirekisho lines (left table + right table on same Y line)
+    const segments: string[][] = [];
+    let current: string[] = [];
+    for (const cell of cells) {
+      const hasContentAlready = current.some(
+        (c) => !isDateCellToken(c) && !/^\d{1,2}\s*月?$/.test(toAsciiRirekishoDigits(c))
+      );
+      if (hasContentAlready && isDateCellToken(cell)) {
+        segments.push(current);
+        current = [cell];
+      } else {
+        current.push(cell);
+      }
+    }
+    if (current.length > 0) segments.push(current);
+
+    if (segments.length > 1) {
+      const multiResults: Array<{ year: string; month: string; content: string }> = [];
+      for (const seg of segments) {
+        const parsed = parseRirekishoSingleSegment(seg.join(' | '));
+        if (parsed) multiResults.push(parsed);
+      }
+      if (multiResults.length > 0) return multiResults;
+    }
+  }
+
+  const single = parseRirekishoSingleSegment(line);
+  return single ? [single] : [];
+};
+
+const classifyRirekishoRowSection = (
+  content: string,
+  activeSection: 'none' | 'edu' | 'work' | 'qual' | 'edu_or_work'
+): 'edu' | 'work' | 'qual' | null => {
+  const c = String(content || '').trim();
+  if (!c) return null;
+
+  const isQualKw =
+    /(?:合格|取得|免許|資格|検定|JLPT|JFT|日本語能力試験|特定技能(?:評価)?試験|自動車運転|初任者研修|実務者研修|介護福祉士|N[1-5]\b)/i.test(
+      c
+    );
+  const isEduKw =
+    /(?:入学|卒業|中退|修了|在学|高等学校|高校|中学校|中学|小学校|大学|大学院|専門学校|専修学校|学院|日本語学校|短期大学|高専|trường|đại học|cao đẳng)/i.test(
+      c
+    );
+  const isWorkKw =
+    /(?:入社|退社|退職|転職|在職|勤務|従事|現在に至る|アルバイト|パート|派遣|正社員|契約社員|技能実習|株式会社|有限会社|合同会社|社会福祉法人|医療法人|特別養護老人ホーム|老人ホーム|デイサービス|工場|病院|ホテル|レストラン|công ty|làm việc)/i.test(
+      c
+    );
+
+  if (isQualKw && !isEduKw && !isWorkKw) return 'qual';
+  if (activeSection === 'qual') return isEduKw ? 'edu' : isWorkKw ? 'work' : 'qual';
+  if (activeSection === 'edu') {
+    if (isWorkKw && !isEduKw) return 'work';
+    return 'edu';
+  }
+  if (activeSection === 'work') {
+    if (isEduKw && !isWorkKw) return 'edu';
+    return 'work';
+  }
+  if (activeSection === 'edu_or_work') {
+    if (isQualKw && !isEduKw && !isWorkKw) return 'qual';
+    if (isWorkKw && !isEduKw) return 'work';
+    if (isEduKw && !isWorkKw) return 'edu';
+    return 'edu';
+  }
+  if (isEduKw) return 'edu';
+  if (isWorkKw) return 'work';
+  if (isQualKw) return 'qual';
   return null;
 };
 
@@ -7200,7 +7497,9 @@ export const parseStructuredRirekishoFromText = (
   person: Partial<Candidate> = {}
 ): LocalRirekishoParseResult => {
   const base = createInitialRirekishoDraft(person);
-  const text = String(rawText || '').trim();
+  const text = String(rawText || '')
+    .replace(/^【PDFテキスト抽出参考データ】\s*/gm, '')
+    .trim();
   if (!text) return { extracted: {}, filledFieldCount: 0 };
 
   const out: Record<string, unknown> = {};
@@ -7220,11 +7519,33 @@ export const parseStructuredRirekishoFromText = (
     .map((l) => l.trim())
     .filter(Boolean);
 
-  // 1. Key-value table / label scanning across Excel pipe rows & Word/Text lines
-  let activeSection: 'none' | 'edu' | 'work' | 'qual' | 'motivation' | 'selfPr' | 'wishes' = 'none';
+  // 1. Key-value table / label scanning across PDF, Excel pipe rows & Word/Text lines
+  let activeSection:
+    | 'none'
+    | 'edu'
+    | 'work'
+    | 'qual'
+    | 'edu_or_work'
+    | 'motivation'
+    | 'selfPr'
+    | 'wishes' = 'none';
   const educationList: Array<{ year: string; month: string; content: string }> = [];
   const workHistoryList: Array<{ year: string; month: string; content: string }> = [];
   const qualificationsList: Array<{ year: string; month: string; content: string }> = [];
+  const eduSeen = new Set<string>();
+  const workSeen = new Set<string>();
+  const qualSeen = new Set<string>();
+  const pushUniqueRow = (
+    list: Array<{ year: string; month: string; content: string }>,
+    seen: Set<string>,
+    row: { year: string; month: string; content: string }
+  ) => {
+    const sig = `${row.year}|${row.month}|${row.content}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    list.push(row);
+  };
+
   const motivationLines: string[] = [];
   const selfPrLines: string[] = [];
   const wishesLines: string[] = [];
@@ -7234,28 +7555,47 @@ export const parseStructuredRirekishoFromText = (
       .split(/\s*[|｜\t]+\s*/)
       .map((c) => c.trim())
       .filter(Boolean);
+    const compactLine = line.replace(/\s+/g, '');
 
-    if (/^(?:学\s*歴|【?\s*学歴\s*】?)$/i.test(cols[0] || line)) {
+    // Detect table/section headers (including dual-column headers and 年|月|学歴・職歴)
+    const hasEduHdr = cols.some((c) => /^(?:【?\s*学\s*歴(?:\s*[（(][^）)]*[）)])?\s*】?)$/i.test(c));
+    const hasWorkHdr = cols.some((c) => /^(?:【?\s*職\s*歴(?:\s*[（(][^）)]*[）)])?\s*】?)$/i.test(c));
+    const hasEduWorkHdr =
+      cols.some((c) => /^学\s*歴\s*[・･]\s*職\s*歴$/i.test(c)) ||
+      /学歴[・･]職歴/.test(compactLine);
+    const hasQualHdr =
+      cols.some((c) => /^(?:免許\s*[・･]\s*資格|資格\s*[・･]\s*免許|保有資格)$/i.test(c)) ||
+      /^(?:年\|月\|)?(?:免許[・･]資格|資格[・･]免許|保有資格)$/.test(compactLine);
+
+    if (hasEduHdr && !hasWorkHdr && !hasQualHdr) {
       activeSection = 'edu';
       continue;
     }
-    if (/^(?:職\s*歴|【?\s*職歴\s*】?)$/i.test(cols[0] || line)) {
+    if (hasWorkHdr && !hasEduHdr && !hasQualHdr) {
       activeSection = 'work';
       continue;
     }
-    if (/^(?:免許[・･\s]*資格|資格[・･\s]*免許|免許・資格|保有資格)$/i.test(cols[0] || line)) {
+    if (hasEduWorkHdr && !hasQualHdr) {
+      activeSection = 'edu_or_work';
+      continue;
+    }
+    if (hasQualHdr && !hasEduHdr && !hasWorkHdr && !hasEduWorkHdr) {
       activeSection = 'qual';
       continue;
     }
-    if (/^(?:志望動機|応募動機)$/i.test(cols[0] || line)) {
+    if ((hasEduHdr || hasEduWorkHdr) && hasQualHdr) {
+      activeSection = 'edu_or_work';
+      continue;
+    }
+    if (/^(?:志望動機|応募動機|志望の動機)$/i.test(cols[0] || compactLine)) {
       activeSection = 'motivation';
       continue;
     }
-    if (/^(?:自己\s*PR|自己アピール)$/i.test(cols[0] || line)) {
+    if (/^(?:自己\s*PR|自己アピール)$/i.test(cols[0] || compactLine)) {
       activeSection = 'selfPr';
       continue;
     }
-    if (/^(?:本人希望(?:記入欄)?|希望欄)$/i.test(cols[0] || line)) {
+    if (/^(?:本人希望(?:記入欄)?|希望欄)$/i.test(cols[0] || compactLine)) {
       activeSection = 'wishes';
       continue;
     }
@@ -7378,15 +7718,32 @@ export const parseStructuredRirekishoFromText = (
       continue;
     }
 
-    // Section rows collection
-    if (activeSection === 'edu' || activeSection === 'work' || activeSection === 'qual') {
-      const parsedRow = parseRirekishoHistoryRowLine(line);
-      if (parsedRow) {
-        if (activeSection === 'edu') educationList.push(parsedRow);
-        else if (activeSection === 'work') workHistoryList.push(parsedRow);
-        else qualificationsList.push(parsedRow);
-        continue;
+    // 3-column table rows collection (also works inside combined 学歴・職歴 or outside explicit header if date+row matches)
+    const parsedRows = parseRirekishoHistoryRowLine(line);
+    if (parsedRows.length > 0) {
+      let consumedAny = false;
+      for (const parsedRow of parsedRows) {
+        const target = classifyRirekishoRowSection(
+          parsedRow.content,
+          activeSection === 'edu' ||
+            activeSection === 'work' ||
+            activeSection === 'qual' ||
+            activeSection === 'edu_or_work'
+            ? activeSection
+            : 'none'
+        );
+        if (target === 'edu') {
+          pushUniqueRow(educationList, eduSeen, parsedRow);
+          consumedAny = true;
+        } else if (target === 'work') {
+          pushUniqueRow(workHistoryList, workSeen, parsedRow);
+          consumedAny = true;
+        } else if (target === 'qual') {
+          pushUniqueRow(qualificationsList, qualSeen, parsedRow);
+          consumedAny = true;
+        }
       }
+      if (consumedAny) continue;
     }
 
     if (activeSection === 'motivation' && line.length >= 4) {
@@ -7405,6 +7762,18 @@ export const parseStructuredRirekishoFromText = (
   if (emailM) setIfVal('email', emailM[0]);
   const postalM = text.match(/〒?\s*(\d{3}-\d{4})/);
   if (postalM) setIfVal('postalCode', postalM[1]);
+  const dobM = text.match(
+    /(?:生年月日\s*[：:|｜\s]*)?((?:19\d{2}|20[0-2]\d)\s*[年.\-\/]\s*\d{1,2}\s*[月.\-\/]\s*\d{1,2}\s*日?)(?:\s*[（(]\s*満?\s*\d+\s*歳)?/
+  );
+  if (dobM && !out.birthDate) {
+    setIfVal(
+      'birthDate',
+      toAsciiRirekishoDigits(dobM[1])
+        .replace(/[年月.\-\/]/g, '-')
+        .replace(/日/g, '')
+        .trim()
+    );
+  }
   const jlptM = text.match(/\b(N[1-5])\b/i);
   if (jlptM && !out.spokenLanguages) setIfVal('spokenLanguages', `日本語（${jlptM[1].toUpperCase()}）`);
 
@@ -7414,34 +7783,54 @@ export const parseStructuredRirekishoFromText = (
 
   if (educationList.length === 0) {
     for (const l of lines) {
-      if (/大学|高校|専門学校|日本語学校|trường|tốt nghiệp/i.test(l)) {
-        const parsed = parseRirekishoHistoryRowLine(l) || { year: '', month: '', content: l.replace(/[|｜]+/g, ' ') };
-        educationList.push(parsed);
-        if (educationList.length >= 4) break;
+      if (/大学|高校|高等学校|専門学校|日本語学校|trường|tốt nghiệp/i.test(l)) {
+        const rows = parseRirekishoHistoryRowLine(l);
+        if (rows.length > 0) {
+          rows.forEach((r) => pushUniqueRow(educationList, eduSeen, r));
+        } else {
+          pushUniqueRow(educationList, eduSeen, {
+            year: '',
+            month: '',
+            content: l.replace(/[|｜]+/g, ' '),
+          });
+        }
+        if (educationList.length >= 6) break;
       }
     }
   }
   if (workHistoryList.length === 0) {
     for (const l of lines) {
-      if (/入社|退社|勤務|介護|レストラン|アルバイト|công ty|làm việc/i.test(l)) {
-        const parsed = parseRirekishoHistoryRowLine(l) || { year: '', month: '', content: l.replace(/[|｜]+/g, ' ') };
-        workHistoryList.push(parsed);
-        if (workHistoryList.length >= 5) break;
+      if (/入社|退社|退職|勤務|介護|レストラン|アルバイト|株式会社|有限会社|công ty|làm việc/i.test(l)) {
+        const rows = parseRirekishoHistoryRowLine(l);
+        if (rows.length > 0) {
+          rows.forEach((r) => pushUniqueRow(workHistoryList, workSeen, r));
+        } else {
+          pushUniqueRow(workHistoryList, workSeen, {
+            year: '',
+            month: '',
+            content: l.replace(/[|｜]+/g, ' '),
+          });
+        }
+        if (workHistoryList.length >= 8) break;
       }
     }
   }
 
-  if (educationList.length > 0) {
-    out.educationList = educationList;
-    count += educationList.length;
+  const normEdu = normalizeRirekishoHistoryRows(educationList);
+  const normWork = normalizeRirekishoHistoryRows(workHistoryList);
+  const normQual = normalizeRirekishoHistoryRows(qualificationsList);
+
+  if (normEdu.length > 0) {
+    out.educationList = normEdu;
+    count += normEdu.length;
   }
-  if (workHistoryList.length > 0) {
-    out.workHistoryList = workHistoryList;
-    count += workHistoryList.length;
+  if (normWork.length > 0) {
+    out.workHistoryList = normWork;
+    count += normWork.length;
   }
-  if (qualificationsList.length > 0) {
-    out.qualificationsList = qualificationsList;
-    count += qualificationsList.length;
+  if (normQual.length > 0) {
+    out.qualificationsList = normQual;
+    count += normQual.length;
   }
 
   if (!out.phone && base.phone) out.phone = base.phone;

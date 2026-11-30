@@ -355,6 +355,14 @@ const RIREKISHO_EXTRACTION_PROMPT = `あなたは日本の特定技能人材紹�
 提供された履歴書ファイル（PDF/画像/Excelテキスト/Wordテキスト）または応募者とのチャット履歴から、2カラム標準履歴書の全項目を正確に抽出してJSONで返してください。
 不明な項目は空文字 "" または空配列 [] にしてください（推測で捏造しないこと）。
 
+【最重要ルール：3列テーブル（年｜月｜学歴・職歴・免許資格）の抽出仕様】
+1. 履歴書内の「年」「月」「内容（学歴・職歴・免許・資格）」の3列テーブルは、必ず1行ずつ3つのフィールドに分けて抽出すること：
+   - year: 西暦4桁のみ（例: "2018", "2022"）。和暦（平成28年、令和3年 等）が書かれている場合も西暦4桁に変換すること（平成28年→"2016"、令和3年→"2021"）。
+   - month: 月の数字のみ（例: "04", "09", "12"）。"月"の文字は不要。月が記載されていない場合のみ "" にする。
+   - content: 学校名・会社名・資格名と「入学」「卒業」「入社」「退社」「合格」「取得」などの本文を省略せず完全保持すること（例: "〇〇高等学校 入学", "株式会社〇〇 入社（介護業務）"）。
+2. 【絶対禁止】"2018.09.01" や "2018/09/01" のような擬似日付（YYYY.MM.DD形式）を year 欄に入れたり、month 欄・content 欄を空にしたりしないこと。元データに "2018.09.01" や "2018.9" や "2018年9月" と書かれている場合は、必ず year="2018", month="09" に分解し、同じ行・隣接セルの学校名・会社名・資格名を content に必ず入れること。
+3. 履歴書によっては「職歴」ブロックが上、「学歴」ブロックが下にある場合や、2ページ・左右カラムに複数の学歴・職歴ブロックが分かれている場合があります。すべてのブロックを漏れなく読み取り、学歴行はすべて educationList に、職歴行はすべて workHistoryList に、資格・免許行はすべて qualificationsList に統合して格納すること（「以上」のみの行は除外）。
+
 抽出対象フィールド:
 - furigana: フリガナ（カタカナ）
 - fullName: 氏名
@@ -1536,6 +1544,86 @@ async function startServer() {
       });
 
       const extracted = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      const toAsciiDigits = (v: string) =>
+        v.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+      const convertJapaneseEraYear = (raw: string): string => {
+        const s = toAsciiDigits(raw).trim();
+        const reiwa = s.match(/(?:令和|R)\s*(元|\d{1,2})\s*年?/i);
+        if (reiwa) return String(2018 + (reiwa[1] === '元' ? 1 : Number(reiwa[1])));
+        const heisei = s.match(/(?:平成|H)\s*(元|\d{1,2})\s*年?/i);
+        if (heisei) return String(1988 + (heisei[1] === '元' ? 1 : Number(heisei[1])));
+        const showa = s.match(/(?:昭和|S)\s*(元|\d{1,2})\s*年?/i);
+        if (showa) return String(1925 + (showa[1] === '元' ? 1 : Number(showa[1])));
+        return s;
+      };
+      const normalizeServerRirekishoRows = (rows: unknown) => {
+        if (!Array.isArray(rows)) return [];
+        const out: Array<{ year: string; month: string; content: string }> = [];
+        const seen = new Set<string>();
+        for (const item of rows) {
+          const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+          let year = toAsciiDigits(String(obj.year || '')).trim();
+          let month = toAsciiDigits(String(obj.month || '')).trim();
+          let content = String(obj.content || '').replace(/\s+/g, ' ').trim();
+
+          // Handle YYYY.MM.DD / YYYY/MM/DD / YYYY年M月D日 / 令和X年M月 inside year
+          year = convertJapaneseEraYear(year);
+          const fullDateInYear = year.match(
+            /^(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*月?(?:\s*[.\-\/]\s*\d{1,2}\s*日?)?(?:\s+(.+))?$/
+          );
+          if (fullDateInYear) {
+            year = fullDateInYear[1];
+            const mNum = Number(fullDateInYear[2]);
+            if (!month && mNum >= 1 && mNum <= 12) {
+              month = String(mNum).padStart(2, '0');
+            }
+            if (!content && fullDateInYear[3]) {
+              content = fullDateInYear[3].trim();
+            }
+          } else {
+            const ymInYear = year.match(/^(\d{4})\s*年?$/);
+            if (ymInYear) year = ymInYear[1];
+          }
+
+          // Split leading date from content if year/month missing
+          if ((!year || !month) && content) {
+            const normContent = convertJapaneseEraYear(content);
+            const leadM = normContent.match(
+              /^(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*月?(?:\s*[.\-\/]\s*\d{1,2}\s*日?)?\s+(.+)$/
+            );
+            if (leadM) {
+              if (!year) year = leadM[1];
+              const mNum = Number(leadM[2]);
+              if (!month && mNum >= 1 && mNum <= 12) month = String(mNum).padStart(2, '0');
+              content = leadM[3].trim();
+            }
+          }
+
+          month = month.replace(/月/g, '').trim();
+          if (/^\d{1,2}$/.test(month)) {
+            const mNum = Number(month);
+            month = mNum >= 1 && mNum <= 12 ? String(mNum).padStart(2, '0') : '';
+          } else {
+            month = '';
+          }
+
+          if (/^(?:以上|学\s*歴|職\s*歴|学歴・職歴|免許[・･]資格|年|月)$/i.test(content)) {
+            continue;
+          }
+          if (!year && !month && !content) continue;
+          const sig = `${year}|${month}|${content}`;
+          if (seen.has(sig)) continue;
+          seen.add(sig);
+          out.push({ year, month, content });
+        }
+        return out;
+      };
+
+      if (extracted && typeof extracted === 'object') {
+        extracted.educationList = normalizeServerRirekishoRows(extracted.educationList);
+        extracted.workHistoryList = normalizeServerRirekishoRows(extracted.workHistoryList);
+        extracted.qualificationsList = normalizeServerRirekishoRows(extracted.qualificationsList);
+      }
       res.json({ extracted });
     } catch (err) {
       const mapped = formatServerGeminiErrorResponse(err, 'Rirekisho extraction failed');

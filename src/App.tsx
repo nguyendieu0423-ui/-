@@ -130,6 +130,7 @@ import {
   normalizeKyujinCompanyName,
   normalizeKyujinItem,
   normalizePipelineStage6,
+  normalizeRirekishoHistoryRows,
   parseBackupCsvToCandidates,
   parseChatIntoUpdates,
   parseExcelFileToKyujinEntries,
@@ -2157,16 +2158,7 @@ export default function App() {
     const extractCleanRows = (...candidates: unknown[]) => {
       for (const arr of candidates) {
         if (!Array.isArray(arr)) continue;
-        const cleanRows = arr
-          .map((item) => {
-            const obj = (item || {}) as Record<string, unknown>;
-            return {
-              year: String(obj.year || '').trim(),
-              month: String(obj.month || '').trim(),
-              content: String(obj.content || '').trim(),
-            };
-          })
-          .filter((r) => r.year || r.month || r.content);
+        const cleanRows = normalizeRirekishoHistoryRows(arr);
         if (cleanRows.length > 0) return cleanRows;
       }
       return null;
@@ -2183,7 +2175,7 @@ export default function App() {
     if (nextWorkRows) filledCount += nextWorkRows.length;
     if (nextLicenseRows) filledCount += nextLicenseRows.length;
 
-    if (filledCount === 0 && !sourceFileName) return 0;
+    if (filledCount === 0) return 0;
 
     setRirekishoModal((prev) => {
       if (!prev) return prev;
@@ -2238,19 +2230,21 @@ export default function App() {
       extractedTextFallback = partsPayload
         .map((p) => p.text || '')
         .filter(Boolean)
-        .join('\n');
+        .join('\n')
+        .replace(/^【PDFテキスト抽出参考データ】\s*/gm, '')
+        .trim();
+
+      const localStructured = extractedTextFallback
+        ? parseStructuredRirekishoFromText(extractedTextFallback, rirekishoModal.person)
+        : { extracted: {}, filledFieldCount: 0 };
 
       // 1. Read Excel/Word/CSV/TXT locally first to avoid burning Gemini API quota
-      if (isLocalStructuredFile && extractedTextFallback.trim()) {
-        const localStructured = parseStructuredRirekishoFromText(
-          extractedTextFallback,
-          rirekishoModal.person
+      if (isLocalStructuredFile && localStructured.filledFieldCount >= 4) {
+        const localFilled = applyExtractedRirekishoToDraft(
+          localStructured.extracted,
+          file.name
         );
-        if (localStructured.filledFieldCount >= 4) {
-          const localFilled = applyExtractedRirekishoToDraft(
-            localStructured.extracted,
-            file.name
-          );
+        if (localFilled > 0) {
           const localOkMsg =
             uiLang === 'jp'
               ? `✅ 「${file.name}」から${localFilled}項目をブラウザ上で直接読み取りました（API回数消費なし）。`
@@ -2264,8 +2258,28 @@ export default function App() {
       // 2. Call Gemini API when file is PDF/image or unstructured local file with < 4 matched fields
       try {
         const token = await getFirebaseIdToken();
-        const extracted = await extractRirekishoViaServer(partsPayload, token);
-        const filledCount = applyExtractedRirekishoToDraft(extracted, file.name);
+        const aiExtracted = await extractRirekishoViaServer(partsPayload, token);
+        const mergedExtracted: Record<string, unknown> = { ...(aiExtracted || {}) };
+
+        // Merge any missing 3-column table rows or fields recovered from PDF/local text
+        if (localStructured.filledFieldCount > 0) {
+          const ls = localStructured.extracted;
+          for (const [k, v] of Object.entries(ls)) {
+            if (Array.isArray(v) && v.length > 0) {
+              const cur = mergedExtracted[k];
+              if (!Array.isArray(cur) || cur.length === 0) {
+                mergedExtracted[k] = v;
+              }
+            } else if (typeof v === 'string' && v.trim()) {
+              const cur = mergedExtracted[k];
+              if (typeof cur !== 'string' || !cur.trim()) {
+                mergedExtracted[k] = v;
+              }
+            }
+          }
+        }
+
+        const filledCount = applyExtractedRirekishoToDraft(mergedExtracted, file.name);
         if (filledCount > 0) {
           const msg =
             uiLang === 'jp'
@@ -2276,20 +2290,40 @@ export default function App() {
           return;
         }
       } catch (aiErr) {
-        if (extractedTextFallback.trim()) {
-          const localParsed = buildRirekishoFallbackFromText(
-            extractedTextFallback,
-            rirekishoModal.person
-          );
+        if (localStructured.filledFieldCount > 0) {
           const localFilled = applyExtractedRirekishoToDraft(
-            localParsed as Record<string, unknown>,
+            localStructured.extracted,
             file.name
           );
+          if (localFilled > 0) {
+            const friendlyReason = formatFriendlyAiError(aiErr, uiLang);
+            const fallbackMsg =
+              uiLang === 'jp'
+                ? `ℹ️ ${friendlyReason} — 「${file.name}」から${localFilled}項目をローカル補完しました。`
+                : `ℹ️ ${friendlyReason} — Đã tự động điền ${localFilled} mục từ nội dung "${file.name}" bằng bộ đọc cục bộ.`;
+            setRirekishoStatusBanner({ type: 'success', text: fallbackMsg });
+            showToast(fallbackMsg);
+            return;
+          }
+        }
+        if (!extractedTextFallback.trim()) {
+          throw aiErr;
+        }
+        // Only fall through to generic text fallback if AI failed and structured rows weren't found
+        const rawFallback = buildRirekishoFallbackFromText(
+          extractedTextFallback,
+          rirekishoModal.person
+        );
+        const rawFilled = applyExtractedRirekishoToDraft(
+          rawFallback as Record<string, unknown>,
+          file.name
+        );
+        if (rawFilled > 0) {
           const friendlyReason = formatFriendlyAiError(aiErr, uiLang);
           const fallbackMsg =
             uiLang === 'jp'
-              ? `ℹ️ ${friendlyReason} — 「${file.name}」のテキストから${localFilled}項目をローカル補完しました。必要に応じて手修正してください。`
-              : `ℹ️ ${friendlyReason} — Đã tự động điền ${localFilled} mục từ nội dung "${file.name}" bằng bộ đọc cục bộ.`;
+              ? `ℹ️ ${friendlyReason} — 「${file.name}」のテキストから${rawFilled}項目をローカル補完しました。`
+              : `ℹ️ ${friendlyReason} — Đã tự động điền ${rawFilled} mục từ nội dung "${file.name}" bằng bộ đọc cục bộ.`;
           setRirekishoStatusBanner({ type: 'success', text: fallbackMsg });
           showToast(fallbackMsg);
           return;
@@ -2297,13 +2331,9 @@ export default function App() {
         throw aiErr;
       }
 
-      if (extractedTextFallback.trim()) {
-        const localParsed = buildRirekishoFallbackFromText(
-          extractedTextFallback,
-          rirekishoModal.person
-        );
+      if (localStructured.filledFieldCount > 0) {
         const localFilled = applyExtractedRirekishoToDraft(
-          localParsed as Record<string, unknown>,
+          localStructured.extracted,
           file.name
         );
         if (localFilled > 0) {
@@ -11019,7 +11049,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
             )}
 
-            {rirekishoStatusBanner && (
+            {rirekishoStatusBanner &&
+              !(
+                rirekishoStatusBanner.type === 'error' &&
+                /Không tìm thấy mục Rirekisho|履歴書項目を検出できませんでした/i.test(
+                  rirekishoStatusBanner.text
+                ) &&
+                (rirekishoModal.draft.educationRows.some((r) => r.content.trim() || r.year.trim()) ||
+                  rirekishoModal.draft.workRows.some((r) => r.content.trim() || r.year.trim()) ||
+                  rirekishoModal.draft.licenseRows.some((r) => r.content.trim() || r.year.trim()) ||
+                  Boolean(
+                    rirekishoModal.sourceFileName &&
+                      (rirekishoModal.draft.fullName.trim() || rirekishoModal.draft.birthDate.trim())
+                  ))
+              ) && (
               <div
                 className={`mb-3 rounded-lg border px-3.5 py-2.5 text-xs font-semibold ${
                   rirekishoStatusBanner.type === 'loading'
