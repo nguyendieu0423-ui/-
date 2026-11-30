@@ -26,6 +26,7 @@ import {
   extractAnnualSalaryText,
   extractEstimatedNetSalaryText,
   extractKyujinSalaryInfo,
+  isDurationOnlyNotClockShift,
   sanitizeExcelFloatText,
   stripKyujinFormBoilerplate,
 } from './src/utils/salaryParser.ts';
@@ -1012,7 +1013,7 @@ async function startServer() {
             ' '
           )
           .replace(
-            /(?:^|[\s\n|｜。、])(?:代表(?:者|取締役|社員)?(?:名|氏名)?|理事長|施設長|管理者(?:名)?|採用担当(?:者)?|担当(?:者)?(?:名|氏名)?)\s*(?:[|｜:：]\s*|\s+)[^\s|｜\n。、]{1,16}(?:[ \u3000]+(?!(?:主な|仕事|業務|勤務|施設|介護|給与|待遇|休日|時間|募集|応募|資格|経験|福利|手当|詳細|特徴|条件|内容))[^\s|｜\n。、]{1,14})?/gi,
+            /(?:^|[\s\n|｜。、])(?:代表(?:者|取締役|社員)?(?:名|氏名)?|理事長|施設長|管理者(?:名)?|採用担当(?:者)?|担当者(?:名|氏名)?|担当(?=\s*[|｜:：]))\s*(?:[|｜:：]\s*|\s+)[^\s|｜\n。、]{1,16}(?:[ \u3000]+(?!(?:主な|仕事|業務|勤務|施設|介護|給与|待遇|休日|時間|募集|応募|資格|経験|福利|手当|詳細|特徴|条件|内容|店舗))[^\s|｜\n。、]{1,14})?/gi,
             ' '
           )
           .replace(/(?:^|[\s\n|｜])(?:法人番号|事業所番号|求人番号)\s*[|｜:：]\s*[A-Za-z0-9\-ー]{3,24}/gi, ' ')
@@ -1057,7 +1058,13 @@ async function startServer() {
             ''
           )
           .trim();
-        return cleanKyujinField(body).replace(/^[・●■◆▶▸★☆※\s/／]+|[\s/／・]+$/g, '').trim();
+        return cleanKyujinField(body)
+          .replace(/^[・●■◆▶▸★☆※\s/／]+|[\s/／・]+$/g, '')
+          .replace(
+            /^舗(?=(?:を回る|を巡回|へ(?:の|配送|配達|納品)|に(?:配送|配達|納品)|の(?:巡回|配送|配達|清掃|運営|スタッフ|接客)|で(?:の|勤務|業務|接客)))/,
+            '店舗'
+          )
+          .trim();
       };
 
       const cleanServerShiftTime = (rawShift: unknown): string =>
@@ -1159,6 +1166,13 @@ async function startServer() {
         const cleanTargetVisa = cleanKyujinField(item.targetVisa);
         const cleanOverseas = cleanKyujinField(item.overseasRecruitOk);
 
+        const rawServerShift = cleanServerShiftTime(item.shiftTime);
+        const shiftIsDurationOnly = isDurationOnlyNotClockShift(rawServerShift);
+        const finalShiftTime = shiftIsDurationOnly ? '' : rawServerShift;
+        const finalOvertime =
+          cleanServerOvertime(item.overtimeHours) ||
+          (shiftIsDurationOnly ? cleanServerOvertime(rawServerShift) : '');
+
         return {
           ...item,
           companyName: cleanServerCompanyName(item.companyName),
@@ -1168,10 +1182,10 @@ async function startServer() {
           trialPeriodNote: cleanTrialNote,
           overseasRecruitOk: cleanOverseas,
           area: cleanKyujinField(item.area),
-          shiftTime: cleanServerShiftTime(item.shiftTime),
+          shiftTime: finalShiftTime,
           shiftType: cleanKyujinField(item.shiftType),
           holidays: cleanKyujinField(item.holidays),
-          overtimeHours: cleanServerOvertime(item.overtimeHours),
+          overtimeHours: finalOvertime,
           salary: sanitizeExcelFloatText(finalSalary),
           hourlyWage: sanitizeExcelFloatText(finalHourly),
           estimatedNetSalary: cleanNet,

@@ -24,6 +24,7 @@ import {
   extractKyujinSalaryFromRows,
   extractKyujinSalaryInfo,
   getKyujinSlotSalaryDisplayMeta,
+  isDurationOnlyNotClockShift,
   sanitizeExcelFloatText,
   stripKyujinFormBoilerplate,
 } from './salaryParser';
@@ -3859,18 +3860,23 @@ export const buildAnonymousJobPostText = (
     slot,
     lang
   );
-  const cleanShiftTime = cleanKyujinShiftTimeText(
+  const rawCleanShiftTime = cleanKyujinShiftTimeText(
     anonymizeKyujinTextForCandidate(stripKyujinPdfNoise(slot.shiftTime || ''), comp, slot, lang)
   );
+  const shiftTimeWasDurationOnly = isDurationOnlyNotClockShift(rawCleanShiftTime);
+  const cleanShiftTime = shiftTimeWasDurationOnly ? '' : rawCleanShiftTime;
   const cleanHolidays = anonymizeKyujinTextForCandidate(
     stripKyujinPdfNoise(slot.holidays || ''),
     comp,
     slot,
     lang
   );
-  const cleanOvertime = sanitizeOvertimeHoursText(
+  const cleanOvertimeRaw = sanitizeOvertimeHoursText(
     anonymizeKyujinTextForCandidate(stripKyujinPdfNoise(slot.overtimeHours || ''), comp, slot, lang)
   );
+  const cleanOvertime =
+    cleanOvertimeRaw ||
+    (shiftTimeWasDurationOnly ? sanitizeOvertimeHoursText(rawCleanShiftTime) : '');
   const cleanCommute = anonymizeKyujinTextForCandidate(
     stripKyujinPdfNoise(slot.commuteAllowance || ''),
     comp,
@@ -3941,7 +3947,13 @@ export const buildAnonymousJobPostText = (
         ].filter(Boolean);
 
     const timeBulletsJp: string[] = [
-      `・勤務時間：${jpShift ? `${jpShift}${jpShiftType ? `（${jpShiftType}）` : ''}` : jpShiftType || 'シフト応相談'}`,
+      `・勤務時間：${
+        jpShift
+          ? `${jpShift}${jpShiftType ? `（${jpShiftType}）` : ''}`
+          : jpShiftType
+          ? `${jpShiftType}・応相談`
+          : 'シフト制・応相談'
+      }`,
       hasNumericOvertimeValue(jpOvertime) ? `・残業：${jpOvertime}` : '',
       `・休日：${jpHolidays || 'シフト・応相談'}`,
     ].filter(Boolean);
@@ -3981,6 +3993,7 @@ export const buildAnonymousJobPostText = (
 
     return anonymizeKyujinTextForCandidate(assembledJp, comp, slot, 'jp', {
       preservePipes: true,
+      preserveTokens: [anonJobCode],
     });
   }
 
@@ -4069,15 +4082,30 @@ export const buildAnonymousJobPostText = (
           : '',
       ].filter(Boolean);
 
-  const timeBullets: string[] = [
-    cleanShiftVi ? `• Giờ làm việc: ${cleanShiftVi}` : '',
-    cleanShiftTypeVi ? `• Hình thức ca: ${cleanShiftTypeVi}` : '',
-    cleanHolidaysVi ? `• Ngày nghỉ: ${cleanHolidaysVi}` : '',
-    cleanOvertimeVi && /\d|không/i.test(cleanOvertimeVi) ? `• Tăng ca: ${cleanOvertimeVi}` : '',
-  ].filter(Boolean);
-  if (timeBullets.length === 0) {
-    timeBullets.push('• Giờ làm & ngày nghỉ: Trao đổi theo lịch ca thực tế');
-  }
+  const hasNumericOvertimeVi = Boolean(cleanOvertimeVi && /\d/.test(cleanOvertimeVi));
+  const otWithUnitVi =
+    cleanOvertimeVi && !/tháng|ngày|tuần/i.test(cleanOvertimeVi)
+      ? `${cleanOvertimeVi}/tháng`
+      : cleanOvertimeVi;
+
+  const timeBullets: string[] = cleanShiftVi
+    ? [
+        `• Giờ làm việc: ${cleanShiftVi}`,
+        cleanShiftTypeVi ? `• Hình thức ca: ${cleanShiftTypeVi}` : '',
+        cleanHolidaysVi ? `• Ngày nghỉ: ${cleanHolidaysVi}` : '',
+        cleanOvertimeVi && /\d|không/i.test(cleanOvertimeVi)
+          ? `• Tăng ca: ${hasNumericOvertimeVi ? otWithUnitVi : cleanOvertimeVi}`
+          : '',
+      ].filter(Boolean)
+    : [
+        hasNumericOvertimeVi
+          ? `• Giờ làm việc: Theo ca / Trao đổi khi phỏng vấn (Tăng ca TB: ${otWithUnitVi})`
+          : `• Giờ làm việc: ${cleanShiftTypeVi || 'Theo ca / Trao đổi khi phỏng vấn'}`,
+        cleanHolidaysVi ? `• Ngày nghỉ: ${cleanHolidaysVi}` : '',
+        !hasNumericOvertimeVi && cleanOvertimeVi && /không/i.test(cleanOvertimeVi)
+          ? `• Tăng ca: ${cleanOvertimeVi}`
+          : '',
+      ].filter(Boolean);
 
   const reqBullets: string[] = [
     `• Nhà ở / KTX: ${cleanHousingVi}`,
@@ -4113,6 +4141,7 @@ export const buildAnonymousJobPostText = (
 
   return anonymizeKyujinTextForCandidate(assembledVi, comp, slot, 'vi', {
     preservePipes: true,
+    preserveTokens: [anonJobCode],
   });
 };
 
@@ -4504,7 +4533,7 @@ export const stripKyujinPdfNoise = (
       ' '
     )
     .replace(
-      /(?:^|[\s\n|｜。、,，])(?:代表(?:者|取締役|社員)?(?:名|氏名)?|理事長|施設長|管理者(?:名)?|採用担当(?:者)?|担当(?:者)?(?:名|氏名)?)\s*(?:[|｜:：]\s*|\s+)[^\s|｜\n。、)）】\]]{1,16}(?:[ \u3000]+(?!(?:主な|仕事|業務|勤務|施設|介護|給与|待遇|休日|時間|募集|応募|資格|経験|福利|手当|詳細|特徴|条件|内容|食事|入浴|排泄|送迎|調理|配送|清掃|製造|接客))[^\s|｜\n。、)）】\]]{1,14})?/gi,
+      /(?:^|[\s\n|｜。、,，])(?:代表(?:者|取締役|社員)?(?:名|氏名)?|理事長|施設長|管理者(?:名)?|採用担当(?:者)?|担当者(?:名|氏名)?|担当(?=\s*[|｜:：]))\s*(?:[|｜:：]\s*|\s+)[^\s|｜\n。、)）】\]]{1,16}(?:[ \u3000]+(?!(?:主な|仕事|業務|勤務|施設|介護|給与|待遇|休日|時間|募集|応募|資格|経験|福利|手当|詳細|特徴|条件|内容|食事|入浴|排泄|送迎|調理|配送|清掃|製造|接客|店舗))[^\s|｜\n。、)）】\]]{1,14})?/gi,
       ' '
     )
     .replace(/[（(]\s*[)）]/g, ' ')
@@ -4636,6 +4665,10 @@ export const sanitizeJobDescriptionForCandidate = (desc = ''): string => {
     .replace(/(?:^|[\s\n])(?:企業名|会社名|代表者|所在地|TEL|FAX|主な事業内容|事業内容)\s*[:：]\s*[^\n]{1,60}/g, ' ')
     .replace(JOB_DESC_TRAILING_GARBAGE_RX, '')
     .replace(/^[・●■◆▶▸★☆※\s/／]+|[\s/／・]+$/g, '')
+    .replace(
+      /^舗(?=(?:を回る|を巡回|へ(?:の|配送|配達|納品)|に(?:配送|配達|納品)|の(?:巡回|配送|配達|清掃|運営|スタッフ|接客)|で(?:の|勤務|業務|接客)))/,
+      '店舗'
+    )
     .replace(/\s+/g, ' ')
     .trim();
 };
@@ -4655,12 +4688,30 @@ export const anonymizeKyujinTextForCandidate = (
   comp?: Partial<KyujinCompany> | null,
   slot?: Partial<KyujinSlot> | null,
   lang: 'vi' | 'jp' = 'vi',
-  options?: { maskCompanyWith?: string; maskFacilityWith?: string; preservePipes?: boolean }
+  options?: {
+    maskCompanyWith?: string;
+    maskFacilityWith?: string;
+    preservePipes?: boolean;
+    preserveTokens?: string[];
+  }
 ): string => {
   let out = stripKyujinPdfNoise(String(rawText || ''), {
     preservePipes: options?.preservePipes,
   });
   if (!out) return '';
+
+  const preservedMap: Array<{ placeholder: string; token: string }> = [];
+  if (Array.isArray(options?.preserveTokens)) {
+    options.preserveTokens
+      .map((t) => String(t || '').trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .forEach((tok, idx) => {
+        const placeholder = `__KJ_PRESERVED_TOK_${idx}__`;
+        preservedMap.push({ placeholder, token: tok });
+        out = out.replace(new RegExp(escapeRegexLiteral(tok), 'g'), placeholder);
+      });
+  }
 
   const isKaigo = /介護|Kaigo|Điều dưỡng/i.test(
     `${slot?.sector || ''} ${comp?.sector || ''} ${slot?.industry || ''} ${comp?.industry || ''}`
@@ -4717,30 +4768,55 @@ export const anonymizeKyujinTextForCandidate = (
     }
   }
 
-  const addFacilityCandidate = (candidate: string) => {
+  const rawJobCode = stripKyujinPdfNoise(String(slot?.jobCode || '')).trim();
+  const explicitFacilityName =
+    slot && typeof (slot as Record<string, unknown>).facilityName === 'string'
+      ? stripKyujinPdfNoise(String((slot as Record<string, unknown>).facilityName)).trim()
+      : '';
+  const resolvedCleanCode = extractCleanJobCodeToken(
+    rawJobCode,
+    explicitFacilityName,
+    normComp,
+    String(slot?.area || '')
+  );
+  const resolvedCleanCodeLower = resolvedCleanCode.toLowerCase();
+
+  const isCodeLikeToken = (val: string) => {
+    const clean = val.replace(/^#+/, '').trim();
+    if (!clean) return true;
+    if (resolvedCleanCodeLower && clean.toLowerCase() === resolvedCleanCodeLower) return true;
+    if (GENERIC_JOBCODE_RX.test(clean) || /^\d+$/.test(clean) || /^案件(?:番号)?\s*\d*$/i.test(clean)) {
+      return true;
+    }
+    // Alphanumeric short job codes (e.g. RP1H, LTC8, A01) must NEVER be masked as facility names
+    if (/^[A-Za-z0-9\-_]{1,12}$/.test(clean)) return true;
+    return false;
+  };
+
+  const addFacilityCandidate = (candidate: string, fromFacilityField = false) => {
     const t = stripKyujinPdfNoise(String(candidate || '')).trim();
     if (!t) return;
-    if (t.length >= 3 && !GENERIC_JOBCODE_RX.test(t) && !/^\d+$/.test(t) && !/^案件(?:番号)?\s*\d*$/i.test(t)) {
+    const checkT = (val: string) =>
+      val.length >= 3 &&
+      !GENERIC_JOBCODE_RX.test(val) &&
+      !/^\d+$/.test(val) &&
+      !/^案件(?:番号)?\s*\d*$/i.test(val) &&
+      (!resolvedCleanCodeLower || val.replace(/^#+/, '').toLowerCase() !== resolvedCleanCodeLower) &&
+      (fromFacilityField || !isCodeLikeToken(val));
+    if (checkT(t)) {
       facilityTokens.add(t);
     }
     const noParen = t.replace(/\s*[（(][^）)]*[）)]\s*$/, '').trim();
-    if (
-      noParen.length >= 3 &&
-      !GENERIC_JOBCODE_RX.test(noParen) &&
-      !/^\d+$/.test(noParen) &&
-      !/^案件(?:番号)?\s*\d*$/i.test(noParen)
-    ) {
+    if (checkT(noParen)) {
       facilityTokens.add(noParen);
     }
   };
 
-  const rawJobCode = stripKyujinPdfNoise(String(slot?.jobCode || '')).trim();
-  addFacilityCandidate(rawJobCode);
   for (const part of rawJobCode.split(/\s*[/／|｜:：]+\s*/)) {
-    addFacilityCandidate(part);
+    addFacilityCandidate(part, false);
   }
-  if (slot && typeof (slot as Record<string, unknown>).facilityName === 'string') {
-    addFacilityCandidate(String((slot as Record<string, unknown>).facilityName));
+  if (explicitFacilityName) {
+    addFacilityCandidate(explicitFacilityName, true);
   }
 
   const compAny = (comp || {}) as Record<string, unknown>;
@@ -4798,18 +4874,18 @@ export const anonymizeKyujinTextForCandidate = (
     out = out.replace(new RegExp(pattern, flags), facilityMask);
   }
 
-  // 4) Replace known proprietary facility brand patterns (without swallowing generic nouns like 規定/面接/業務)
+  // 4) Replace known proprietary facility brand patterns (without swallowing generic nouns like 規定/面接/業務/店舗)
   const stopBranchWordLookahead =
-    '(?!(?:規定|面接|選考|業務|社員|採用|求人|仕事|研修|説明|案内|での|にて|では|への|との|とは|から|まで|より|など))';
+    '(?!(?:規定|面接|選考|業務|社員|採用|求人|仕事|研修|説明|案内|での|にて|では|への|との|とは|から|まで|より|など|店舗))';
   out = out.replace(
     new RegExp(
-      `(?:ソエルガーデン|ケアパートナー|レストコート|グッドタイムホーム|グランディスタイル)(?:[\\s・-]*(?:${stopBranchWordLookahead}[一-龠ァ-ヶーA-Za-z0-9・ー\\-]){1,14}(?:店|支店|支社|営業所|事業所|工場|倉庫|センター|施設|ホーム|館|院|園|沖縄|読谷|堺|大津|千里丘)?|[\\s・-]*(?:上尾|大宮|川口|越谷|草加|所沢|川越|熊谷|さいたま|春日部|船橋|柏|松戸|市川|千葉|八王子|立川|町田|横浜|川崎|相模原|厚木|名古屋|豊田|大阪|堺|大津|吹田|千里丘|読谷|沖縄|神戸|姫路|京都|福岡|北九州|札幌|仙台|広島|岡山))?`,
+      `(?:ソエルガーデン|ケアパートナー|レストコート|グッドタイムホーム|グランディスタイル)(?:[\\s・-]*(?:${stopBranchWordLookahead}[一-龠ァ-ヶーA-Za-z0-9・ー\\-]){1,14}(?:店(?!舗)|支店|支社|営業所|事業所|工場|倉庫|センター|施設|ホーム|館|院|園|沖縄|読谷|堺|大津|千里丘)?|[\\s・-]*(?:上尾|大宮|川口|越谷|草加|所沢|川越|熊谷|さいたま|春日部|船橋|柏|松戸|市川|千葉|八王子|立川|町田|横浜|川崎|相模原|厚木|名古屋|豊田|大阪|堺|大津|吹田|千里丘|読谷|沖縄|神戸|姫路|京都|福岡|北九州|札幌|仙台|広島|岡山))?`,
       'g'
     ),
     facilityMask
   );
   out = out.replace(
-    /[ァ-ヶー]{3,}(?:コート|ホーム|スタイル|リゾート|ホテル|ケア|パーク|ライフ|プラザ|ステージ|ハウス|タワー|スクエア|ガーデン|ヴィラ|テラス|ヒルズ|パレス|メゾン|ハイツ|レジデンス|キッチン|サポート)(?:[\s・\-]*(?:[一-龠ァ-ヶーA-Za-z0-9・ー\-]{1,12}(?:店|施設|ホーム|館|園)?))?/g,
+    /[ァ-ヶー]{3,}(?:コート|ホーム|スタイル|リゾート|ホテル|ケア|パーク|ライフ|プラザ|ステージ|ハウス|タワー|スクエア|ガーデン|ヴィラ|テラス|ヒルズ|パレス|メゾン|ハイツ|レジデンス|キッチン|サポート)(?:[\s・\-]*(?:(?!店舗)[一-龠ァ-ヶーA-Za-z0-9・ー\-]{1,12}(?:店(?!舗)|施設|ホーム|館|園)?))?/g,
     facilityMask
   );
   out = out.replace(
@@ -4823,7 +4899,7 @@ export const anonymizeKyujinTextForCandidate = (
 
   // 5) Replace remaining company root tokens + optional branch suffixes (longest first)
   const branchSuffixSrc =
-    '(?:[\\s・-]*(?:[一-龠ァ-ヶーA-Za-z0-9]{1,10}(?:店|支店|支社|営業所|事業所|工場|倉庫|センター|施設|ホーム|館|院|園)|上尾|大宮|川口|越谷|草加|所沢|川越|熊谷|さいたま|春日部|船橋|柏|松戸|市川|千葉|八王子|立川|町田|横浜|川崎|相模原|厚木|名古屋|豊田|大阪|堺|神戸|姫路|京都|福岡|北九州|札幌|仙台|広島|岡山))?';
+    '(?:[\\s・-]*(?:(?!店舗)[一-龠ァ-ヶーA-Za-z0-9]{1,10}(?:店(?!舗)|支店|支社|営業所|事業所|工場|倉庫|センター|施設|ホーム|館|院|園)|上尾|大宮|川口|越谷|草加|所沢|川越|熊谷|さいたま|春日部|船橋|柏|松戸|市川|千葉|八王子|立川|町田|横浜|川崎|相模原|厚木|名古屋|豊田|大阪|堺|神戸|姫路|京都|福岡|北九州|札幌|仙台|広島|岡山))?';
 
   for (const tok of Array.from(companyTokens)
     .filter((t) => !new RegExp(CORPORATE_LEGAL_ENTITY_SOURCE, 'i').test(t))
@@ -4863,6 +4939,10 @@ export const anonymizeKyujinTextForCandidate = (
     out = out
       .replace(new RegExp(`${escC}\\s*[（(]\\s*${escF}\\s*[）)]`, 'g'), facilityMask)
       .replace(new RegExp(`${escC}\\s*[・/]\\s*${escF}`, 'g'), facilityMask);
+  }
+
+  for (const { placeholder, token } of preservedMap) {
+    out = out.replace(new RegExp(escapeRegexLiteral(placeholder), 'g'), token);
   }
 
   return out
@@ -5116,8 +5196,11 @@ export const normalizeKyujinItem = (
       compSalary ||
       (effectiveHourly ? `時給 ${effectiveHourly}` : '給与要確認');
 
-    const slShiftTime =
-      cleanKyujinShiftTimeText(cleanLegacyStr(sl.shiftTime ?? sl.shift_time)) || compShiftTime;
+    const rawSlShiftTime =
+      cleanKyujinShiftTimeText(cleanLegacyStr(sl.shiftTime ?? sl.shift_time)) ||
+      cleanKyujinShiftTimeText(compShiftTime);
+    const shiftIsDurationOnly = isDurationOnlyNotClockShift(rawSlShiftTime);
+    const slShiftTime = shiftIsDurationOnly ? '' : rawSlShiftTime;
     const slShiftType =
       cleanLegacyStr(sl.shiftType ?? sl.shift_type) ||
       compShiftType ||
@@ -5126,7 +5209,8 @@ export const normalizeKyujinItem = (
       stripKyujinPdfNoise(cleanLegacyStr(sl.holidays)) || compHolidays;
     const slOvertimeHours =
       sanitizeOvertimeHoursText(cleanLegacyStr(sl.overtimeHours ?? sl.overtime_hours)) ||
-      compOvertimeHours;
+      compOvertimeHours ||
+      (shiftIsDurationOnly ? sanitizeOvertimeHoursText(rawSlShiftTime) : '');
     const slEstNet =
       sanitizeExcelFloatText(
         stripKyujinFormBoilerplate(
@@ -5666,7 +5750,7 @@ const extractDetailedKyujinSpecs = (
   }
   if (!shiftTime) {
     const shiftBlockM = cleanedText.match(
-      /(?:就業時間|勤務時間|シフト)[：:|｜\s]*([\s\S]{4,220}?)(?=\n(?:休憩|時間外|残業|休日|年間休日|給与|月給|時給|賞与|福利厚生|勤務地|応募|$))/i
+      /(?:就業時間|勤務時間|シフト)[：:|｜\s]*([\s\S]{4,220}?)(?=(?:\n\s*|[|｜]\s*)(?:休憩|時間外|残業|休日|年間休日|給与|月給|時給|賞与|福利厚生|勤務地|応募|$))/i
     );
     if (shiftBlockM) {
       shiftTime = shiftBlockM[1]
@@ -5683,6 +5767,11 @@ const extractDetailedKyujinSpecs = (
   }
 
   shiftTime = cleanKyujinShiftTimeText(shiftTime);
+  let fallbackDurationOvertime = '';
+  if (isDurationOnlyNotClockShift(shiftTime)) {
+    fallbackDurationOvertime = sanitizeOvertimeHoursText(shiftTime);
+    shiftTime = '';
+  }
 
   const holidayM =
     cleanedText.match(/(?:年間休日日数|年間休日|休日(?:・休暇)?)\s*[：:|｜\s]*([^\n|｜]{2,60})/i);
@@ -5691,7 +5780,8 @@ const extractDetailedKyujinSpecs = (
   const overtimeM = cleanedText.match(
     /(?:月平均残業時間|平均残業時間|残業時間|時間外労働(?:時間)?|残業(?!(?:代|手当)))\s*[：:|｜\s]*([^\n|｜]{1,45})/i
   );
-  const overtimeHours = overtimeM ? sanitizeOvertimeHoursText(overtimeM[1]) : '';
+  const overtimeHours =
+    (overtimeM ? sanitizeOvertimeHoursText(overtimeM[1]) : '') || fallbackDurationOvertime;
 
   const commuteM =
     cleanedText.match(/(?:交通費|通勤手当)\s*[：:|｜\s]*([^\n|｜]{2,45})/i);

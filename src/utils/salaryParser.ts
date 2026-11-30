@@ -60,6 +60,25 @@ export const stripKyujinFormBoilerplate = (raw: string): string => {
     .trim();
 };
 
+export const isDurationOnlyNotClockShift = (raw = ''): boolean => {
+  const s = normalizeJapaneseNumberText(String(raw || '').trim());
+  if (!s) return false;
+  // Keep weekly-limit specs like "週28時間以内" out of overtime reclassification
+  if (/^(?:週|1週間)/.test(s)) return false;
+  // Clock timestamps (08:30, 9時～18時) or shift keywords indicate real shift schedules
+  if (/\d{1,2}\s*:\s*\d{2}/.test(s)) return false;
+  if (/\d{1,2}\s*時(?!間)/.test(s)) return false;
+  if (/(?:シフト|交代|交替|日勤|夜勤|早番|遅番|早出|遅出|変形労働|フレックス|実働\s*\d|所定|勤務形態)/.test(s)) {
+    return false;
+  }
+  const stripped = s
+    .replace(/^(?:月(?:平均)?|平均|1日|残業|時間外(?:労働)?)\s*[:は]?\s*/i, '')
+    .replace(/^(?:約|おおよそ)\s*/i, '')
+    .replace(/\s*(?:程度|以内|前後|くらい|ほど|\/月|\/tháng|\/tuần)$/i, '')
+    .trim();
+  return /^\d+(?:\.\d+)?(?:\s*[～\-]\s*\d+(?:\.\d+)?)?\s*(?:時間|h|hrs?|hours?|giờ)$/i.test(stripped);
+};
+
 export const sanitizeExcelFloatText = (raw: unknown): string => {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (Math.abs(raw) >= 100 && Math.abs(raw - Math.round(raw)) < 0.05) {
