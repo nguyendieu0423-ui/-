@@ -87,6 +87,9 @@ export interface Candidate {
     companyName: string;
     jobCode?: string;
     slotId?: string;
+    industry?: string;
+    area?: string;
+    actionType?: 'sent' | 'proposed';
     date: string;
   }>;
   savedRirekisho?: SavedRirekishoRecord;
@@ -105,6 +108,7 @@ export interface KyujinSlot {
   industry?: string;
   employmentType?: KyujinEmploymentType;
   jobCode?: string;
+  facilityName?: string;
   area?: string;
   shiftTime?: string;
   shiftType?: string;

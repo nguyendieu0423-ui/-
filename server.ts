@@ -96,7 +96,18 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
 
 【重要ルール：分野・雇用形態・表カラム・チェック欄の精密抽出】
 1. companyName: 「企業名・法人名・店舗運営会社名」のみ（「|」「｜」などの表罫線、ファイル名の「【特定技能求人票(...)】」、末尾の「御中」「様」「_20261127」等の日付・敬称、後ろの「代表者〜」「更新日〜」「--- Trang 〜」「案件番号〜」は絶対に削除すること）。
-2. jobCode: 「案件番号」または「施設名・店舗名」（「|」「｜」や代表者名・社内メモを含めない）。
+2. jobCode: 求人票内の「案件番号」「求人番号」またはファイル名先頭の番号（例: ファイル名が「案件170-...」なら "170"、「案件077-...」なら "077"、「案件078-...」なら "078"）。記載がある場合は絶対に "JOB-1" や "000" にしないこと。後述の複数施設分割時は必ず「<案件番号> / <施設名>」（例: "078 / グッドタイムホーム府中"）形式で出力すること（「|」「｜」や代表者名・社内メモを含めない）。
+   facilityName: 施設名・店舗名がある場合のみ、後ろの「(神奈川県)」等のカッコ付き都道府県を除いた純粋な施設名（例: "グッドタイムホーム府中", "コスモス老人福祉施設"）を格納し、なければ "" とすること。
+
+【超重要：複数施設・勤務地一覧（2ページ目以降・別表）の自動分割ルール】
+- 求人票の2ページ目以降や別表・下部一覧に「施設名・事業所名・店舗名」と「各施設ごとの就業時間・シフト時間帯」が複数行（2施設以上）並んでいる場合（例: 株式会社創生事業団の「コスモス老人福祉施設: 4:30~13:30 / 9:00~18:00」「グッドタイムホーム生田(神奈川県): 6:00~15:00 / 9:00~18:00 / 11:00~20:00」「グッドタイムホーム府中(東京都): 6:00~15:00 / 9:00~18:00 / 11:00~20:00」、または株式会社ミールケアの各園一覧など）は、**絶対に1件にまとめず、必ず施設ごとに1件ずつ個別のJSONオブジェクトに分割**して返すこと！
+- 分割されたすべての子オブジェクトは、1ページ目の共通情報（companyName, sector, industry, employmentType, targetVisa, trialPeriodNote, overseasRecruitOk, facilityType, holidays, overtimeHours, salary, nightShiftAllowance, estimatedNetSalary, annualSalary, hourlyWage, commuteAllowance, shiftsPerWeek, recruitCount, interviewProcess, specialBenefits, minJlpt, housingSupport, bonus, bonusDetail, experienceRequirement, experienceDetail, jobDescription, excludedNationalities, excludedGenders, requiresInJapan, requiresTokutei, requiredConditions, ngConditions）を**すべて漏れなく継承**すること。
+- 各施設ごとの個別項目は次の通り正確に設定すること：
+  + facilityName: その行の施設名のみ（例: "グッドタイムホーム府中"）。
+  + jobCode: 1ページ目に案件番号（例: 078, 案件078）がある場合は「078 / グッドタイムホーム府中」のように「<番号> / <施設名>」形式で出力（「案件」「案件番号」の接頭辞は外し番号のみ）。案件番号がない場合は "<施設名>" のみ。
+  + area: 「都道府県＋市区町村/区」のみ（例: "東京都府中市", "神奈川県", "大阪府堺市美原区"）。施設名（グッドタイムホーム〜、コスモス老人福祉施設等）や番地は絶対に area に入れないこと！施設行に都道府県・市区町村が書かれていない場合（例: コスモス老人福祉施設）は、1ページ目の勤務地・所在地の「都道府県＋市区町村/区」を継承すること。
+  + shiftTime: その施設行に記載されている**すべての時間帯**を漏れなく記載（例: "6:00〜15:00 / 9:00〜18:00 / 11:00〜20:00"）。
+  + shiftType: その施設固有の shiftTime に基づき判定すること（22:00以降の深夜勤務がなければ「シフト制（夜勤なし）」または「日勤のみ」）。
 3. sector (Lĩnh vực lớn): 以下の8分類から最も適切なものを1つ選択:
    - "Kaigo / Điều dưỡng"
    - "Thực phẩm & Dịch vụ ăn uống"
@@ -865,7 +876,7 @@ async function startServer() {
         parts.push({
           text: `Tên nguồn/file: ${typeof fileName === 'string' ? fileName : 'Kyujin_PDF'} (${validImages.length} trang ảnh trực quan + văn bản trích xuất).\nHãy đối chiếu đồng thời ảnh trang PDF để đọc đúng cột bảng 2 chiều, dấu tick (☑/✔/●) ở mục 住宅設備/賞与, và dấu khoanh tròn (〇) ở mục 海外招へい 可/不可.\n\nNội dung văn bản:\n${rawText}`,
         });
-        validImages.slice(0, 8).forEach((img) => {
+        validImages.slice(0, 12).forEach((img) => {
           parts.push({
             inlineData: { mimeType: img.mimeType, data: img.base64Data },
           });
@@ -912,6 +923,7 @@ async function startServer() {
               properties: {
                 companyName: { type: Type.STRING },
                 jobCode: { type: Type.STRING },
+                facilityName: { type: Type.STRING },
                 sector: { type: Type.STRING },
                 industry: { type: Type.STRING },
                 employmentType: { type: Type.STRING },

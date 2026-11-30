@@ -82,7 +82,7 @@ export const CRM_I18N = {
     homeLink: 'Trang chủ',
 
     // Filters
-    searchPlaceholder: 'Tìm nhanh (Họ tên, FB, Mã Kintone, Quốc tịch, Ngành, Công ty)...',
+    searchPlaceholder: 'Tìm nhanh (Họ tên, FB, Mã Kintone, Mã đơn #078, Quốc tịch, Ngành, Công ty)...',
     allStatuses: 'Tất cả tiến độ',
     allIndustries: 'Ngành nghề (Tất cả)',
     allNationalities: 'Quốc tịch (Tất cả)',
@@ -253,7 +253,7 @@ export const CRM_I18N = {
       pasteTextBtn: 'Dán văn bản Kyujin / Baito',
       deleteSelected: (n: number) => `Xóa đã chọn (${n})`,
       deleteAll: 'Xóa tất cả',
-      searchPlaceholder: 'Tìm công ty, khu vực, lĩnh vực, baito, nội dung...',
+      searchPlaceholder: 'Tìm mã đơn (#078), công ty, khu vực, lĩnh vực, baito...',
       pasteTip:
         'Mẹo: Nhấn Ctrl+V để dán trực tiếp ảnh chụp màn hình tin tuyển dụng / Baito hoặc kéo thả nhiều file vào đây.',
       processing: (cur: number, total: number, label: string) =>
@@ -482,7 +482,7 @@ export const CRM_I18N = {
     homeLink: 'ホーム',
 
     // Filters
-    searchPlaceholder: 'クイック検索（氏名・FB名・Kintone番号・国籍・分野・企業名）...',
+    searchPlaceholder: 'クイック検索（氏名・FB名・Kintone番号・求人番号 #078・国籍・分野・企業名）...',
     allStatuses: 'すべての進捗',
     allIndustries: '希望分野（すべて）',
     allNationalities: '国籍（すべて）',
@@ -653,7 +653,7 @@ export const CRM_I18N = {
       pasteTextBtn: '求人テキスト貼り付け',
       deleteSelected: (n: number) => `選択削除 (${n})`,
       deleteAll: '全件削除',
-      searchPlaceholder: '企業名・エリア・業種・バイト・仕事内容で検索...',
+      searchPlaceholder: '案件番号(#078)・企業名・エリア・業種・仕事内容で検索...',
       pasteTip:
         'ヒント：求人画面のスクリーンショットを Ctrl+V で貼り付け、または複数ファイルをドラッグ＆ドロップできます。',
       processing: (cur: number, total: number, label: string) =>

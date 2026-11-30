@@ -98,6 +98,7 @@ import {
   extractCandidateViaServer,
   extractDeclineReason,
   extractKintoneIdAndCleanName,
+  extractKyujinCaseNumber,
   extractKyujinRawTextViaServer,
   extractKyujinViaServer,
   extractNormalizedKyujinConditions,
@@ -105,6 +106,7 @@ import {
   extractRirekishoTextFromLocalFile,
   extractRirekishoViaServer,
   findDuplicateCandidate,
+  formatAnonymousJobCodeBadge,
   formatPublicArea,
   getEffectiveProposedCompany,
   getInitialRirekishoDraftForCandidate,
@@ -471,7 +473,10 @@ export default function App() {
   const [previewModal, setPreviewModal] = useState<{
     company: KyujinCompany;
     slot: KyujinSlot;
+    person?: Candidate;
+    isSchool?: boolean;
   } | null>(null);
+  const [previewTargetCandidateId, setPreviewTargetCandidateId] = useState<string>('');
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
     message: string;
@@ -3199,11 +3204,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     }
 
     const q = searchQuery.trim().toLowerCase();
+    const qNoHash = q.replace(/^#+/, '').trim();
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 
     let result = baseList.filter((p) => {
       if (q) {
+        const histText = (p.proposalHistory || [])
+          .map((h) => {
+            const cleanCode = String(h.jobCode || '').replace(/^#+/, '').trim();
+            return [
+              cleanCode ? `#${cleanCode}` : '',
+              cleanCode,
+              h.companyName,
+              h.industry,
+              h.area,
+            ]
+              .filter(Boolean)
+              .join(' ');
+          })
+          .join(' ');
         const hay = [
           p.kintoneId,
           p.name,
@@ -3221,6 +3241,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           p.salaryExpectation,
           p.proposedCompany,
           getEffectiveProposedCompany(p),
+          histText,
           p.schoolName,
           p.negotiationLog,
           p.memo,
@@ -3228,7 +3249,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q) && !doesAreaMatchFilter(p.desiredArea || '', q)) {
+        if (
+          !hay.includes(q) &&
+          !(qNoHash && hay.includes(qNoHash)) &&
+          !doesAreaMatchFilter(p.desiredArea || '', q)
+        ) {
           return false;
         }
       }
@@ -3425,12 +3450,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           }
 
           if (q) {
+            const qNoHash = q.replace(/^#+/, '').trim();
+            const cleanCode = String(sl.jobCode || '').replace(/^#+/, '').trim();
             const hay = [
               comp.companyName,
               slotSector,
               slotInd,
               slotEmp,
+              cleanCode ? `#${cleanCode}` : '',
               sl.jobCode,
+              sl.facilityName,
               sl.area,
               sl.shiftTime,
               sl.shiftType,
@@ -3450,7 +3479,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               .filter(Boolean)
               .join(' ')
               .toLowerCase();
-            if (!hay.includes(q)) return false;
+            if (!hay.includes(q) && !(qNoHash && hay.includes(qNoHash))) return false;
           }
           return true;
         });
@@ -3669,12 +3698,82 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     );
   };
 
+  const upsertProposalHistoryList = (
+    prevHist: Candidate['proposalHistory'],
+    entry: NonNullable<Candidate['proposalHistory']>[number]
+  ) => {
+    const list = Array.isArray(prevHist) ? [...prevHist] : [];
+    const entryCode = String(entry.jobCode || '').replace(/^#+/, '').trim();
+    const entryAction = entry.actionType || 'sent';
+    const filtered = list.filter((h) => {
+      const hCode = String(h.jobCode || '').replace(/^#+/, '').trim();
+      const hAction = h.actionType || 'sent';
+      if (hAction !== entryAction) return true;
+      const sameSlot = Boolean(entry.slotId && h.slotId && h.slotId === entry.slotId);
+      const sameCompCode =
+        h.companyName === entry.companyName &&
+        (!hCode || !entryCode || hCode === entryCode);
+      return !(sameSlot || sameCompCode);
+    });
+    return [...filtered, entry];
+  };
+
+  const recordCandidateJobHistory = (
+    personId: string,
+    isSchool: boolean,
+    company: KyujinCompany,
+    slot: KyujinSlot,
+    actionType: 'sent' | 'proposed' = 'sent'
+  ) => {
+    const todayIso = getJstTodayYmd();
+    const entry = {
+      companyName: company.companyName,
+      jobCode: slot.jobCode,
+      slotId: slot.slotId,
+      industry: slot.industry || company.industry || '',
+      area: formatPublicArea(slot.area || '') || slot.area || '',
+      actionType,
+      date: todayIso,
+    };
+    const updater = (list: Candidate[]) =>
+      list.map((c) => {
+        if (c.id !== personId) return c;
+        return {
+          ...c,
+          proposalHistory: upsertProposalHistoryList(c.proposalHistory, entry),
+          proposalDate: c.proposalDate || todayIso,
+          lastContactDate: todayIso,
+        };
+      });
+    if (isSchool) setSchoolStudents(updater);
+    else setCandidates(updater);
+  };
+
   const handleProposeCompanyToCandidate = (
     person: Candidate,
     isSchool: boolean,
-    companyName: string
+    companyName: string,
+    slot?: KyujinSlot
   ) => {
     const todayIso = getJstTodayYmd();
+    const matchedComp = kyujins.find(
+      (k) =>
+        normalizeKyujinCompanyName(k.companyName).toLowerCase() ===
+        normalizeKyujinCompanyName(companyName).toLowerCase()
+    );
+    const resolvedSlot = slot || matchedComp?.areaBreakdown?.[0];
+    const codeTag = resolvedSlot?.jobCode
+      ? ` (#${String(resolvedSlot.jobCode).replace(/^#+/, '')})`
+      : '';
+    const historyEntry = {
+      companyName,
+      jobCode: resolvedSlot?.jobCode,
+      slotId: resolvedSlot?.slotId,
+      industry: resolvedSlot?.industry || matchedComp?.industry || '',
+      area: formatPublicArea(resolvedSlot?.area || '') || resolvedSlot?.area || '',
+      actionType: 'proposed' as const,
+      date: todayIso,
+    };
     const updater = (list: Candidate[]) =>
       list.map((p) =>
         p.id === person.id
@@ -3684,7 +3783,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               progressStatus: '企業提案中',
               proposalDate: p.proposalDate || todayIso,
               lastContactDate: todayIso,
-              memo: `${p.memo ? p.memo + '\n' : ''}[${todayIso}] ${companyName} へ提案`,
+              proposalHistory: upsertProposalHistoryList(p.proposalHistory, historyEntry),
+              memo: `${p.memo ? p.memo + '\n' : ''}[${todayIso}] ${companyName}${codeTag} へ提案`,
             }
           : p
       );
@@ -3726,34 +3826,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     const inviteText = buildCandidateAnonJobInviteMessage(person, company, slot, uiLang);
     const ok = await copyTextSafely(inviteText);
     if (ok) {
-      const todayIso = getJstTodayYmd();
-      const entry = {
-        companyName: company.companyName,
-        jobCode: slot.jobCode,
-        slotId: slot.slotId,
-        date: todayIso,
-      };
-      const updater = (list: Candidate[]) =>
-        list.map((c) => {
-          if (c.id !== person.id) return c;
-          const prevHist = c.proposalHistory || [];
-          const filtered = prevHist.filter(
-            (h) =>
-              !(
-                h.slotId === slot.slotId ||
-                (h.companyName === company.companyName &&
-                  (!h.jobCode || h.jobCode === slot.jobCode))
-              )
-          );
-          return {
-            ...c,
-            proposalHistory: [...filtered, entry],
-            proposalDate: c.proposalDate || todayIso,
-            lastContactDate: todayIso,
-          };
-        });
-      if (isSchool) setSchoolStudents(updater);
-      else setCandidates(updater);
+      recordCandidateJobHistory(person.id, isSchool, company, slot, 'sent');
     }
     showToast(ok ? t.toasts.copiedInvite(score) : t.toasts.copyFailed);
   };
@@ -4416,12 +4489,52 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       data.proposalDate?.trim() ||
       (data.progressStatus === '企業提案中' ? getJstTodayYmd() : '');
 
+    let nextProposalHistory = data.proposalHistory;
+    const nextProposedComp = String(data.proposedCompany || '').trim();
+    const prevProposedComp = String(prevPerson?.proposedCompany || '').trim();
+    if (nextProposedComp && nextProposedComp !== prevProposedComp) {
+      const codeMatch = nextProposedComp.match(/#?([A-Za-z]?\d{2,5})/);
+      const normProp = normalizeKyujinCompanyName(nextProposedComp).toLowerCase();
+      const matchedComp =
+        kyujins.find(
+          (k) => normalizeKyujinCompanyName(k.companyName).toLowerCase() === normProp
+        ) ||
+        kyujins.find((k) => {
+          const kNorm = normalizeKyujinCompanyName(k.companyName).toLowerCase();
+          return kNorm.length >= 2 && nextProposedComp.toLowerCase().includes(kNorm);
+        }) ||
+        (codeMatch
+          ? kyujins.find((k) =>
+              (k.areaBreakdown || []).some((sl) =>
+                String(sl.jobCode || '').toLowerCase().includes(codeMatch[1].toLowerCase())
+              )
+            )
+          : undefined);
+      const matchedSlot =
+        codeMatch && matchedComp
+          ? (matchedComp.areaBreakdown || []).find((sl) =>
+              String(sl.jobCode || '').toLowerCase().includes(codeMatch[1].toLowerCase())
+            ) || matchedComp.areaBreakdown?.[0]
+          : matchedComp?.areaBreakdown?.[0];
+
+      nextProposalHistory = upsertProposalHistoryList(data.proposalHistory, {
+        companyName: matchedComp?.companyName || nextProposedComp,
+        jobCode: matchedSlot?.jobCode || (codeMatch ? codeMatch[1] : undefined),
+        slotId: matchedSlot?.slotId,
+        industry: matchedSlot?.industry || matchedComp?.industry || '',
+        area: formatPublicArea(matchedSlot?.area || '') || matchedSlot?.area || '',
+        actionType: 'proposed',
+        date: finalProposalDate || getJstTodayYmd(),
+      });
+    }
+
     const savedPerson: Candidate = {
       ...data,
       name: effectiveName,
       kintoneId: finalKintoneId,
       ptPartnerName: nextChannelValue === 'pt' ? trimmedPtPartner : data.ptPartnerName,
       proposalDate: finalProposalDate,
+      proposalHistory: nextProposalHistory,
       memo: fallbackNote,
       channel: nextChannelValue,
       channelManuallyEdited: channelChangedByUser ? true : data.channelManuallyEdited,
@@ -4984,8 +5097,34 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       const normalizedJlpt = /^(N[1-5]|日常会話|不問)$/.test(rawJlpt)
         ? rawJlpt
         : '要確認';
-      const derivedCode =
-        str('jobCode') || cleanArea || `${sourceName.replace(/\.[^.]+$/, '')}-${idx + 1}`;
+      const cleanFacilityName = stripKyujinPdfNoise(str('facilityName'))
+        .replace(/[（(]\s*(?:東京都|北海道|大阪府|京都府|[^()（）]{2,4}[都道府県])[^()（）]*[)）]\s*$/, '')
+        .trim();
+      const rawJobCode = stripKyujinPdfNoise(str('jobCode'));
+      const extractedCaseFromCodeOrName = extractKyujinCaseNumber('', rawJobCode, sourceName);
+      const normalizedRawCode = rawJobCode
+        .replace(/^案件(?:番号)?[：:\s#No.]*/i, '')
+        .replace(/^#+/, '')
+        .trim();
+      const isPlaceholderOrZero =
+        !normalizedRawCode ||
+        /^0+$/.test(normalizedRawCode) ||
+        /^(?:JOB|SLOT|新規枠)[-_\s#]*\d*$/i.test(normalizedRawCode);
+      let derivedCode =
+        (!isPlaceholderOrZero ? normalizedRawCode : extractedCaseFromCodeOrName) ||
+        extractedCaseFromCodeOrName ||
+        cleanArea ||
+        `${sourceName.replace(/\.[^.]+$/, '')}-${idx + 1}`;
+      if (cleanFacilityName && !derivedCode.includes(cleanFacilityName)) {
+        const isGenericCode =
+          /^(?:JOB|SLOT|新規枠)[-_\s#]*\d*$/i.test(derivedCode) ||
+          /^0+$/.test(derivedCode) ||
+          derivedCode === cleanArea ||
+          derivedCode === `${sourceName.replace(/\.[^.]+$/, '')}-${idx + 1}`;
+        derivedCode = isGenericCode
+          ? cleanFacilityName
+          : `${derivedCode} / ${cleanFacilityName}`;
+      }
       const bonusNorm = normalizeBonusInfo(str('bonus'), str('bonusDetail'), cleanDesc);
       const overseasRecruitOk = str('overseasRecruitOk');
       const conds = extractNormalizedKyujinConditions({
@@ -5022,6 +5161,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           trialPeriodNote: cleanTrialPeriodNote || undefined,
           overseasRecruitOk: overseasRecruitOk || undefined,
           jobCode: cleanedJobCode,
+          ...(cleanFacilityName ? { facilityName: cleanFacilityName } : {}),
           area: stripKyujinPdfNoise(cleanArea) || '勤務地要確認',
           shiftTime: stripKyujinPdfNoise(shiftLabel),
           shiftType: str('shiftType') || detectKyujinShiftType(shiftLabel, cleanDesc),
@@ -5611,6 +5751,110 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           </div>
         )}
 
+        {(() => {
+          const histEntries = [...(person.proposalHistory || [])];
+          const rawProp = String(person.proposedCompany || '').trim();
+          const hasPropInHist =
+            rawProp &&
+            histEntries.some(
+              (h) =>
+                normalizeKyujinCompanyName(h.companyName).toLowerCase() ===
+                  normalizeKyujinCompanyName(rawProp).toLowerCase() ||
+                rawProp.toLowerCase().includes(normalizeKyujinCompanyName(h.companyName).toLowerCase())
+            );
+          if (rawProp && !hasPropInHist) {
+            const mComp = kyujins.find(
+              (k) =>
+                normalizeKyujinCompanyName(k.companyName).toLowerCase() ===
+                  normalizeKyujinCompanyName(rawProp).toLowerCase() ||
+                rawProp.toLowerCase().includes(normalizeKyujinCompanyName(k.companyName).toLowerCase())
+            );
+            const mSlot = mComp?.areaBreakdown?.[0];
+            histEntries.push({
+              companyName: mComp?.companyName || rawProp,
+              jobCode: mSlot?.jobCode,
+              slotId: mSlot?.slotId,
+              industry: mSlot?.industry || mComp?.industry || '',
+              area: formatPublicArea(mSlot?.area || '') || mSlot?.area || '',
+              actionType: 'proposed',
+              date: person.proposalDate || person.lastContactDate || '-',
+            });
+          }
+          if (histEntries.length === 0) return null;
+
+          const ordered = [...histEntries].reverse();
+          return (
+            <div className="mt-2.5 rounded-md border border-indigo-200 bg-indigo-50/50 px-3 py-2 text-xs">
+              <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-indigo-800">
+                {uiLang === 'jp'
+                  ? `送信・提案履歴（${ordered.length}件）`
+                  : `Lịch sử gửi tin & Teian (${ordered.length})`}
+              </div>
+              <div className="space-y-1">
+                {ordered.map((h, idx) => {
+                  const matchedComp = kyujins.find(
+                    (k) =>
+                      (h.slotId && (k.areaBreakdown || []).some((s) => s.slotId === h.slotId)) ||
+                      normalizeKyujinCompanyName(k.companyName).toLowerCase() ===
+                        normalizeKyujinCompanyName(h.companyName).toLowerCase()
+                  );
+                  const matchedSlot =
+                    (h.slotId &&
+                      matchedComp?.areaBreakdown?.find((s) => s.slotId === h.slotId)) ||
+                    matchedComp?.areaBreakdown?.[0];
+                  const rawCode = String(h.jobCode || matchedSlot?.jobCode || '')
+                    .replace(/^案件(?:番号)?[：:\s#No.]*/i, '')
+                    .replace(/^#+/, '')
+                    .trim();
+                  const indText = h.industry || matchedSlot?.industry || matchedComp?.industry || '';
+                  const areaText =
+                    h.area ||
+                    (matchedSlot?.area ? formatPublicArea(matchedSlot.area) || matchedSlot.area : '');
+                  const metaParens = [indText, areaText].filter(Boolean).join(' / ');
+                  const isProposedAction = h.actionType === 'proposed';
+
+                  return (
+                    <div
+                      key={`${h.companyName}_${h.slotId || h.jobCode || idx}_${h.actionType || 's'}`}
+                      className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#1E293B]"
+                    >
+                      <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                        [{h.date || '-'}]
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          isProposedAction
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {isProposedAction
+                          ? uiLang === 'jp'
+                            ? '企業提案'
+                            : 'Đã Teian'
+                          : uiLang === 'jp'
+                          ? '紹介文送信'
+                          : 'Đã gửi mẫu'}
+                      </span>
+                      {rawCode && (
+                        <span className="font-mono font-bold text-indigo-800">
+                          {uiLang === 'jp' ? `求人番号 #${rawCode}` : `Mã đơn #${rawCode}`}
+                        </span>
+                      )}
+                      <span className="font-semibold text-[#0F172A]">
+                        {rawCode ? `— ${h.companyName}` : h.companyName}
+                      </span>
+                      {metaParens && (
+                        <span className="text-[#475569]">({metaParens})</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Next Best Action Bar */}
         {(() => {
           const isInterviewPassed =
@@ -5859,7 +6103,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setPreviewModal({ company, slot })}
+                                  onClick={() => {
+                                    setPreviewModal({ company, slot, person, isSchool });
+                                    setPreviewTargetCandidateId(person.id);
+                                  }}
                                   className="rounded border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A] whitespace-nowrap cursor-pointer"
                                 >
                                   {t.jobMatch.previewAnonBtn}
@@ -5871,7 +6118,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     handleProposeCompanyToCandidate(
                                       person,
                                       isSchool,
-                                      company.companyName
+                                      company.companyName,
+                                      slot
                                     )
                                   }
                                   className={`rounded border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
@@ -7411,9 +7659,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             value: sl.jobCode || '',
                                           })
                                         }
-                                        className="group inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-xs font-bold text-[#0F172A] hover:bg-slate-200/70 cursor-pointer"
+                                        className="group inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
                                       >
-                                        <span>#{sl.jobCode || 'Slot'}</span>
+                                        <span>
+                                          #{String(sl.jobCode || 'Slot').replace(/^#+/, '')}
+                                        </span>
                                         <span className="text-[10px] opacity-60 group-hover:opacity-100">
                                           ✎
                                         </span>
@@ -7482,7 +7732,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                                   <button
                                     type="button"
-                                    onClick={() => setPreviewModal({ company: comp, slot: sl })}
+                                    onClick={() => {
+                                      setPreviewModal({ company: comp, slot: sl });
+                                      setPreviewTargetCandidateId('');
+                                    }}
                                     className="rounded bg-[#16A34A] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     {t.kyujin.exportAnon}
@@ -11242,12 +11495,61 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </div>
 
             {(() => {
-              const { company, slot } = previewModal;
+              const { company, slot, person: modalPerson } = previewModal;
               const jpIntroText = buildAnonymousJobPostText(company, slot, 'jp');
               const viIntroText = buildAnonymousJobPostText(company, slot, 'vi');
+              const anonCodeBadge = formatAnonymousJobCodeBadge(company, slot);
+              const activeTargetPerson =
+                (previewTargetCandidateId &&
+                  allPeopleCombined.find((p) => p.id === previewTargetCandidateId)) ||
+                modalPerson ||
+                null;
+
+              const logSendHistoryIfSelected = () => {
+                if (!activeTargetPerson) return;
+                const isSchoolTarget = Boolean(
+                  activeTargetPerson._isSchool || activeTargetPerson.channel === 'school'
+                );
+                recordCandidateJobHistory(
+                  activeTargetPerson.id,
+                  isSchoolTarget,
+                  company,
+                  slot,
+                  'sent'
+                );
+              };
 
               return (
                 <div className="space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                        {anonCodeBadge}
+                      </span>
+                      <span className="font-semibold text-indigo-950">
+                        {uiLang === 'jp'
+                          ? '送信履歴を記録する求職者（コピー時に自動保存）'
+                          : 'Ghi lịch sử gửi cho ứng viên (Tự động lưu khi Copy)'}
+                      </span>
+                    </div>
+                    <select
+                      value={activeTargetPerson?.id || ''}
+                      onChange={(e) => setPreviewTargetCandidateId(e.target.value)}
+                      className="min-w-[200px] max-w-[280px] rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="">
+                        {uiLang === 'jp'
+                          ? '— 選択しない（プレビューコピーのみ）—'
+                          : '— Không gắn ứng viên (Chỉ copy mẫu) —'}
+                      </option>
+                      {allPeopleCombined.map((cand) => (
+                        <option key={cand.id} value={cand.id}>
+                          {getCandidateDisplayName(cand, uiLang)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
                     <div className="mb-1.5 flex items-center justify-between">
                       <span className="font-bold text-emerald-900">
@@ -11259,11 +11561,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         type="button"
                         onClick={async () => {
                           const ok = await copyTextSafely(viIntroText);
+                          if (ok) logSendHistoryIfSelected();
                           showToast(
                             ok
                               ? uiLang === 'jp'
-                                ? '📋 ベトナム語紹介文をコピーしました'
-                                : '📋 Đã sao chép bản tóm tắt Tiếng Việt'
+                                ? `📋 ベトナム語紹介文 (${anonCodeBadge}) をコピーしました`
+                                : `📋 Đã sao chép bản Tiếng Việt (${anonCodeBadge})`
                               : t.toasts.copyFailed
                           );
                         }}
@@ -11288,11 +11591,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         type="button"
                         onClick={async () => {
                           const ok = await copyTextSafely(jpIntroText);
+                          if (ok) logSendHistoryIfSelected();
                           showToast(
                             ok
                               ? uiLang === 'jp'
-                                ? '📋 日本語紹介文をコピーしました'
-                                : '📋 Đã sao chép bản tóm tắt Tiếng Nhật'
+                                ? `📋 日本語紹介文 (${anonCodeBadge}) をコピーしました`
+                                : `📋 Đã sao chép bản Tiếng Nhật (${anonCodeBadge})`
                               : t.toasts.copyFailed
                           );
                         }}
