@@ -1633,6 +1633,380 @@ async function startServer() {
   });
 
   // =========================================================================
+  // NYUKAN PAPERWORK GEMINI EXTRACTION & TRANSLATION ROUTES
+  // =========================================================================
+  app.post('/api/gemini/extract-company-master', optionalAuth, async (req, res) => {
+    try {
+      const rawParts = req.body?.parts;
+      if (!Array.isArray(rawParts) || rawParts.length === 0) {
+        res.status(400).json({ error: 'Thiếu file hoặc nội dung mẫu 3-1-2号 / 3-1-1号 / 1-6別紙.' });
+        return;
+      }
+
+      const COMPANY_MASTER_PROMPT = `Bạn là chuyên gia phân tích hồ sơ Nyukan (出入国在留管理庁) Nhật Bản.
+Hãy đọc toàn bộ nội dung tài liệu (参考様式第3-1-2号、参考様式第3-1-1号、参考様式第1-6号別紙 hoặc file thông tin doanh nghiệp) và bóc tách chính xác 2 nhóm thông tin dưới dạng JSON:
+1. company (③ 届出機関 / 受入機関 / 雇用主):
+- corporateNumber: Mã số doanh nghiệp 13 chữ số (法人番号 13桁, chỉ giữ 13 chữ số, bỏ khoảng trắng/dấu gạch)
+- companyName: Tên pháp nhân chính thức (機関の氏名又は名称, VD: 株式会社〇〇, アールビー・ホスピタリティ株式会社)
+- postalCode: Mã bưu điện (郵便番号, VD: 123-4567)
+- address: Địa chỉ trụ sở chính (住所・本店所在地)
+- contactPerson: Người phụ trách (担当者氏名)
+- phone: Số điện thoại (電話番号)
+- aliases: Mảng các tên viết tắt/thương hiệu thường gọi nếu thấy trong tài liệu (VD: ["RBH", "フジオフード"])
+
+2. supportOrg (c 登録支援機関 - nếu có trên mẫu 3-1-2号 / 3-1-1号):
+- registrationNumber: Số đăng ký cơ quan hỗ trợ (VD: 19登-000123)
+- corporateNumber: Mã số 13 chữ số của 登録支援機関
+- organizationName: Tên 登録支援機関
+- postalCode: Mã bưu điện của 登録支援機関
+- address: Địa chỉ của 登録支援機関
+- phone: SĐT của 登録支援機関
+
+Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin của 登録支援機関 (Mục c) với 届出機関 / 受入企業 (Mục ③). Nếu trường nào không có trong tài liệu hãy trả chuỗi rỗng "".`;
+
+      const sanitizedParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [{ text: COMPANY_MASTER_PROMPT }];
+
+      for (const p of rawParts as ClientPart[]) {
+        if (p && typeof p.text === 'string' && p.text.trim()) {
+          sanitizedParts.push({ text: p.text.slice(0, 60000) });
+        } else if (
+          p?.inlineData &&
+          typeof p.inlineData.mimeType === 'string' &&
+          ALLOWED_MIME_TYPES.has(p.inlineData.mimeType) &&
+          typeof p.inlineData.data === 'string' &&
+          p.inlineData.data.length > 0
+        ) {
+          sanitizedParts.push({
+            inlineData: {
+              mimeType: p.inlineData.mimeType,
+              data: p.inlineData.data,
+            },
+          });
+        }
+      }
+
+      if (sanitizedParts.length <= 1) {
+        res.status(400).json({ error: 'Không có văn bản hoặc ảnh/PDF hợp lệ để trích xuất.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: MODEL_NAME,
+        contents: { parts: sanitizedParts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              company: {
+                type: Type.OBJECT,
+                properties: {
+                  corporateNumber: { type: Type.STRING },
+                  companyName: { type: Type.STRING },
+                  postalCode: { type: Type.STRING },
+                  address: { type: Type.STRING },
+                  contactPerson: { type: Type.STRING },
+                  phone: { type: Type.STRING },
+                  aliases: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+              },
+              supportOrg: {
+                type: Type.OBJECT,
+                properties: {
+                  registrationNumber: { type: Type.STRING },
+                  corporateNumber: { type: Type.STRING },
+                  organizationName: { type: Type.STRING },
+                  postalCode: { type: Type.STRING },
+                  address: { type: Type.STRING },
+                  phone: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const extracted = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      res.json({ extracted });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(err, 'Company master extraction failed');
+      console.error('[/api/gemini/extract-company-master] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
+  app.post('/api/gemini/extract-business-license', optionalAuth, async (req, res) => {
+    try {
+      const rawParts = req.body?.parts;
+      const targetLangRaw = String(req.body?.targetLang || 'vi').toLowerCase();
+      const targetLang =
+        targetLangRaw === 'my' || targetLangRaw === 'en' || targetLangRaw === 'zh'
+          ? targetLangRaw
+          : 'vi';
+
+      if (!Array.isArray(rawParts) || rawParts.length === 0) {
+        res.status(400).json({ error: 'Thiếu ảnh/PDF Giấy phép kinh doanh (営業許可証) hoặc file 1-6別紙.' });
+        return;
+      }
+
+      const langInstructionMap: Record<string, string> = {
+        vi: 'Tiếng Việt rõ ràng, chuẩn hành chính (VD: "Cửa hàng〇〇 - Chi nhánh △△", "Số ..., Phường/Quận ..., Tỉnh/TP ..., Nhật Bản" hoặc ghi chú tên địa danh bằng Romaji không dấu/tiếng Việt tự nhiên).',
+        my: 'Tiếng Myanmar (မြန်မာဘာသာ) kèm phiên âm Romaji tiếng Anh cho địa chỉ để Nyukan dễ đối chiếu (VD: Myanmar translation + (Romaji address)).',
+        zh: 'Tiếng Trung giản thể chuẩn (简体中文) cho tên cơ sở và địa chỉ tại Nhật Bản.',
+        en: 'Tiếng Anh chuẩn (English Romaji/transliteration) cho tên cửa hàng và địa chỉ Nhật Bản.',
+      };
+
+      const LICENSE_PROMPT = `Bạn là chuyên gia xử lý giấy tờ Nyukan (特定技能 参考様式第1-6号別紙 Ⅱ.就業の場所の一覧).
+Hãy đọc toàn bộ ảnh/PDF 営業許可証 (Giấy phép kinh doanh ăn uống/lữ quán/bán hàng) và/hoặc nội dung file 1-6別紙 cũ được gửi kèm.
+Trích xuất TẤT CẢ các địa điểm làm việc / cửa hàng (có thể có 1 hoặc nhiều tờ giấy phép / nhiều dòng trong bảng):
+Mỗi mục gồm:
+- businessOwnerName: 営業者氏名 (Tên pháp nhân / chủ hộ kinh doanh đứng tên giấy phép)
+- storeNameJa: 営業所の名称 / 事業所の名称 (Tên chính xác tiếng Nhật của cửa hàng/chi nhánh)
+- addressJa: 営業の所在地 / 所在地 (Địa chỉ chính xác tiếng Nhật đầy đủ tỉnh/thành/quận/số nhà)
+- storeNameTranslated: Dịch tên cơ sở sang ngôn ngữ đích (${langInstructionMap[targetLang]})
+- addressTranslated: Dịch/phiên âm địa chỉ sang ngôn ngữ đích (${langInstructionMap[targetLang]})
+
+Không bịa đặt thông tin không có trong tài liệu. Trả về JSON { "entries": [...] }.`;
+
+      const sanitizedParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [{ text: LICENSE_PROMPT }];
+
+      for (const p of rawParts as ClientPart[]) {
+        if (p && typeof p.text === 'string' && p.text.trim()) {
+          sanitizedParts.push({ text: p.text.slice(0, 60000) });
+        } else if (
+          p?.inlineData &&
+          typeof p.inlineData.mimeType === 'string' &&
+          ALLOWED_MIME_TYPES.has(p.inlineData.mimeType) &&
+          typeof p.inlineData.data === 'string' &&
+          p.inlineData.data.length > 0
+        ) {
+          sanitizedParts.push({
+            inlineData: {
+              mimeType: p.inlineData.mimeType,
+              data: p.inlineData.data,
+            },
+          });
+        }
+      }
+
+      if (sanitizedParts.length <= 1) {
+        res.status(400).json({ error: 'Không có ảnh/PDF hoặc nội dung hợp lệ để đọc.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: MODEL_NAME,
+        contents: { parts: sanitizedParts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              entries: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    businessOwnerName: { type: Type.STRING },
+                    storeNameJa: { type: Type.STRING },
+                    addressJa: { type: Type.STRING },
+                    storeNameTranslated: { type: Type.STRING },
+                    addressTranslated: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = safeParseGeminiJson<{ entries?: unknown[] }>(response.text, { entries: [] });
+      res.json({ entries: Array.isArray(parsed.entries) ? parsed.entries : [] });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(err, 'Business license extraction failed');
+      console.error('[/api/gemini/extract-business-license] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
+  app.post('/api/gemini/translate-workplace-besshi', optionalAuth, async (req, res) => {
+    try {
+      const rawEntries = req.body?.entries;
+      const targetLangRaw = String(req.body?.targetLang || 'vi').toLowerCase();
+      const targetLang =
+        targetLangRaw === 'my' || targetLangRaw === 'en' || targetLangRaw === 'zh'
+          ? targetLangRaw
+          : 'vi';
+
+      if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
+        res.status(400).json({ error: 'Danh sách nơi làm việc trống.' });
+        return;
+      }
+
+      const langRules: Record<string, string> = {
+        vi: 'Dịch sang Tiếng Việt tự nhiên, chuẩn xác (giữ tên riêng cửa hàng kèm nghĩa hoặc phiên âm nếu cần).',
+        my: 'Dịch sang Tiếng Myanmar (မြန်မာဘာသာ) VÀ kèm phiên âm Romaji tiếng Anh trong ngoặc đơn để dễ đối chiếu.',
+        zh: 'Dịch sang Tiếng Trung giản thể (简体中文) chuẩn xác.',
+        en: 'Chuyển sang Tiếng Anh / Romaji chuẩn xác (English format: Building/Store Name, Street, Ward/City, Prefecture, Japan).',
+      };
+
+      const safeEntries = rawEntries.slice(0, 60).map((e: Record<string, unknown>, idx: number) => ({
+        id: String(e?.id || idx),
+        storeNameJa: String(e?.storeNameJa || '').slice(0, 300),
+        addressJa: String(e?.addressJa || '').slice(0, 400),
+      }));
+
+      const prompt = `Hãy dịch danh sách địa điểm làm việc (Ⅱ.就業の場所の一覧) cho mẫu 参考様式第1-6号別紙.
+Ngôn ngữ đích (${targetLang}): ${langRules[targetLang]}
+Giữ nguyên trường "id" của từng phần tử. Trả về JSON { "translations": [{ "id", "storeNameTranslated", "addressTranslated" }] }.
+
+Dữ liệu đầu vào:
+${JSON.stringify(safeEntries)}`;
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              translations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    storeNameTranslated: { type: Type.STRING },
+                    addressTranslated: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = safeParseGeminiJson<{ translations?: unknown[] }>(response.text, {
+        translations: [],
+      });
+      res.json({
+        translations: Array.isArray(parsed.translations) ? parsed.translations : [],
+      });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(err, 'Workplace translation failed');
+      console.error('[/api/gemini/translate-workplace-besshi] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
+  app.post('/api/gemini/extract-residence-card', optionalAuth, async (req, res) => {
+    try {
+      const rawParts = req.body?.parts;
+      if (!Array.isArray(rawParts) || rawParts.length === 0) {
+        res.status(400).json({ error: 'Thiếu ảnh hoặc PDF Thẻ ngoại kiều (在留カード).' });
+        return;
+      }
+
+      const RESIDENCE_CARD_PROMPT = `Bạn là hệ thống OCR chuyên trích xuất thông tin Thẻ ngoại kiều Nhật Bản (在留カード / Residence Card).
+Hãy đọc ảnh/PDF mặt trước (và mặt sau nếu có) của 在留カード và trả về JSON chính xác các trường sau:
+- fullName: 氏名 (Tên chữ in hoa Romaji giống hệt trên thẻ, VD: "NGUYEN VAN A" hoặc "THANT YUPER")
+- gender: 性別 (Chỉ trả về "男" hoặc "女"; nếu trên thẻ ghi MALE thì "男", FEMALE thì "女", nếu không rõ thì "")
+- birthDate: 生年月日 (Định dạng chuẩn "YYYY-MM-DD", VD: "1999-05-12")
+- nationality: 国籍・地域 (Chuẩn tiếng Nhật, VD: "ベトナム", "ミャンマー", "インドネシア", "フィリピン", "ネパール", "中国", "カンボジア", "バングラデシュ", "スリランカ", "台湾", "韓国", "タイ")
+- residenceCardNumber: 番号 / 在留カード番号 (Đúng mã 12 ký tự chữ+số viết hoa góc trên phải, VD: "LJ13063303MA")
+- visaExpiry: 在留期間の満了日 (Định dạng chuẩn "YYYY-MM-DD", VD: "2027-08-31")
+- visaStatus: 在留資格 (VD: "特定技能1号", "技術・人文知識・国際業務", "留学"...)
+
+Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng "" nếu mờ hoặc không có).`;
+
+      const sanitizedParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [{ text: RESIDENCE_CARD_PROMPT }];
+
+      for (const p of rawParts as ClientPart[]) {
+        if (p && typeof p.text === 'string' && p.text.trim()) {
+          sanitizedParts.push({ text: p.text.slice(0, 20000) });
+        } else if (
+          p?.inlineData &&
+          typeof p.inlineData.mimeType === 'string' &&
+          ALLOWED_MIME_TYPES.has(p.inlineData.mimeType) &&
+          typeof p.inlineData.data === 'string' &&
+          p.inlineData.data.length > 0
+        ) {
+          sanitizedParts.push({
+            inlineData: {
+              mimeType: p.inlineData.mimeType,
+              data: p.inlineData.data,
+            },
+          });
+        }
+      }
+
+      if (sanitizedParts.length <= 1) {
+        res.status(400).json({ error: 'Định dạng ảnh/PDF Thẻ ngoại kiều không hợp lệ.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: MODEL_NAME,
+        contents: { parts: sanitizedParts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              fullName: { type: Type.STRING },
+              gender: { type: Type.STRING },
+              birthDate: { type: Type.STRING },
+              nationality: { type: Type.STRING },
+              residenceCardNumber: { type: Type.STRING },
+              visaExpiry: { type: Type.STRING },
+              visaStatus: { type: Type.STRING },
+            },
+          },
+        },
+      });
+
+      const raw = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      const cleanCardNo = String(raw.residenceCardNumber || '')
+        .replace(/[^A-Z0-9]/gi, '')
+        .toUpperCase()
+        .slice(0, 12);
+      const rawGender = String(raw.gender || '').trim();
+      const normalizedGender = /女|female|f/i.test(rawGender)
+        ? '女'
+        : /男|male|m/i.test(rawGender)
+        ? '男'
+        : '';
+
+      res.json({
+        card: {
+          fullName: String(raw.fullName || '').trim().toUpperCase(),
+          gender: normalizedGender,
+          birthDate: String(raw.birthDate || '').trim(),
+          nationality: String(raw.nationality || '').trim(),
+          residenceCardNumber: cleanCardNo,
+          visaExpiry: String(raw.visaExpiry || '').trim(),
+          visaStatus: String(raw.visaStatus || '').trim(),
+        },
+      });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(err, 'Residence card extraction failed');
+      console.error('[/api/gemini/extract-residence-card] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
+  // =========================================================================
   // MULTI-TURN GEMINI CHATBOT ENDPOINT
   // =========================================================================
   const CHATBOT_ROLE_CONFIG: Record<

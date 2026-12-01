@@ -12,6 +12,125 @@ export const RESIGNATION_PROTECTED_FIELDS: ResignationProtectedField[] = [
   'paperworkDeadline',
 ];
 
+export const NYUKAN_REASON_OPTIONS = [
+  '10. 自己都合退職（本人からの申出による退職）',
+  '01. 雇用契約の期間満了',
+  '02. 経営上の都合',
+  '07. 病気・怪我',
+  '08. 行方不明',
+  '11. その他',
+] as const;
+
+export const DEFAULT_NYUKAN_REASON_CODE = NYUKAN_REASON_OPTIONS[0];
+
+export const NYUKAN_SUBMISSION_METHODS = ['電子申請', '窓口・郵送'] as const;
+
+export function requiresForm34ForReason(reasonCode?: string): boolean {
+  const raw = String(reasonCode || '').trim();
+  if (!raw) return true; // Default is 10.自己都合退職 which is early termination
+  if (/^01[\.\s]|期間満了/.test(raw)) return false;
+  return true;
+}
+
+export function mapIndustryToDefaultJobCategory(industry?: string): string {
+  const s = String(industry || '').trim();
+  if (!s) return '';
+  if (/外食/.test(s)) return '外食全般';
+  if (/ビルクリーニング|ビル/.test(s)) return '建築物内部の清掃';
+  if (/介護/.test(s)) return '身体介護等';
+  if (/宿泊/.test(s)) return '宿泊サービス';
+  if (/飲食料品/.test(s)) return '飲食料品製造全般';
+  if (/建設/.test(s)) return '土木/建築/ライフライン・設備';
+  if (/自動車運送/.test(s)) return 'トラック運転者 / タクシー運転者';
+  if (/農業/.test(s)) return '耕種農業全般';
+  return s;
+}
+
+export function extractBirthDateFromNotes(notes?: string): string {
+  const raw = String(notes || '').trim();
+  if (!raw) return '';
+  const m = raw.match(
+    /(?:生年月日|DOB|Ngày\s*sinh|Birth(?:\s*date)?)\s*[:：]?\s*(\d{4})\s*[年\/.\-]\s*(\d{1,2})\s*[月\/.\-]\s*(\d{1,2})/i
+  );
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 1950 || y > 2015 || mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    return '';
+  }
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export function isBogusBirthDateInResignationField(
+  fullName?: string,
+  resignationDateYmd?: string
+): boolean {
+  const ymd = String(resignationDateYmd || '').trim();
+  if (!ymd) return false;
+  if (/thant\s*yuper/i.test(String(fullName || '')) && ymd === '2003-11-21') {
+    return true;
+  }
+  if (ymd === '2003-11-21') return true;
+  return false;
+}
+
+export function assessVisaExpiryForResignation(
+  visaExpiry?: string,
+  lang: 'vi' | 'jp' = 'vi'
+): {
+  status: 'none' | 'expired' | 'critical' | 'warning' | 'normal';
+  daysLeft: number | null;
+  label: string;
+} {
+  const ymd = normalizeFlexibleDateToYmd(visaExpiry);
+  if (!ymd) return { status: 'none', daysLeft: null, label: '' };
+  const todayYmd = getJstTodayYmd();
+  const [ty, tm, td] = todayYmd.split('-').map(Number);
+  const [vy, vm, vd] = ymd.split('-').map(Number);
+  const daysLeft = Math.round(
+    (Date.UTC(vy, vm - 1, vd) - Date.UTC(ty, tm - 1, td)) / 86400000
+  );
+  if (daysLeft < 0) {
+    const absD = Math.abs(daysLeft);
+    return {
+      status: 'expired',
+      daysLeft,
+      label:
+        lang === 'jp'
+          ? `🪪 在留期限切れ（${absD}日超過 · ${ymd}）`
+          : `🪪 Quá hạn thẻ ngoại kiều ${absD} ngày (${ymd})`,
+    };
+  }
+  if (daysLeft <= 14) {
+    return {
+      status: 'critical',
+      daysLeft,
+      label:
+        lang === 'jp'
+          ? `🪪 在留期限間近（残り${daysLeft}日 · ${ymd}）`
+          : `🪪 Sắp hết hạn thẻ (còn ${daysLeft} ngày · ${ymd})`,
+    };
+  }
+  if (daysLeft <= 60) {
+    return {
+      status: 'warning',
+      daysLeft,
+      label:
+        lang === 'jp'
+          ? `🪪 在留期限60日以内（残り${daysLeft}日 · ${ymd}）`
+          : `🪪 Sắp hết hạn trong 60 ngày (còn ${daysLeft} ngày · ${ymd})`,
+    };
+  }
+  return {
+    status: 'normal',
+    daysLeft,
+    label: ymd,
+  };
+}
+
 export function normalizeResignationNationality(raw: unknown): string {
   const s = String(raw ?? '').trim();
   if (!s) return '国籍不明';
@@ -295,25 +414,57 @@ export function mergeResignationWithGasProtection(
     incomingRaw['Nationality'] ??
     incomingRaw['country'];
   const incomingNationality = normalizeResignationNationality(incomingRawNat);
-  const incomingResigDate = normalizeFlexibleDateToYmd(
+  const rawIncomingResig = normalizeFlexibleDateToYmd(
     incomingRaw.resignationDate ?? incomingRaw['退職日']
   );
-  const incomingDeadline = normalizeFlexibleDateToYmd(
-    incomingRaw.paperworkDeadline ?? incomingRaw['書類提出期限'] ?? incomingRaw['提出期限']
-  );
+  const incomingFullName = String(incomingRaw.fullName || incomingRaw['氏名'] || 'Chưa rõ tên').trim();
+  const isBogusIncomingResig = isBogusBirthDateInResignationField(incomingFullName, rawIncomingResig);
+  const incomingResigDate = isBogusIncomingResig ? '' : rawIncomingResig;
+  const incomingDeadline = isBogusIncomingResig
+    ? ''
+    : normalizeFlexibleDateToYmd(
+        incomingRaw.paperworkDeadline ?? incomingRaw['書類提出期限'] ?? incomingRaw['提出期限']
+      );
+  const incomingHandoverNotes = String(incomingRaw.handoverNotes || '').trim() || undefined;
+  const incomingBirthDate =
+    normalizeFlexibleDateToYmd(incomingRaw.birthDate) ||
+    (isBogusIncomingResig ? rawIncomingResig : '') ||
+    extractBirthDateFromNotes(incomingHandoverNotes) ||
+    undefined;
 
   if (!existing) {
     return {
       id: String(incomingRaw.id || `resig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
-      fullName: String(incomingRaw.fullName || incomingRaw['氏名'] || 'Chưa rõ tên').trim(),
+      managementCode: String(incomingRaw.managementCode || '').trim() || undefined,
+      fullName: incomingFullName,
       nationality: incomingNationality,
       previousCompany: String(
         incomingRaw.previousCompany || incomingRaw['前職'] || 'Chưa rõ công ty cũ'
       ).trim(),
+      birthDate: incomingBirthDate,
+      joinDate: normalizeFlexibleDateToYmd(incomingRaw.joinDate) || undefined,
       resignationDate: incomingResigDate,
+      resignationDateRaw: isBogusIncomingResig
+        ? '未確定・要確認'
+        : String(incomingRaw.resignationDateRaw || '').trim() || undefined,
       paperworkDeadline: incomingDeadline,
       paperworkStatus: normalizePaperworkStatus(incomingRaw.paperworkStatus),
-      handoverNotes: String(incomingRaw.handoverNotes || '').trim() || undefined,
+      recruitmentCategory: String(incomingRaw.recruitmentCategory || '').trim() || undefined,
+      supportStaff: String(incomingRaw.supportStaff || '').trim() || undefined,
+      rcMemo: String(incomingRaw.rcMemo || '').trim() || undefined,
+      gender: String(incomingRaw.gender || '').trim() || undefined,
+      residenceCardNumber: String(incomingRaw.residenceCardNumber || '').trim().toUpperCase() || undefined,
+      visaExpiry: normalizeFlexibleDateToYmd(incomingRaw.visaExpiry) || undefined,
+      jobCategory:
+        String(incomingRaw.jobCategory || '').trim() ||
+        mapIndustryToDefaultJobCategory(String(incomingRaw.industry || '')) ||
+        undefined,
+      resignationReasonCode:
+        String(incomingRaw.resignationReasonCode || '').trim() || DEFAULT_NYUKAN_REASON_CODE,
+      supportEndDate:
+        normalizeFlexibleDateToYmd(incomingRaw.supportEndDate) || incomingResigDate || undefined,
+      submissionMethod: String(incomingRaw.submissionMethod || '').trim() || '電子申請',
+      handoverNotes: incomingHandoverNotes,
       newJobNeed: String(incomingRaw.newJobNeed || '').trim() || undefined,
       phone: String(incomingRaw.phone || '').trim() || undefined,
       fbName: String(incomingRaw.fbName || '').trim() || undefined,
@@ -357,17 +508,21 @@ export function mergeResignationWithGasProtection(
     ? existing.paperworkDeadline
     : incomingDeadline || existing.paperworkDeadline;
 
-  const autoMergedResigDate = isProtected('resignationDate')
-    ? existing.resignationDate
+  const isExistingBogus = isBogusBirthDateInResignationField(existing.fullName, existing.resignationDate);
+  const effectiveExistingResig = isExistingBogus ? '' : existing.resignationDate;
+  const effectiveExistingDeadline = isExistingBogus ? '' : existing.paperworkDeadline;
+
+  const autoMergedResigDate = isProtected('resignationDate') && !isExistingBogus
+    ? effectiveExistingResig
     : incomingResigDate ||
-      existing.resignationDate ||
+      effectiveExistingResig ||
       extractResignationDateFromText(
         String(incomingRaw.handoverNotes || existing.handoverNotes || '')
       );
 
-  const rawMergedDeadline = isProtected('paperworkDeadline')
-    ? existing.paperworkDeadline
-    : incomingDeadline || existing.paperworkDeadline;
+  const rawMergedDeadline = isProtected('paperworkDeadline') && !isExistingBogus
+    ? effectiveExistingDeadline
+    : incomingDeadline || effectiveExistingDeadline;
 
   const autoMergedDeadline =
     autoMergedResigDate &&
@@ -376,23 +531,67 @@ export function mergeResignationWithGasProtection(
       ? subtractDaysFromYmd(autoMergedResigDate, 3)
       : rawMergedDeadline;
 
+  const mergedHandover = String(incomingRaw.handoverNotes || existing.handoverNotes || '').trim() || undefined;
+  const mergedIndustry = String(incomingRaw.industry || existing.industry || '').trim() || undefined;
+
   return {
     ...existing,
     id: existing.id,
+    managementCode: existing.managementCode || String(incomingRaw.managementCode || '').trim() || undefined,
     fullName: String(incomingRaw.fullName || existing.fullName).trim(),
     previousCompany: String(incomingRaw.previousCompany || existing.previousCompany).trim(),
+    birthDate:
+      existing.birthDate ||
+      (isExistingBogus ? existing.resignationDate : '') ||
+      incomingBirthDate ||
+      extractBirthDateFromNotes(mergedHandover) ||
+      undefined,
+    joinDate: existing.joinDate || normalizeFlexibleDateToYmd(incomingRaw.joinDate) || undefined,
     nationality: nextNationality,
     resignationDate: autoMergedResigDate,
+    resignationDateRaw:
+      (isExistingBogus || isBogusIncomingResig) && !autoMergedResigDate
+        ? '未確定・要確認'
+        : existing.resignationDateRaw ||
+          (String(incomingRaw.resignationDateRaw || '').trim() || undefined),
     paperworkDeadline: autoMergedDeadline,
     paperworkStatus: incomingRaw.paperworkStatus
       ? normalizePaperworkStatus(incomingRaw.paperworkStatus)
       : existing.paperworkStatus,
-    handoverNotes: String(incomingRaw.handoverNotes || existing.handoverNotes || '').trim() || undefined,
+    recruitmentCategory:
+      existing.recruitmentCategory ||
+      (String(incomingRaw.recruitmentCategory || '').trim() || undefined),
+    supportStaff:
+      existing.supportStaff || (String(incomingRaw.supportStaff || '').trim() || undefined),
+    rcMemo: existing.rcMemo || (String(incomingRaw.rcMemo || '').trim() || undefined),
+    gender: existing.gender || (String(incomingRaw.gender || '').trim() || undefined),
+    residenceCardNumber:
+      existing.residenceCardNumber ||
+      (String(incomingRaw.residenceCardNumber || '').trim().toUpperCase() || undefined),
+    visaExpiry:
+      existing.visaExpiry || normalizeFlexibleDateToYmd(incomingRaw.visaExpiry) || undefined,
+    jobCategory:
+      existing.jobCategory ||
+      (String(incomingRaw.jobCategory || '').trim() ||
+        mapIndustryToDefaultJobCategory(mergedIndustry) ||
+        undefined),
+    resignationReasonCode:
+      existing.resignationReasonCode ||
+      (String(incomingRaw.resignationReasonCode || '').trim() || undefined),
+    supportEndDate:
+      existing.supportEndDate ||
+      normalizeFlexibleDateToYmd(incomingRaw.supportEndDate) ||
+      autoMergedResigDate ||
+      undefined,
+    submissionMethod:
+      existing.submissionMethod ||
+      (String(incomingRaw.submissionMethod || '').trim() || undefined),
+    handoverNotes: mergedHandover,
     newJobNeed: String(incomingRaw.newJobNeed || existing.newJobNeed || '').trim() || undefined,
     phone: String(incomingRaw.phone || existing.phone || '').trim() || undefined,
     fbName: String(incomingRaw.fbName || existing.fbName || '').trim() || undefined,
     fbProfileUrl: String(incomingRaw.fbProfileUrl || existing.fbProfileUrl || '').trim() || undefined,
-    industry: String(incomingRaw.industry || existing.industry || '').trim() || undefined,
+    industry: mergedIndustry,
     jlpt: String(incomingRaw.jlpt || existing.jlpt || '').trim() || undefined,
     convertedCandidateId:
       (incomingRaw.convertedCandidateId ? String(incomingRaw.convertedCandidateId) : undefined) ||
@@ -523,10 +722,32 @@ export function extractResignationDateFromText(text?: string): string {
 export function normalizeAndAutoComputeResignationDates(
   record: ResignationRecord
 ): ResignationRecord {
-  const normalizedResig =
-    normalizeFlexibleDateToYmd(record.resignationDate) ||
-    extractResignationDateFromText(record.handoverNotes);
-  let normalizedDeadline = normalizeFlexibleDateToYmd(record.paperworkDeadline);
+  const rawResigYmd = normalizeFlexibleDateToYmd(record.resignationDate);
+  const isBogusDobInResig = isBogusBirthDateInResignationField(record.fullName, rawResigYmd);
+
+  const notesBirthDate =
+    extractBirthDateFromNotes(record.handoverNotes) || extractBirthDateFromNotes(record.rcMemo);
+  const nextBirthDate =
+    normalizeFlexibleDateToYmd(record.birthDate) ||
+    (isBogusDobInResig ? rawResigYmd : '') ||
+    notesBirthDate ||
+    undefined;
+
+  // Guard against extractResignationDateFromText matching "生年月日: YYYY/M/D" when resignationDate is blank
+  const notesWithoutDob = String(record.handoverNotes || '').replace(
+    /(?:生年月日|DOB|Ngày\s*sinh|Birth(?:\s*date)?)\s*[:：]?\s*\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}/gi,
+    ''
+  );
+  const extractedResig = extractResignationDateFromText(notesWithoutDob);
+
+  const normalizedResig = isBogusDobInResig
+    ? ''
+    : rawResigYmd ||
+      (isBogusBirthDateInResignationField(record.fullName, extractedResig) ? '' : extractedResig);
+
+  let normalizedDeadline = isBogusDobInResig
+    ? ''
+    : normalizeFlexibleDateToYmd(record.paperworkDeadline);
 
   if (
     normalizedResig &&
@@ -535,17 +756,33 @@ export function normalizeAndAutoComputeResignationDates(
     normalizedDeadline = subtractDaysFromYmd(normalizedResig, 3);
   }
 
+  const nextResigRaw = isBogusDobInResig
+    ? '未確定・要確認'
+    : record.resignationDateRaw;
+  const nextJobCategory =
+    record.jobCategory || mapIndustryToDefaultJobCategory(record.industry) || undefined;
+  const nextSupportEndDate =
+    normalizeFlexibleDateToYmd(record.supportEndDate) || normalizedResig || undefined;
+
   if (
     normalizedResig === (record.resignationDate || '') &&
-    normalizedDeadline === (record.paperworkDeadline || '')
+    normalizedDeadline === (record.paperworkDeadline || '') &&
+    (nextBirthDate || '') === (record.birthDate || '') &&
+    (nextResigRaw || '') === (record.resignationDateRaw || '') &&
+    (nextJobCategory || '') === (record.jobCategory || '') &&
+    (nextSupportEndDate || '') === (record.supportEndDate || '')
   ) {
     return record;
   }
 
   return {
     ...record,
+    birthDate: nextBirthDate,
     resignationDate: normalizedResig,
+    resignationDateRaw: nextResigRaw,
     paperworkDeadline: normalizedDeadline,
+    jobCategory: nextJobCategory,
+    supportEndDate: nextSupportEndDate,
   };
 }
 
@@ -620,6 +857,7 @@ export function getResignationCompanyLabel(
 
 export function hasUnconfirmedResignationDate(record: ResignationRecord): boolean {
   if (record.paperworkStatus === 'Hoàn tất') return false;
+  if (/[?？]|未確定|未定/.test(String(record.resignationDateRaw || ''))) return true;
   const resig = normalizeFlexibleDateToYmd(record.resignationDate);
   const dead = normalizeFlexibleDateToYmd(record.paperworkDeadline);
   return !resig || !dead;
@@ -710,12 +948,26 @@ export interface ResignationImportPreviewRow extends ResignationRecord {
 }
 
 const COLUMN_ALIASES: Record<keyof Omit<ResignationRecord, 'id'>, RegExp[]> = {
+  managementCode: [/管理番号|mã\s*quản\s*lý|code/i],
   fullName: [/họ\s*(?:và\s*)?tên|tên\s*ứng\s*viên|氏名|名前|full\s*name|name/i],
   nationality: [/quốc\s*tịch|quoc\s*tich|国籍|nationality|country/i],
-  previousCompany: [/công\s*ty\s*cũ|nơi\s*làm\s*cũ|前職|退職(?:会社|先|企業)|会社名|company/i],
-  resignationDate: [/ngày\s*nghỉ\s*việc|退職日|resignation\s*date|nghỉ\s*việc/i],
+  previousCompany: [/công\s*ty\s*cũ|nơi\s*làm\s*cũ|前職|退職(?:会社|先|企業)|企業名|会社名|company/i],
+  birthDate: [/生年月日|ngày\s*sinh|dob|birth/i],
+  joinDate: [/入社日|ngày\s*vào\s*công\s*ty/i],
+  resignationDate: [/ngày\s*nghỉ\s*việc|退職日|退社日|resignation\s*date|nghỉ\s*việc/i],
+  resignationDateRaw: [],
   paperworkDeadline: [/hạn\s*(?:chót\s*)?(?:làm|nộp)?\s*giấy\s*tờ|hạn\s*nộp|書類提出期限|提出期限|deadline/i],
   paperworkStatus: [/trạng\s*thái|tình\s*trạng|進捗|ステータス|status/i],
+  recruitmentCategory: [/区分|招|転/i],
+  supportStaff: [/支援担当|phụ\s*trách\s*hỗ\s*trợ/i],
+  rcMemo: [/rc\s*メモ|rcメモ/i],
+  gender: [/性別|giới\s*tính/i],
+  residenceCardNumber: [/在留カード番号|số\s*thẻ/i],
+  visaExpiry: [/在留期限|hạn\s*thẻ|hạn\s*visa/i],
+  jobCategory: [/業務区分/i],
+  resignationReasonCode: [/終了事由|lý\s*do\s*nghỉ/i],
+  supportEndDate: [/支援委託契約終了日/i],
+  submissionMethod: [/届出方法/i],
   handoverNotes: [/ghi\s*chú\s*bàn\s*giao|bàn\s*giao|ghi\s*chú|メモ|引継|備考|notes?/i],
   newJobNeed: [/nhu\s*cầu\s*chuyển\s*việc|nhu\s*cầu|nguyện\s*vọng|転職希望|希望/i],
   phone: [/sđt|điện\s*thoại|phone|tel|連絡先/i],
@@ -993,7 +1245,11 @@ export function convertResignationToCandidate(record: ResignationRecord): Candid
   const normalizedNationality = normalizeResignationNationality(record.nationality);
   const fullNotes = [
     `[Chuyển từ Quản lý nghỉ việc ${todayYmd}]`,
-    `Công ty cũ: ${record.previousCompany}`,
+    `Công ty cũ (前職企業名): ${record.previousCompany}`,
+    record.residenceCardNumber ? `在留カード番号: ${record.residenceCardNumber}` : '',
+    record.visaExpiry ? `在留期限: ${record.visaExpiry}` : '',
+    record.birthDate ? `生年月日: ${record.birthDate}` : '',
+    record.gender ? `性別: ${record.gender}` : '',
     record.resignationDate ? `Ngày nghỉ việc (退職日): ${record.resignationDate}` : '',
     record.paperworkDeadline
       ? `Hạn nộp giấy tờ: ${record.paperworkDeadline} (${record.paperworkStatus})`
@@ -1011,16 +1267,77 @@ export function convertResignationToCandidate(record: ResignationRecord): Candid
     fbProfileUrl: record.fbProfileUrl,
     channel: 'other',
     nationality: normalizedNationality,
+    gender: record.gender || '',
+    birthDate: record.birthDate || '',
+    residenceCardNumber: record.residenceCardNumber || '',
+    visaExpiry: record.visaExpiry || '',
+    previousCompany: record.previousCompany || '',
     jlpt: record.jlpt || '要確認',
     desiredIndustry: record.industry || '',
     conversionGoal:
       record.newJobNeed ||
       `Chuyển đổi việc mới sau khi nghỉ tại ${record.previousCompany}`,
-    visaStatus: '特定技能 / Đang chuyển việc (退職手続き中)',
+    visaStatus: '特定技能1号 / Đang chuyển việc (退職手続き中)',
     phone: record.phone || '',
     progressStatus: '新規相談',
     lastContactDate: todayYmd,
     negotiationLog: fullNotes,
     memo: fullNotes,
+  };
+}
+
+export function mergeResignationIntoExistingCandidate(
+  existing: Candidate,
+  record: ResignationRecord
+): Candidate {
+  const normalizedNationality = normalizeResignationNationality(record.nationality);
+  const existingNat = String(existing.nationality || '').trim();
+  const shouldUpdateNat =
+    (!existingNat || existingNat === '国籍不明' || existingNat === 'Chưa rõ') &&
+    normalizedNationality !== '国籍不明';
+
+  const appendLines = [
+    record.previousCompany && !String(existing.memo || '').includes(record.previousCompany)
+      ? `前職企業名: ${record.previousCompany}`
+      : '',
+    record.residenceCardNumber &&
+    !String(existing.memo || '').includes(record.residenceCardNumber)
+      ? `在留カード番号: ${record.residenceCardNumber}`
+      : '',
+    record.resignationDate && !String(existing.memo || '').includes(record.resignationDate)
+      ? `退職日: ${record.resignationDate}`
+      : '',
+    record.newJobNeed && !String(existing.memo || '').includes(record.newJobNeed)
+      ? `転職希望: ${record.newJobNeed}`
+      : '',
+  ].filter(Boolean);
+
+  const nextMemo =
+    appendLines.length > 0
+      ? [existing.memo || '', `[Bổ sung từ Quản lý nghỉ việc]\n${appendLines.join('\n')}`]
+          .filter(Boolean)
+          .join('\n\n')
+      : existing.memo;
+
+  return {
+    ...existing,
+    nationality: shouldUpdateNat ? normalizedNationality : existing.nationality,
+    gender: existing.gender || record.gender || undefined,
+    birthDate: existing.birthDate || record.birthDate || undefined,
+    residenceCardNumber: existing.residenceCardNumber || record.residenceCardNumber || undefined,
+    visaExpiry: existing.visaExpiry || record.visaExpiry || undefined,
+    previousCompany: existing.previousCompany || record.previousCompany || undefined,
+    desiredIndustry: existing.desiredIndustry || record.industry || undefined,
+    jlpt:
+      (!existing.jlpt || existing.jlpt === '要確認') && record.jlpt
+        ? record.jlpt
+        : existing.jlpt,
+    phone: existing.phone || record.phone || undefined,
+    fbName: existing.fbName || record.fbName || undefined,
+    conversionGoal:
+      existing.conversionGoal ||
+      record.newJobNeed ||
+      `Chuyển đổi việc mới sau khi nghỉ tại ${record.previousCompany}`,
+    memo: nextMemo,
   };
 }

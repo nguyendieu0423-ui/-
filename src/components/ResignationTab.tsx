@@ -2,14 +2,18 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  Building2,
   Calendar,
   CalendarCheck,
   CheckCircle2,
+  ClipboardPaste,
   Copy,
+  CreditCard,
   Download,
   Edit3,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   Loader2,
   Lock,
   MessageSquare,
@@ -18,10 +22,16 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { ResignationRecord } from '../types/crm';
+import type {
+  Candidate,
+  NyukanCompanyMaster,
+  RegisteredSupportOrgMaster,
+  ResignationRecord,
+} from '../types/crm';
 import {
   INDUSTRIES,
   JLPT_LEVELS,
@@ -31,28 +41,55 @@ import {
 import {
   applyManualProtectionOnResignationSave,
   assessResignationDeadline,
+  assessVisaExpiryForResignation,
   autoFixResignationsNationalities,
   buildResignationDateConfirmMessages,
   buildResignationReminderMessages,
+  DEFAULT_NYUKAN_REASON_CODE,
   exportResignationsToExcel,
   extractResignationDateFromText,
   getResignationCompanyLabel,
   getResignationStatusLabel,
   hasUnconfirmedResignationDate,
+  mapIndustryToDefaultJobCategory,
   normalizeAndAutoComputeResignationDates,
   normalizeResignationNationality,
+  NYUKAN_REASON_OPTIONS,
+  NYUKAN_SUBMISSION_METHODS,
   parseResignationSpreadsheetFile,
+  requiresForm34ForReason,
   subtractDaysFromYmd,
   suggestNationalityFromName,
   type ResignationImportPreviewRow,
 } from '../utils/resignationHelpers';
-import { copyTextSafely } from '../utils/crmHelpers';
+import {
+  findMatchingCandidateForResignation,
+  findMatchingCompanyMaster,
+  mergePastedResignationsPreservingExisting,
+  parseGoogleSheetsResignationPaste,
+} from '../utils/nyukanHelpers';
+import { CompanyMasterModal } from './CompanyMasterModal';
+import { NyukanPaperworkModal, type NyukanModalMode } from './NyukanPaperworkModal';
+import {
+  copyTextSafely,
+  extractPlainTextFromLocalDocumentFile,
+  formatFriendlyAiError,
+} from '../utils/crmHelpers';
+import { compressImageFileToBase64, fileToBase64Raw } from '../utils/imageCompression';
 import { isValidGoogleCalendarUrl } from '../utils/calendarHelpers';
 import { getResignationDisplayName, type UiLang } from '../i18n/crmTranslations';
 
 interface ResignationTabProps {
   lang?: UiLang;
   records: ResignationRecord[];
+  candidates?: Candidate[];
+  companyMasters?: NyukanCompanyMaster[];
+  supportOrgs?: RegisteredSupportOrgMaster[];
+  onSaveCompanyMasters?: (next: NyukanCompanyMaster[]) => void;
+  onSaveSupportOrgs?: (next: RegisteredSupportOrgMaster[]) => void;
+  onOpenCandidateProfile?: (candidate: Candidate) => void;
+  onCreateRirekishoFromResignation?: (record: ResignationRecord) => void;
+  getIdToken?: () => Promise<string | null>;
   onSaveRecord: (record: ResignationRecord, isNew: boolean) => Promise<void> | void;
   onBulkUpdateRecords?: (updated: ResignationRecord[]) => Promise<void> | void;
   onDeleteRecord: (record: ResignationRecord) => Promise<void> | void;
@@ -82,6 +119,14 @@ const EMPTY_FORM: Omit<ResignationRecord, 'id'> = {
   fbName: '',
   industry: '',
   jlpt: 'N3',
+  birthDate: '',
+  gender: '男',
+  residenceCardNumber: '',
+  visaExpiry: '',
+  jobCategory: '',
+  supportEndDate: '',
+  submissionMethod: '電子申請',
+  resignationReasonCode: DEFAULT_NYUKAN_REASON_CODE,
 };
 
 const RESIG_COPY = {
@@ -331,6 +376,14 @@ const RESIG_COPY = {
 export const ResignationTab: React.FC<ResignationTabProps> = ({
   lang = 'vi',
   records,
+  candidates = [],
+  companyMasters = [],
+  supportOrgs = [],
+  onSaveCompanyMasters,
+  onSaveSupportOrgs,
+  onOpenCandidateProfile,
+  onCreateRirekishoFromResignation,
+  getIdToken,
   onSaveRecord,
   onBulkUpdateRecords,
   onDeleteRecord,
@@ -347,6 +400,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   onRequestBrowserNotifications,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const residenceCardInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [nationalityFilter, setNationalityFilter] = useState('all');
@@ -358,16 +412,66 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formState, setFormState] = useState<Omit<ResignationRecord, 'id'>>(EMPTY_FORM);
   const [customNationalityInput, setCustomNationalityInput] = useState('');
+  const [isReadingResidenceCard, setIsReadingResidenceCard] = useState(false);
+  const [isDraggingResidenceCard, setIsDraggingResidenceCard] = useState(false);
 
   const [importPreviewRows, setImportPreviewRows] = useState<ResignationImportPreviewRow[]>([]);
   const [importSheetName, setImportSheetName] = useState('');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
 
+  // Google Sheets Tab-Separated Paste Modal State (Part 2)
+  const [isPasteSheetModalOpen, setIsPasteSheetModalOpen] = useState(false);
+  const [pasteSheetRawText, setPasteSheetRawText] = useState('');
+  const [pasteMinDateFilter, setPasteMinDateFilter] = useState('2026-10-01');
+  const [pasteIncludeUnconfirmed, setPasteIncludeUnconfirmed] = useState(true);
+
+  // Batch Selection & Nyukan / Company Master Modals (Part 3 & 4)
+  const [selectedIdsFor312, setSelectedIdsFor312] = useState<string[]>([]);
+  const [isCompanyMasterOpen, setIsCompanyMasterOpen] = useState(false);
+  const [nyukanModalState, setNyukanModalState] = useState<{
+    isOpen: boolean;
+    mode: NyukanModalMode;
+    resignations: ResignationRecord[];
+  }>({ isOpen: false, mode: '3-1-2', resignations: [] });
+
   const [reminderTarget, setReminderTarget] = useState<ResignationRecord | null>(null);
   const [dateConfirmTarget, setDateConfirmTarget] = useState<ResignationRecord | null>(null);
 
   const c = RESIG_COPY[lang];
+
+  const pasteParseResult = useMemo(
+    () =>
+      parseGoogleSheetsResignationPaste(pasteSheetRawText, {
+        minResignationDate: pasteMinDateFilter.trim(),
+        includeUnconfirmedDates: pasteIncludeUnconfirmed,
+        existingRecords: records,
+        candidates,
+      }),
+    [pasteSheetRawText, pasteMinDateFilter, pasteIncludeUnconfirmed, records, candidates]
+  );
+
+  const handleConfirmSheetPasteImport = async () => {
+    const incoming = pasteParseResult.includedRows.map((r) => r.record);
+    if (incoming.length === 0) return;
+    const { mergedList, addedCount, updatedCount } = mergePastedResignationsPreservingExisting(
+      records,
+      incoming
+    );
+    if (onBulkUpdateRecords) {
+      await onBulkUpdateRecords(mergedList);
+    } else {
+      await onBulkImport(incoming);
+    }
+    setIsPasteSheetModalOpen(false);
+    setPasteSheetRawText('');
+    onNotify(
+      lang === 'jp'
+        ? `✅ シートから一括取込完了（新規: ${addedCount}件 / 空欄補完更新: ${updatedCount}件・既存保護済）`
+        : `✅ Đã nhập từ Google Sheets: Thêm mới ${addedCount} hồ sơ, bổ sung ô trống ${updatedCount} hồ sơ (bảo toàn 100% dữ liệu cũ)`,
+      'success'
+    );
+  };
 
   const needsNationalityReview = (r: ResignationRecord): boolean => {
     const nat = normalizeResignationNationality(r.nationality);
@@ -472,6 +576,10 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           r.fbName,
           r.phone,
           r.industry,
+          r.residenceCardNumber,
+          r.managementCode,
+          r.jobCategory,
+          r.resignationReasonCode,
         ]
           .filter(Boolean)
           .some((v) => String(v).toLowerCase().includes(q));
@@ -526,6 +634,15 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       fbProfileUrl: normalized.fbProfileUrl || '',
       industry: normalized.industry || '',
       jlpt: normalized.jlpt || 'N3',
+      birthDate: normalized.birthDate || '',
+      gender: normalized.gender || '男',
+      residenceCardNumber: normalized.residenceCardNumber || '',
+      visaExpiry: normalized.visaExpiry || '',
+      jobCategory:
+        normalized.jobCategory || mapIndustryToDefaultJobCategory(normalized.industry || ''),
+      supportEndDate: normalized.supportEndDate || normalized.resignationDate || '',
+      submissionMethod: normalized.submissionMethod || '電子申請',
+      resignationReasonCode: normalized.resignationReasonCode || DEFAULT_NYUKAN_REASON_CODE,
       convertedCandidateId: normalized.convertedCandidateId,
       googleCalendarEventId: normalized.googleCalendarEventId,
       googleCalendarEventLink: normalized.googleCalendarEventLink,
@@ -534,6 +651,115 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
     });
     setCustomNationalityInput(isPresetNat ? '' : normNat === 'その他' ? '' : normNat);
     setIsModalOpen(true);
+  };
+
+  const handleResidenceCardUpload = async (file: File) => {
+    setIsReadingResidenceCard(true);
+    try {
+      const lower = file.name.toLowerCase();
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+      if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lower)) {
+        const compressed = await compressImageFileToBase64(file, 1600, 0.82);
+        parts.push({
+          inlineData: {
+            mimeType: compressed.mimeType,
+            data: compressed.base64Data,
+          },
+        });
+      } else if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+        if (file.size > 15 * 1024 * 1024) {
+          throw new Error(
+            lang === 'jp'
+              ? 'PDFサイズが15MBを超えています。圧縮して再試行してください。'
+              : 'File PDF vượt quá 15MB. Vui lòng nén nhỏ lại trước khi tải lên.'
+          );
+        }
+        const base64Data = await fileToBase64Raw(file);
+        parts.push({
+          inlineData: {
+            mimeType: 'application/pdf',
+            data: base64Data,
+          },
+        });
+      } else {
+        const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
+        const txt = typeof localDoc === 'string' ? localDoc : localDoc?.text || '';
+        if (txt.trim()) {
+          parts.push({ text: txt });
+        }
+      }
+
+      if (parts.length === 0) {
+        throw new Error(
+          lang === 'jp'
+            ? '在留カードの画像（JPG/PNG）またはPDFを選択してください。'
+            : 'Vui lòng chọn ảnh (JPG/PNG) hoặc file PDF của Thẻ ngoại kiều (在留カード).'
+        );
+      }
+
+      const token = getIdToken ? await getIdToken() : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const resp = await fetch('/api/gemini/extract-residence-card', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ parts }),
+      });
+      const payload = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        card?: {
+          fullName?: string;
+          gender?: string;
+          birthDate?: string;
+          nationality?: string;
+          residenceCardNumber?: string;
+          visaExpiry?: string;
+        };
+      };
+      if (!resp.ok || !payload.card) {
+        throw new Error(payload.error || `HTTP ${resp.status}`);
+      }
+
+      const card = payload.card;
+      const normNat = card.nationality
+        ? normalizeResignationNationality(card.nationality)
+        : '';
+      const isPresetNat = normNat
+        ? RESIGNATION_NATIONALITIES.includes(
+            normNat as (typeof RESIGNATION_NATIONALITIES)[number]
+          )
+        : true;
+
+      setFormState((prev) => ({
+        ...prev,
+        fullName: card.fullName || prev.fullName,
+        gender: card.gender || prev.gender,
+        birthDate: card.birthDate || prev.birthDate,
+        nationality: normNat ? (isPresetNat ? normNat : 'その他') : prev.nationality,
+        residenceCardNumber: card.residenceCardNumber || prev.residenceCardNumber,
+        visaExpiry: card.visaExpiry || prev.visaExpiry,
+      }));
+      if (normNat && !isPresetNat && normNat !== 'その他') {
+        setCustomNationalityInput(normNat);
+      }
+
+      const summaryParts = [
+        card.fullName,
+        card.residenceCardNumber ? `#${card.residenceCardNumber}` : '',
+        card.visaExpiry ? `期限:${card.visaExpiry}` : '',
+      ].filter(Boolean);
+      onNotify(
+        lang === 'jp'
+          ? `🪪 在留カードを読み取りました: ${summaryParts.join(' / ') || '完了'}`
+          : `🪪 Đã đọc xong Thẻ ngoại kiều: ${summaryParts.join(' / ') || 'Hoàn tất'}`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(formatFriendlyAiError(err, lang), 'error');
+    } finally {
+      setIsReadingResidenceCard(false);
+    }
   };
 
   const handleQuickNationalityChange = async (
@@ -729,6 +955,36 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setIsCompanyMasterOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Building2 className="h-3.5 w-3.5 text-[#16A34A]" aria-hidden="true" />
+            🏢 届出用企業マスタ管理
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setNyukanModalState({
+                isOpen: true,
+                mode: '3-1-1-and-1-6',
+                resignations: [],
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            📝 契約変更届 (3-1-1号) &amp; 1-6別紙作成
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsPasteSheetModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+            📋 シートから一括貼付・取込
+          </button>
+          <button
+            type="button"
             onClick={openAddModal}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -737,6 +993,40 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           </button>
         </div>
       </div>
+
+      {selectedIdsFor312.length > 0 && (
+        <div className="print:hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900 shadow-sm">
+          <div className="font-semibold">
+            {lang === 'jp'
+              ? `${selectedIdsFor312.length}名を選択中 — 同一企業なら「参考様式第3-1号別紙」付きで一括生成できます`
+              : `Đang chọn ${selectedIdsFor312.length} người — có thể xuất gộp 3-1-2号 + Phụ lục nhiều người (3-1号別紙)`}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIdsFor312([])}
+              className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+            >
+              {lang === 'jp' ? '選択解除' : 'Bỏ chọn'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const chosen = records.filter((r) => selectedIdsFor312.includes(r.id));
+                setNyukanModalState({
+                  isOpen: true,
+                  mode: '3-1-2',
+                  resignations: chosen,
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              📄 {selectedIdsFor312.length}名の3-1-2号（別紙付）作成
+            </button>
+          </div>
+        </div>
+      )}
 
       {stats.overdueOrUrgent > 0 && (
         <div className="print:hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
@@ -960,15 +1250,75 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                 : 'border-[#E2E8F0] bg-slate-100 text-[#475569]';
 
+            const matchedCandidate = findMatchingCandidateForResignation(rec, candidates);
+            const matchedCompany = findMatchingCompanyMaster(rec.previousCompany, companyMasters);
+            const isSelected312 = selectedIdsFor312.includes(rec.id);
+            const needsForm34 = requiresForm34ForReason(rec.resignationReasonCode);
+            const visaAlert = assessVisaExpiryForResignation(rec.visaExpiry, lang);
+            const resolvedJobCategory =
+              rec.jobCategory || mapIndustryToDefaultJobCategory(rec.industry || '');
+            const resolvedSupportEndDate = rec.supportEndDate || rec.resignationDate || '';
+
             return (
               <div
                 key={rec.id}
-                className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition hover:border-[#CBD5E1]"
+                className={`rounded-xl border bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition ${
+                  isSelected312
+                    ? 'border-emerald-400 ring-1 ring-emerald-300'
+                    : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+                }`}
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isSelected312}
+                        aria-label={`Select ${displayName} for 3-1-2`}
+                        onChange={(e) =>
+                          setSelectedIdsFor312((prev) =>
+                            e.target.checked
+                              ? Array.from(new Set([...prev, rec.id]))
+                              : prev.filter((id) => id !== rec.id)
+                          )
+                        }
+                        className="h-3.5 w-3.5 accent-[#16A34A] cursor-pointer"
+                      />
+                      {rec.managementCode && (
+                        <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#334155]">
+                          {rec.managementCode}
+                        </span>
+                      )}
                       <h3 className="text-sm font-bold text-[#0F172A]">{displayName}</h3>
+                      {matchedCandidate ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCandidateProfile?.(matchedCandidate)}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                          title={
+                            lang === 'jp'
+                              ? '求職者一覧と自動照合済 — クリックで詳細を開く'
+                              : 'Đã khớp với Ứng viên trong CRM — bấm để xem hồ sơ'
+                          }
+                        >
+                          ✅ 履歴書登録済
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                            📝 履歴書未作成
+                          </span>
+                          {onCreateRirekishoFromResignation && (
+                            <button
+                              type="button"
+                              onClick={() => onCreateRirekishoFromResignation(rec)}
+                              className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                            >
+                              [+ 履歴書作成へ]
+                            </button>
+                          )}
+                        </span>
+                      )}
                       <select
                         aria-label={c.natAria(displayName)}
                         value={currentNat}
@@ -1004,6 +1354,27 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           {rec.jlpt}
                         </span>
                       )}
+                      {rec.residenceCardNumber && (
+                        <span
+                          title={lang === 'jp' ? '在留カード番号' : 'Số Thẻ ngoại kiều'}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0F172A]"
+                        >
+                          🪪 {rec.residenceCardNumber}
+                        </span>
+                      )}
+                      {visaAlert.label && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                            visaAlert.status === 'expired' || visaAlert.status === 'critical'
+                              ? 'border-rose-300 bg-rose-50 text-rose-700'
+                              : visaAlert.status === 'warning'
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-slate-200 bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          {visaAlert.label}
+                        </span>
+                      )}
                       {isProtected && (
                         <span
                           title={c.gasProtectedTitle(
@@ -1028,9 +1399,16 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                         )}
                         {deadlineInfo.label}
                       </span>
+                      {needsForm34 && (
+                        <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                          ⚠️ 第3-4号（受入れ困難届）も必要
+                        </span>
+                      )}
                       {isUnconfirmedDate && (
                         <span className="inline-flex items-center gap-1 rounded border border-orange-300 bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
-                          {c.unconfirmedDateBadge}
+                          {rec.resignationDateRaw
+                            ? `⚠️ 退職日未確定・要確認 (${rec.resignationDateRaw})`
+                            : '⚠️ 退職日未確定・要確認'}
                         </span>
                       )}
                     </div>
@@ -1041,11 +1419,16 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                         <span className="font-semibold text-[#0F172A]">
                           {getResignationCompanyLabel(rec.previousCompany, lang)}
                         </span>
+                        {matchedCompany && (
+                          <span className="ml-1.5 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            🏢 {matchedCompany.companyName}
+                          </span>
+                        )}
                       </div>
                       <div>
                         <span className="text-[#64748B]">{c.resigDateLabel} </span>
                         <span className="font-semibold text-[#0F172A] tabular-nums">
-                          {rec.resignationDate || c.unset}
+                          {rec.resignationDate || rec.resignationDateRaw || c.unset}
                         </span>
                       </div>
                       <div>
@@ -1057,8 +1440,51 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                       <div>
                         <span className="text-[#64748B]">{c.contactIndLabel} </span>
                         <span className="text-[#0F172A]">
-                          {[rec.phone, rec.fbName, rec.industry].filter(Boolean).join(' • ') ||
-                            c.unset}
+                          {[
+                            rec.phone,
+                            rec.fbName,
+                            rec.industry,
+                            rec.recruitmentCategory ? `区分:${rec.recruitmentCategory}` : '',
+                            rec.supportStaff ? `担当:${rec.supportStaff}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' • ') || c.unset}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#64748B]">
+                          {lang === 'jp' ? '生年月日 / 性別:' : 'Ngày sinh / Giới tính:'}{' '}
+                        </span>
+                        <span className="text-[#0F172A] tabular-nums">
+                          {[rec.birthDate, rec.gender].filter(Boolean).join(' / ') || c.unset}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#64748B]">
+                          {lang === 'jp' ? '業務区分 / 届出:' : 'Nghiệp vụ / Hình thức nộp:'}{' '}
+                        </span>
+                        <span className="text-[#0F172A]">
+                          {[resolvedJobCategory, rec.submissionMethod || '電子申請']
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                      {resolvedSupportEndDate && (
+                        <div>
+                          <span className="text-[#64748B]">
+                            {lang === 'jp' ? '支援委託終了日:' : 'Kết thúc ủy thác hỗ trợ:'}{' '}
+                          </span>
+                          <span className="font-mono text-[#0F172A] tabular-nums">
+                            {resolvedSupportEndDate}
+                          </span>
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-[#64748B]">
+                          {lang === 'jp' ? '終了事由(入管):' : 'Lý do nghỉ (Nyukan):'}{' '}
+                        </span>
+                        <span className="text-[#0F172A]">
+                          {rec.resignationReasonCode || DEFAULT_NYUKAN_REASON_CODE}
                         </span>
                       </div>
                     </div>
@@ -1147,6 +1573,21 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
 
                     <button
                       type="button"
+                      onClick={() =>
+                        setNyukanModalState({
+                          isOpen: true,
+                          mode: '3-1-2',
+                          resignations: [rec],
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <FileText className="h-3 w-3" aria-hidden="true" />
+                      {needsForm34 ? '📄 3-1-2号・3-4号作成' : '📄 3-1-2号作成'}
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => onConvertToCandidate(rec)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
                     >
@@ -1198,6 +1639,66 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
             </div>
 
             <form onSubmit={handleSubmitForm} className="space-y-3 text-xs">
+              {/* Residence Card AI OCR Banner */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingResidenceCard(true);
+                }}
+                onDragLeave={() => setIsDraggingResidenceCard(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingResidenceCard(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) void handleResidenceCardUpload(f);
+                }}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2.5 transition ${
+                  isDraggingResidenceCard
+                    ? 'border-[#16A34A] bg-emerald-50'
+                    : 'border-sky-300 bg-sky-50/60'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-[#0F172A]">
+                  <CreditCard className="h-4 w-4 text-sky-700 shrink-0" aria-hidden="true" />
+                  <div>
+                    <div className="font-semibold">
+                      {lang === 'jp'
+                        ? '在留カード（写真・PDF）をドラッグ＆ドロップまたは選択で自動入力'
+                        : 'Kéo thả hoặc tải ảnh / PDF Thẻ ngoại kiều (在留カード) để tự động điền'}
+                    </div>
+                    <div className="text-[10px] text-[#64748B]">
+                      {lang === 'jp'
+                        ? '氏名・性別・生年月日・国籍・在留カード番号(12桁)・在留期限を自動抽出します'
+                        : 'Tự động đọc Họ tên, Giới tính, Ngày sinh, Quốc tịch, Số thẻ 12 ký tự và Hạn lưu trú'}
+                    </div>
+                  </div>
+                </div>
+                <input
+                  ref={residenceCardInputRef}
+                  type="file"
+                  accept="image/*,.pdf"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleResidenceCardUpload(f);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isReadingResidenceCard}
+                  onClick={() => residenceCardInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-50 disabled:opacity-50 cursor-pointer"
+                >
+                  {isReadingResidenceCard ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  🪪 在留カード読取
+                </button>
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-semibold text-[#475569]">{c.nameLabel}</label>
@@ -1263,6 +1764,84 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                     return null;
                   })()}
                 </div>
+
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '性別' : 'Giới tính (性別)'}
+                  </label>
+                  <select
+                    value={formState.gender || '男'}
+                    onChange={(e) => setFormState((s) => ({ ...s, gender: e.target.value }))}
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                  >
+                    <option value="男">男</option>
+                    <option value="女">女</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '生年月日 (YYYY-MM-DD)' : 'Ngày sinh (生年月日)'}
+                  </label>
+                  <input
+                    type="date"
+                    value={formState.birthDate || ''}
+                    onChange={(e) => setFormState((s) => ({ ...s, birthDate: e.target.value }))}
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '在留カード番号（12桁）' : 'Số Thẻ ngoại kiều (在留カード番号 · 12 ký tự)'}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={formState.residenceCardNumber || ''}
+                    onChange={(e) =>
+                      setFormState((s) => ({
+                        ...s,
+                        residenceCardNumber: e.target.value
+                          .replace(/[^A-Za-z0-9]/g, '')
+                          .toUpperCase()
+                          .slice(0, 12),
+                      }))
+                    }
+                    placeholder="LJ13063303MA"
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono uppercase text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="block font-semibold text-[#475569]">
+                      {lang === 'jp' ? '在留期限 (YYYY-MM-DD)' : 'Hạn visa / lưu trú (在留期限)'}
+                    </label>
+                    {(() => {
+                      const alert = assessVisaExpiryForResignation(formState.visaExpiry, lang);
+                      if (!alert.label || alert.status === 'normal' || alert.status === 'none') {
+                        return null;
+                      }
+                      return (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                            alert.status === 'expired' || alert.status === 'critical'
+                              ? 'border-rose-300 bg-rose-50 text-rose-700'
+                              : 'border-amber-300 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {alert.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  <input
+                    type="date"
+                    value={formState.visaExpiry || ''}
+                    onChange={(e) => setFormState((s) => ({ ...s, visaExpiry: e.target.value }))}
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="mb-1 block font-semibold text-[#475569]">
                     {c.prevCompanyInputLabel}
@@ -1293,12 +1872,15 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           !s.paperworkDeadline ||
                           s.paperworkDeadline === s.resignationDate ||
                           (prevAuto && s.paperworkDeadline === prevAuto);
+                        const shouldAutoFillSupportEnd =
+                          !s.supportEndDate || s.supportEndDate === s.resignationDate;
                         return {
                           ...s,
                           resignationDate: nextResig,
                           paperworkDeadline: shouldAutoFillDeadline
                             ? subtractDaysFromYmd(nextResig, 3)
                             : s.paperworkDeadline,
+                          supportEndDate: shouldAutoFillSupportEnd ? nextResig : s.supportEndDate,
                         };
                       });
                     }}
@@ -1362,9 +1944,20 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                   <div className="flex gap-2">
                     <select
                       value={formState.industry || ''}
-                      onChange={(e) =>
-                        setFormState((s) => ({ ...s, industry: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        const nextInd = e.target.value;
+                        setFormState((s) => {
+                          const prevAutoCat = mapIndustryToDefaultJobCategory(s.industry || '');
+                          const nextAutoCat = mapIndustryToDefaultJobCategory(nextInd);
+                          const shouldUpdateCat =
+                            !s.jobCategory || s.jobCategory === prevAutoCat;
+                          return {
+                            ...s,
+                            industry: nextInd,
+                            jobCategory: shouldUpdateCat ? nextAutoCat : s.jobCategory,
+                          };
+                        });
+                      }}
                       className="flex-1 rounded-lg border border-[#CBD5E1] bg-white px-2 py-2 text-[#0F172A]"
                     >
                       <option value="">{c.selectIndOpt}</option>
@@ -1388,6 +1981,91 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                       ))}
                     </select>
                   </div>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '業務区分（分野連動）' : 'Phân loại nghiệp vụ (業務区分)'}
+                  </label>
+                  <input
+                    type="text"
+                    list="resig-job-category-options"
+                    value={formState.jobCategory || ''}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, jobCategory: e.target.value }))
+                    }
+                    placeholder="外食全般 / 身体介護等 / 建築物内部の清掃..."
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                  />
+                  <datalist id="resig-job-category-options">
+                    <option value="外食全般" />
+                    <option value="建築物内部の清掃" />
+                    <option value="身体介護等" />
+                    <option value="宿泊サービス" />
+                    <option value="飲食料品製造全般" />
+                    <option value="土木" />
+                    <option value="建築" />
+                    <option value="ライフライン・設備" />
+                  </datalist>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '支援委託契約終了日 / 届出方法' : 'Ngày kết thúc ủy thác hỗ trợ / Hình thức nộp'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="date"
+                      aria-label={lang === 'jp' ? '支援委託契約終了日' : 'Ngày kết thúc ủy thác hỗ trợ'}
+                      value={formState.supportEndDate || ''}
+                      onChange={(e) =>
+                        setFormState((s) => ({ ...s, supportEndDate: e.target.value }))
+                      }
+                      className="flex-1 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-2 font-mono text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                    />
+                    <select
+                      aria-label={lang === 'jp' ? '届出方法' : 'Hình thức nộp'}
+                      value={formState.submissionMethod || '電子申請'}
+                      onChange={(e) =>
+                        setFormState((s) => ({ ...s, submissionMethod: e.target.value }))
+                      }
+                      className="w-28 rounded-lg border border-[#CBD5E1] bg-white px-2 py-2 text-[#0F172A]"
+                    >
+                      {NYUKAN_SUBMISSION_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <label className="block font-semibold text-[#475569]">
+                      {lang === 'jp'
+                        ? '雇用契約終了事由（入管標準コード）'
+                        : 'Lý do kết thúc hợp đồng chuẩn Nyukan'}
+                    </label>
+                    {requiresForm34ForReason(formState.resignationReasonCode) && (
+                      <span className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                        ⚠️ 第3-4号（受入れ困難届）も必要
+                      </span>
+                    )}
+                  </div>
+                  <select
+                    value={formState.resignationReasonCode || DEFAULT_NYUKAN_REASON_CODE}
+                    onChange={(e) =>
+                      setFormState((s) => ({
+                        ...s,
+                        resignationReasonCode: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                  >
+                    {NYUKAN_REASON_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="mb-1 block font-semibold text-[#475569]">{c.phoneLabel}</label>
@@ -1777,6 +2455,193 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           </tbody>
         </table>
       </div>
+
+      {/* Google Sheets Tab-Separated Paste Import Modal (Part 2) */}
+      {isPasteSheetModalOpen && (
+        <div className="print:hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]">
+          <div className="flex max-h-[90vh] w-full max-w-5xl flex-col rounded-xl border border-[#E2E8F0] bg-white p-5 text-[#0F172A] shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  📋 シートから一括貼付・取込（Google Sheets 退職者シート A〜O列対応）
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  {lang === 'jp'
+                    ? '管理番号 | 企業名 | 氏名 | 生年月日 | 入社日 | 退社日 | 区分(招/転) | 連絡先 | ... | メモ | 支援担当者 | RCメモ をコピーしてそのまま貼り付けてください。'
+                    : 'Copy các dòng (A→O) từ Google Sheets 退職者 rồi Ctrl+V vào đây. Hệ thống tự lọc ngày nghỉ, gắn cờ "?", khớp hồ sơ Rirekisho và chỉ điền ô trống khi trùng.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPasteSheetModalOpen(false)}
+                className="rounded p-1 text-[#64748B] hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <textarea
+              rows={5}
+              value={pasteSheetRawText}
+              onChange={(e) => setPasteSheetRawText(e.target.value)}
+              placeholder={
+                '例:\nK-101\tRBH\tNGUYEN VAN A\t1998/05/12\t2024/04/01\t2026/11/30\t転\t080-1234-5678\t\t\t\t\t自己都合退職予定\t田中\t履歴書あり'
+              }
+              className="mb-3 w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3 font-mono text-[11px] text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+            />
+
+            {/* Date Filter Bar */}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="font-semibold text-[#475569]">
+                  退職日フィルター（この日以降のみ取込）:
+                </label>
+                <input
+                  type="date"
+                  value={pasteMinDateFilter}
+                  onChange={(e) => setPasteMinDateFilter(e.target.value)}
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
+                />
+                {pasteMinDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setPasteMinDateFilter('')}
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
+                  >
+                    フィルター解除（全件）
+                  </button>
+                )}
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#334155] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pasteIncludeUnconfirmed}
+                    onChange={(e) => setPasteIncludeUnconfirmed(e.target.checked)}
+                  />
+                  退社日が未確定（?・空欄）も含める
+                </label>
+              </div>
+              <div className="text-[11px] font-semibold text-[#475569]">
+                対象: <span className="text-[#16A34A]">{pasteParseResult.includedRows.length}件</span>
+                {pasteParseResult.filteredOutBeforeDateCount > 0 && (
+                  <span className="ml-2 text-slate-500">
+                    （条件外除外: {pasteParseResult.filteredOutBeforeDateCount}件）
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto rounded-lg border border-[#E2E8F0]">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead className="sticky top-0 bg-[#F8FAFC] text-[#475569]">
+                  <tr>
+                    <th className="border-b px-2.5 py-2">管理番号</th>
+                    <th className="border-b px-2.5 py-2">企業名</th>
+                    <th className="border-b px-2.5 py-2">氏名</th>
+                    <th className="border-b px-2.5 py-2">生年月日 / 入社日</th>
+                    <th className="border-b px-2.5 py-2">退社日</th>
+                    <th className="border-b px-2.5 py-2">履歴書連携</th>
+                    <th className="border-b px-2.5 py-2">取込方法</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {pasteParseResult.includedRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-6 text-center text-[#64748B]">
+                        Google Sheetsの行を貼り付けるとここにプレビューが表示されます。
+                      </td>
+                    </tr>
+                  ) : (
+                    pasteParseResult.includedRows.map((row) => (
+                      <tr key={`${row.rowNumber}_${row.record.fullName}`} className="hover:bg-slate-50">
+                        <td className="px-2.5 py-1.5 font-mono">{row.record.managementCode || '-'}</td>
+                        <td className="px-2.5 py-1.5">{row.record.previousCompany}</td>
+                        <td className="px-2.5 py-1.5 font-semibold">{row.record.fullName}</td>
+                        <td className="px-2.5 py-1.5 tabular-nums text-[#64748B]">
+                          {[row.record.birthDate, row.record.joinDate].filter(Boolean).join(' / ') || '-'}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          {row.isUnconfirmedDate ? (
+                            <span className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
+                              ⚠️ 退職日未確定・要確認 {row.record.resignationDateRaw ? `(${row.record.resignationDateRaw})` : ''}
+                            </span>
+                          ) : (
+                            <span className="font-semibold tabular-nums">{row.record.resignationDate}</span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          {row.matchedCandidateId ? (
+                            <span className="text-emerald-700 font-semibold">✅ 履歴書登録済</span>
+                          ) : (
+                            <span className="text-slate-500">📝 履歴書未作成</span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          {row.matchedExistingId ? (
+                            <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                              重複：空欄のみ補完
+                            </span>
+                          ) : (
+                            <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              新規追加
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsPasteSheetModalOpen(false)}
+                className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-50 cursor-pointer"
+              >
+                {c.closeBtn}
+              </button>
+              <button
+                type="button"
+                disabled={pasteParseResult.includedRows.length === 0}
+                onClick={() => void handleConfirmSheetPasteImport()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] disabled:opacity-50 cursor-pointer"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                {pasteParseResult.includedRows.length}件を取込実行（重複は安全マージ）
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Company Master & Support Org Modal (Part 3) */}
+      <CompanyMasterModal
+        isOpen={isCompanyMasterOpen}
+        onClose={() => setIsCompanyMasterOpen(false)}
+        lang={lang}
+        companies={companyMasters}
+        supportOrgs={supportOrgs}
+        onSaveCompanies={(next) => onSaveCompanyMasters?.(next)}
+        onSaveSupportOrgs={(next) => onSaveSupportOrgs?.(next)}
+        getIdToken={getIdToken}
+        onNotify={onNotify}
+      />
+
+      {/* Nyukan 3-1-2号 / 3-1-1号 & 1-6別紙 Automated Generator Modal (Part 3 & 4) */}
+      <NyukanPaperworkModal
+        isOpen={nyukanModalState.isOpen}
+        onClose={() => setNyukanModalState((s) => ({ ...s, isOpen: false }))}
+        lang={lang}
+        initialMode={nyukanModalState.mode}
+        initialResignations={nyukanModalState.resignations}
+        candidates={candidates}
+        companies={companyMasters}
+        supportOrgs={supportOrgs}
+        onOpenCompanyMasterModal={() => setIsCompanyMasterOpen(true)}
+        getIdToken={getIdToken}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

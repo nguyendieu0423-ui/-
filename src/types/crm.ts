@@ -58,6 +58,8 @@ export interface Candidate {
   conversionGoal?: string;
   visaStatus?: string;
   visaExpiry?: string;
+  residenceCardNumber?: string;
+  previousCompany?: string;
   passedExam?: string;
   japanExperience?: string;
   salaryExpectation?: string;
@@ -188,12 +190,26 @@ export type ResignationProtectedField =
 
 export interface ResignationRecord {
   id: string;
+  managementCode?: string; // 管理番号
   fullName: string;
   nationality?: string;
   previousCompany: string;
+  birthDate?: string; // YYYY-MM-DD (生年月日)
+  joinDate?: string; // YYYY-MM-DD (入社日)
   resignationDate: string; // YYYY-MM-DD (退職日)
+  resignationDateRaw?: string; // Raw text from sheet e.g. "2026-11-30 ?"
   paperworkDeadline: string; // YYYY-MM-DD (書類提出期限)
   paperworkStatus: ResignationPaperworkStatus | string;
+  recruitmentCategory?: string; // 区分(招/転)
+  supportStaff?: string; // 支援担当者
+  rcMemo?: string; // RCメモ
+  gender?: string; // 性別
+  residenceCardNumber?: string; // 在留カード番号 (12桁)
+  visaExpiry?: string; // YYYY-MM-DD (在留期限)
+  jobCategory?: string; // 業務区分
+  resignationReasonCode?: string; // 終了事由 (e.g. 10. 自己都合退職（本人からの申出による退職）)
+  supportEndDate?: string; // YYYY-MM-DD (支援委託契約終了日)
+  submissionMethod?: string; // 届出方法 ('電子申請' | '窓口・郵送')
   handoverNotes?: string;
   newJobNeed?: string;
   phone?: string;
@@ -207,6 +223,52 @@ export interface ResignationRecord {
   manualProtectedFields?: ResignationProtectedField[];
   gasProtected?: boolean;
   updatedAt?: string;
+}
+
+export interface NyukanCompanyMaster {
+  id: string;
+  corporateNumber: string; // 法人番号 (13桁)
+  companyName: string; // 機関の氏名又は名称
+  postalCode?: string;
+  address: string; // 住所（本店）
+  contactPerson?: string; // 担当者
+  phone?: string; // 電話番号
+  aliases: string[]; // 別名・略称 (例: RBH, フジオフード)
+  sourceFileName?: string;
+  updatedAt?: string;
+}
+
+export interface RegisteredSupportOrgMaster {
+  id: string;
+  registrationNumber: string; // 登録番号 (例: 19登-000123)
+  corporateNumber: string; // 法人番号 (13桁)
+  organizationName: string; // 機関の氏名又は名称
+  postalCode?: string;
+  address: string;
+  phone?: string;
+  isDefault?: boolean;
+  sourceFileName?: string;
+  updatedAt?: string;
+}
+
+export type NyukanTemplateType = '3-1-2' | '3-1-1' | '3-1-besshi' | '1-6-besshi' | '3-4';
+
+export interface NyukanTemplateMeta {
+  type: NyukanTemplateType;
+  fileName: string;
+  uploadedAt: string;
+  sizeBytes: number;
+}
+
+export type NyukanBilingualLang = 'vi' | 'my' | 'en' | 'zh';
+
+export interface WorkplaceLocationEntry {
+  id: string;
+  businessOwnerName?: string; // 営業者氏名 (from 営業許可証)
+  storeNameJa: string; // 事業所の名称 (日本語)
+  addressJa: string; // 所在地 (日本語)
+  storeNameTranslated: string; // 翻訳後事業所名
+  addressTranslated: string; // 翻訳後所在地
 }
 
 export type DailyFocusCompletionMap = Record<string, boolean>;

@@ -10,6 +10,9 @@ export const STORAGE_KEYS = {
   GAS_URL: 'tokutei_gas_webapp_url_v2',
   UI_LANG: 'tokutei_crm_ui_lang_v1',
   VIEW_MODE: 'tokutei_crm_view_mode_v1',
+  NYUKAN_COMPANIES: 'tokutei_nyukan_companies_v1',
+  NYUKAN_SUPPORT_ORGS: 'tokutei_nyukan_support_orgs_v1',
+  NYUKAN_TEMPLATE_META: 'tokutei_nyukan_template_meta_v1',
 };
 
 export const SECTORS = [

@@ -32,6 +32,9 @@ import {
 import { HomePage } from './components/HomePage';
 import { GeminiChatbotDrawer } from './components/GeminiChatbotDrawer';
 import { ResignationTab } from './components/ResignationTab';
+import { CompanyMasterModal } from './components/CompanyMasterModal';
+import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
+import { findMatchingCandidateForResignation } from './utils/nyukanHelpers';
 import {
   CRM_I18N,
   getCandidateDisplayName,
@@ -68,8 +71,10 @@ import type {
   KyujinCompany,
   KyujinSlot,
   MainTabId,
+  NyukanCompanyMaster,
   ProposedGroupFilter,
   PtPartner,
+  RegisteredSupportOrgMaster,
   ReplyScenario,
   ResignationRecord,
   RirekishoDraft,
@@ -171,6 +176,7 @@ import {
   getJstTodayYmd,
   getResignationCompanyLabel,
   hasUnconfirmedResignationDate,
+  mergeResignationIntoExistingCandidate,
   mergeResignationWithGasProtection,
   normalizeAndAutoComputeResignationDates,
   normalizeResignationNationality,
@@ -277,6 +283,32 @@ function readFallbackDailyFocus(): DailyFocusCompletionMap {
   return {};
 }
 
+function readFallbackNyukanCompanies(): NyukanCompanyMaster[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.NYUKAN_COMPANIES);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore storage parse errors
+  }
+  return [];
+}
+
+function readFallbackNyukanSupportOrgs(): RegisteredSupportOrgMaster[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.NYUKAN_SUPPORT_ORGS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore storage parse errors
+  }
+  return [];
+}
+
 export default function App() {
   const [candidates, setCandidates] = useState<Candidate[]>(() => readFallbackCandidates());
   const [schoolStudents, setSchoolStudents] = useState<Candidate[]>(() =>
@@ -287,6 +319,17 @@ export default function App() {
   const [resignations, setResignations] = useState<ResignationRecord[]>(() =>
     readFallbackResignations()
   );
+  const [nyukanCompanyMasters, setNyukanCompanyMasters] = useState<NyukanCompanyMaster[]>(() =>
+    readFallbackNyukanCompanies()
+  );
+  const [nyukanSupportOrgs, setNyukanSupportOrgs] = useState<RegisteredSupportOrgMaster[]>(() =>
+    readFallbackNyukanSupportOrgs()
+  );
+  const [drawerNyukanModal, setDrawerNyukanModal] = useState<{
+    isOpen: boolean;
+    candidate: Candidate | null;
+  }>({ isOpen: false, candidate: null });
+  const [drawerCompanyMasterOpen, setDrawerCompanyMasterOpen] = useState(false);
   const [dailyFocusCompleted, setDailyFocusCompleted] = useState<DailyFocusCompletionMap>(() =>
     readFallbackDailyFocus()
   );
@@ -1348,36 +1391,49 @@ export default function App() {
   const handleConvertResignationToCandidate = useCallback(
     (record: ResignationRecord) => {
       const displayName = getResignationDisplayName(record, uiLang);
-      const existing = candidates.find(
-        (c) =>
-          (record.convertedCandidateId && c.id === record.convertedCandidateId) ||
-          (c.name.toLowerCase() === record.fullName.toLowerCase() &&
-            c.memo?.includes(record.previousCompany))
-      );
+      const existingCandidate = findMatchingCandidateForResignation(record, candidates);
+      const existingSchool = !existingCandidate
+        ? findMatchingCandidateForResignation(record, schoolStudents)
+        : undefined;
+      const existing = existingCandidate || existingSchool;
+
       if (existing) {
-        setActiveTab('all');
-        setSearchQuery(getCandidateDisplayName(existing, uiLang));
+        const isSchoolMatch = Boolean(existingSchool && !existingCandidate);
+        const merged = mergeResignationIntoExistingCandidate(existing, record);
+        if (isSchoolMatch) {
+          setSchoolStudents((prev) => prev.map((c) => (c.id === merged.id ? merged : c)));
+        } else {
+          setCandidates((prev) => prev.map((c) => (c.id === merged.id ? merged : c)));
+        }
+        setResignations((prev) =>
+          prev.map((r) => (r.id === record.id ? { ...r, convertedCandidateId: merged.id } : r))
+        );
+        setActiveTab(isSchoolMatch ? 'school' : 'all');
+        setSearchQuery(getCandidateDisplayName(merged, uiLang));
+        setEditingPerson({ data: merged, isSchool: isSchoolMatch, isNew: false });
         showToast(
           uiLang === 'jp'
-            ? `ℹ️ ${displayName} さんは既に求職者一覧に登録されています`
-            : `ℹ️ ${displayName} đã có trong danh sách Ứng viên tìm việc mới`
+            ? `✅ ${displayName} さんは既に求職者登録済のため、在留カード番号・在留期限・生年月日・前職企業名を補完しました`
+            : `✅ "${displayName}" đã có trong danh sách Ứng viên — đã tự động bổ sung Số thẻ ngoại kiều, Hạn visa, Ngày sinh, Giới tính & Công ty cũ`
         );
         return;
       }
+
       const newCand = convertResignationToCandidate(record);
       setCandidates((prev) => [newCand, ...prev]);
       setResignations((prev) =>
         prev.map((r) => (r.id === record.id ? { ...r, convertedCandidateId: newCand.id } : r))
       );
       setActiveTab('all');
+      setSearchQuery(getCandidateDisplayName(newCand, uiLang));
       setEditingPerson({ data: newCand, isSchool: false, isNew: false });
       showToast(
         uiLang === 'jp'
-          ? `✅ 「${displayName}」さんを新規求職者へ移行しました`
-          : `✅ Đã chuyển "${displayName}" sang Ứng viên tìm việc mới`
+          ? `✅ 「${displayName}」さんを新規求職者へ移行しました（在留カード情報・前職企業含む）`
+          : `✅ Đã chuyển "${displayName}" sang Ứng viên tìm việc mới (kèm Số thẻ, Hạn visa, Ngày sinh & Công ty cũ)`
       );
     },
-    [candidates, showToast, uiLang]
+    [candidates, schoolStudents, showToast, uiLang]
   );
 
   const handleTestMessengerWebhook = useCallback(async () => {
@@ -1892,6 +1948,14 @@ export default function App() {
   }, [resignations]);
 
   useEffect(() => {
+    persistJsonWithQuotaCheck(STORAGE_KEYS.NYUKAN_COMPANIES, nyukanCompanyMasters);
+  }, [nyukanCompanyMasters]);
+
+  useEffect(() => {
+    persistJsonWithQuotaCheck(STORAGE_KEYS.NYUKAN_SUPPORT_ORGS, nyukanSupportOrgs);
+  }, [nyukanSupportOrgs]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.DAILY_FOCUS, JSON.stringify(dailyFocusCompleted));
     } catch {
@@ -1970,6 +2034,34 @@ export default function App() {
       showUploadTools: false,
     });
   }, []);
+
+  const handleCreateRirekishoFromResignation = useCallback(
+    (record: ResignationRecord) => {
+      const allExisting = [...candidates, ...schoolStudents];
+      const existing = findMatchingCandidateForResignation(record, allExisting);
+      if (existing) {
+        openRirekishoModalForCandidate(existing);
+        return;
+      }
+      const baseCand = convertResignationToCandidate(record);
+      const prefilledCand: Candidate = {
+        ...baseCand,
+        birthDate: record.birthDate || '',
+        gender: record.gender || '',
+      };
+      setCandidates((prev) => [prefilledCand, ...prev]);
+      setResignations((prev) =>
+        prev.map((r) => (r.id === record.id ? { ...r, convertedCandidateId: prefilledCand.id } : r))
+      );
+      openRirekishoModalForCandidate(prefilledCand);
+      showToast(
+        uiLang === 'jp'
+          ? `📝 「${record.fullName}」さんの求職者レコードを作成し、履歴書フォームを開きました`
+          : `📝 Đã tạo hồ sơ ứng viên "${record.fullName}" và mở form Rirekisho`
+      );
+    },
+    [candidates, schoolStudents, openRirekishoModalForCandidate, showToast, uiLang]
+  );
 
   useEffect(() => {
     if (!rirekishoModal) {
@@ -2581,6 +2673,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         kyujins,
         ptPartners,
         resignations,
+        nyukanCompanyMasters,
+        nyukanSupportOrgs,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
@@ -2742,6 +2836,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             )
           );
         });
+      }
+
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { nyukanCompanyMasters?: unknown[] }).nyukanCompanyMasters)
+      ) {
+        setNyukanCompanyMasters(
+          (parsed as { nyukanCompanyMasters: NyukanCompanyMaster[] }).nyukanCompanyMasters
+        );
+      }
+
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { nyukanSupportOrgs?: unknown[] }).nyukanSupportOrgs)
+      ) {
+        setNyukanSupportOrgs(
+          (parsed as { nyukanSupportOrgs: RegisteredSupportOrgMaster[] }).nyukanSupportOrgs
+        );
       }
 
       if (storageErrors.length > 0) {
@@ -3365,6 +3479,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           p.jlpt,
           p.visaStatus,
           p.visaExpiry,
+          p.residenceCardNumber,
+          p.previousCompany,
+          p.birthDate,
           p.passedExam,
           p.japanExperience,
           p.conversionGoal,
@@ -5810,6 +5927,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   📤 {t.proposalDateLabel}: {person.proposalDate}
                 </span>
               )}
+              {person.residenceCardNumber && (
+                <span className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0F172A]">
+                  🪪 {person.residenceCardNumber}
+                </span>
+              )}
               {(() => {
                 const visaMeta = getVisaExpiryBadgeMeta(person.visaExpiry, uiLang);
                 if (!visaMeta.isUrgent) return null;
@@ -5918,6 +6040,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </button>
               );
             })()}
+
+            <button
+              type="button"
+              onClick={() => setDrawerNyukanModal({ isOpen: true, candidate: person })}
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
+              title={
+                uiLang === 'jp'
+                  ? '参考様式第3-1-1号（契約変更届）＆ 1-6別紙を作成'
+                  : 'Tạo Giấy báo đổi hợp đồng (3-1-1号) & Phụ lục 1-6別紙'
+              }
+            >
+              <FileText className="h-3 w-3" aria-hidden="true" />
+              📝 契約変更届 (3-1-1号) &amp; 1-6別紙
+            </button>
 
             <button
               type="button"
@@ -6031,8 +6167,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               {person.nationality || t.cardLabels.unset}
               {person.age ? ` / ${person.age} ${t.cardLabels.ageUnit}` : ''}
             </div>
-            {person.visaStatus && (
-              <div className="mt-0.5 text-[11px] text-[#64748B]">{person.visaStatus}</div>
+            {(person.visaStatus || person.previousCompany) && (
+              <div className="mt-0.5 text-[11px] text-[#64748B]">
+                {[
+                  person.visaStatus,
+                  person.previousCompany
+                    ? `${uiLang === 'jp' ? '前職' : 'Cty cũ'}: ${person.previousCompany}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
             )}
           </div>
           <div>
@@ -8537,6 +8682,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             {activeTab === 'resignation' && (
               <ResignationTab
                 records={resignations}
+                candidates={allPeopleCombined}
+                companyMasters={nyukanCompanyMasters}
+                supportOrgs={nyukanSupportOrgs}
+                onSaveCompanyMasters={setNyukanCompanyMasters}
+                onSaveSupportOrgs={setNyukanSupportOrgs}
+                onOpenCandidateProfile={(cand) => setDrawerCandidateId(cand.id)}
+                onCreateRirekishoFromResignation={handleCreateRirekishoFromResignation}
+                getIdToken={getFirebaseIdToken}
                 lang={uiLang}
                 onSaveRecord={handleSaveResignation}
                 onDeleteRecord={handleDeleteResignation}
@@ -10177,7 +10330,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
               <div>
                 <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '年齢 / 生年月日' : 'Tuổi / Ngày sinh'}
+                  {uiLang === 'jp' ? '年齢 / 生年月日 / 性別' : 'Tuổi / Ngày sinh / Giới tính'}
                 </label>
                 <div className="flex gap-1.5">
                   <input
@@ -10190,7 +10343,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         data: { ...editingPerson.data, age: e.target.value },
                       })
                     }
-                    className="w-16 rounded-lg border border-slate-300 px-2 py-1.5"
+                    className="w-14 rounded-lg border border-slate-300 px-2 py-1.5"
                   />
                   <input
                     type="text"
@@ -10202,8 +10355,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         data: { ...editingPerson.data, birthDate: e.target.value },
                       })
                     }
-                    className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5"
+                    className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
                   />
+                  <select
+                    aria-label={uiLang === 'jp' ? '性別' : 'Giới tính'}
+                    value={editingPerson.data.gender || ''}
+                    onChange={(e) =>
+                      setEditingPerson({
+                        ...editingPerson,
+                        data: { ...editingPerson.data, gender: e.target.value },
+                      })
+                    }
+                    className="w-16 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5"
+                  >
+                    <option value="">--</option>
+                    <option value="男">男</option>
+                    <option value="女">女</option>
+                  </select>
                 </div>
               </div>
               <div>
@@ -10307,6 +10475,44 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       setEditingPerson({
                         ...editingPerson,
                         data: { ...editingPerson.data, visaExpiry: e.target.value },
+                      })
+                    }
+                    className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold">
+                  {uiLang === 'jp' ? '在留カード番号 / 前職企業名' : 'Số thẻ ngoại kiều / Công ty cũ'}
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={12}
+                    placeholder="LJ13063303MA"
+                    value={editingPerson.data.residenceCardNumber || ''}
+                    onChange={(e) =>
+                      setEditingPerson({
+                        ...editingPerson,
+                        data: {
+                          ...editingPerson.data,
+                          residenceCardNumber: e.target.value
+                            .replace(/[^A-Za-z0-9]/g, '')
+                            .toUpperCase()
+                            .slice(0, 12),
+                        },
+                      })
+                    }
+                    className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono uppercase"
+                  />
+                  <input
+                    type="text"
+                    placeholder={uiLang === 'jp' ? '前職企業名' : 'Công ty cũ'}
+                    value={editingPerson.data.previousCompany || ''}
+                    onChange={(e) =>
+                      setEditingPerson({
+                        ...editingPerson,
+                        data: { ...editingPerson.data, previousCompany: e.target.value },
                       })
                     }
                     className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5"
@@ -13115,6 +13321,33 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           </div>
         </div>
       )}
+
+      {/* Nyukan 3-1-1号 & 1-6別紙 Modal triggered from Candidate Drawer */}
+      <NyukanPaperworkModal
+        isOpen={drawerNyukanModal.isOpen}
+        onClose={() => setDrawerNyukanModal({ isOpen: false, candidate: null })}
+        lang={uiLang}
+        initialMode="3-1-1-and-1-6"
+        initialCandidate={drawerNyukanModal.candidate}
+        candidates={allPeopleCombined}
+        companies={nyukanCompanyMasters}
+        supportOrgs={nyukanSupportOrgs}
+        onOpenCompanyMasterModal={() => setDrawerCompanyMasterOpen(true)}
+        getIdToken={getFirebaseIdToken}
+        onNotify={(msg) => showToast(msg)}
+      />
+
+      <CompanyMasterModal
+        isOpen={drawerCompanyMasterOpen}
+        onClose={() => setDrawerCompanyMasterOpen(false)}
+        lang={uiLang}
+        companies={nyukanCompanyMasters}
+        supportOrgs={nyukanSupportOrgs}
+        onSaveCompanies={setNyukanCompanyMasters}
+        onSaveSupportOrgs={setNyukanSupportOrgs}
+        getIdToken={getFirebaseIdToken}
+        onNotify={(msg) => showToast(msg)}
+      />
 
       {/* Multi-turn Gemini Chatbot Drawer */}
       <GeminiChatbotDrawer
