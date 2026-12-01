@@ -32,6 +32,7 @@ import {
   normalizeResignationNationality,
   suggestNationalityFromName,
 } from './resignationHelpers';
+import { isInvalidDisplayName } from '../i18n/crmTranslations';
 import { extractPdfWithOcrFallback } from './pdfExtractor';
 
 export const copyTextSafely = async (text: string): Promise<boolean> => {
@@ -901,15 +902,18 @@ export const cleanLegacyStr = (val: unknown): string => {
 
 export const classifyProposedSubTab = (
   person: Partial<Candidate> = {}
-): 'in_progress' | 'naitei' | 'jitai' => {
+): 'in_progress' | 'naitei' | 'failed' | 'jitai' => {
   const st = cleanLegacyStr(person.progressStatus);
   if (['内定', '内定承諾', '入社手続き中', '入社済み'].includes(st)) {
     return 'naitei';
   }
+  if (st === '不合格') {
+    return 'failed';
+  }
   if (
-    ['内定辞退', '選考中辞退', '不合格', '辞退・終了'].includes(st) ||
+    ['他社内定・支援終了', '辞退・終了（連絡不通）', '内定辞退', '選考中辞退', '辞退・終了'].includes(st) ||
     st.includes('辞退') ||
-    st.includes('不合格') ||
+    st.includes('支援終了') ||
     Boolean(extractDeclineReason(person))
   ) {
     return 'jitai';
@@ -925,11 +929,21 @@ export const normalizeCandidateNationality = (raw: unknown): string => {
   return normalizeResignationNationality(s);
 };
 
-export const autoFixCandidatesNationalities = (
+export interface CandidateNationalityAuditItem {
+  id: string;
+  name: string;
+  fbName?: string;
+  channel: string;
+  currentNationality: string;
+  suggestedNationality: string;
+  reason: string;
+}
+
+export const auditCandidatesNationalities = (
   list: Candidate[] = []
-): { updated: Candidate[]; changedCount: number } => {
-  let changedCount = 0;
-  const updated = list.map((cand) => {
+): CandidateNationalityAuditItem[] => {
+  const diffs: CandidateNationalityAuditItem[] = [];
+  list.forEach((cand) => {
     const rawRec = cand as Candidate & {
       gasProtected?: boolean;
       manualProtectedFields?: string[];
@@ -938,20 +952,46 @@ export const autoFixCandidatesNationalities = (
       Boolean(cand.nationalityManuallyEdited) ||
       Boolean(rawRec.gasProtected) ||
       Boolean(rawRec.manualProtectedFields?.includes('nationality'));
-    if (isProtected) return cand;
+    if (isProtected) return;
 
     const currentNat = normalizeCandidateNationality(cand.nationality);
-    if (currentNat && currentNat !== '国籍不明' && currentNat !== 'ベトナム') {
-      return cand;
+    const labelName = String(cand.name || cand.fbName || '').trim();
+    const suggested = suggestNationalityFromName(labelName);
+    if (!suggested || suggested === currentNat) return;
+
+    const shouldFlag =
+      !currentNat ||
+      currentNat === '国籍不明' ||
+      currentNat === '韓国' ||
+      (currentNat === 'ベトナム' && suggested !== 'ベトナム');
+    if (shouldFlag) {
+      diffs.push({
+        id: cand.id,
+        name: labelName || 'Chưa rõ tên',
+        fbName: cand.fbName,
+        channel: String(cand.channel || ''),
+        currentNationality: currentNat || '国籍不明',
+        suggestedNationality: suggested,
+        reason: `氏名「${labelName}」から ${suggested} を推奨`,
+      });
     }
+  });
+  return diffs;
+};
 
-    const inferred = suggestNationalityFromName(cand.name || cand.fbName || '');
-    if (!inferred || inferred === currentNat) return cand;
-
+export const autoFixCandidatesNationalities = (
+  list: Candidate[] = []
+): { updated: Candidate[]; changedCount: number } => {
+  const diffs = auditCandidatesNationalities(list);
+  const diffMap = new Map(diffs.map((d) => [d.id, d.suggestedNationality]));
+  let changedCount = 0;
+  const updated = list.map((cand) => {
+    const nextNat = diffMap.get(cand.id);
+    if (!nextNat) return cand;
     changedCount += 1;
     return {
       ...cand,
-      nationality: inferred,
+      nationality: nextNat,
     };
   });
   return { updated, changedCount };
@@ -1069,18 +1109,23 @@ export const VALID_CRM_PROGRESS_STATUSES = [
   'ヒアリング中',
   '面談調整中',
   '面談済み',
+  '履歴書作成中',
   '保留・連絡待ち',
   '企業提案中',
+  '書類選考中',
   '面接調整中',
   '1次面接予定',
   '2次面接予定',
+  '結果待ち',
   '内定',
   '内定承諾',
   '入社手続き中',
   '入社済み',
+  '不合格',
+  '他社内定・支援終了',
+  '辞退・終了（連絡不通）',
   '内定辞退',
   '選考中辞退',
-  '不合格',
   '辞退・終了',
 ] as const;
 
@@ -1101,16 +1146,25 @@ export const normalizePipelineStage6 = (
       : String(person.progressStatus || '').trim();
   if (!rawSt) return '新規相談';
   if (rawSt === '新規相談') return '新規相談';
-  if (['ヒアリング中', '面談調整中', '面談済み'].includes(rawSt)) return '面談・調整中';
-  if (rawSt === '企業提案中') return '企業提案中';
-  if (['面接調整中', '1次面接予定', '2次面接予定'].includes(rawSt)) return '面接選考中';
+  if (['ヒアリング中', '面談調整中', '面談済み', '履歴書作成中'].includes(rawSt)) return '面談・調整中';
+  if (['企業提案中', '書類選考中'].includes(rawSt)) return '企業提案中';
+  if (['面接調整中', '1次面接予定', '2次面接予定', '結果待ち'].includes(rawSt)) return '面接選考中';
   if (['内定', '内定承諾', '入社手続き中', '入社済み'].includes(rawSt)) {
     return '内定・入社準備';
   }
   if (
-    ['保留・連絡待ち', '内定辞退', '選考中辞退', '不合格', '辞退・終了'].includes(rawSt) ||
+    [
+      '保留・連絡待ち',
+      '不合格',
+      '他社内定・支援終了',
+      '辞退・終了（連絡不通）',
+      '内定辞退',
+      '選考中辞退',
+      '辞退・終了',
+    ].includes(rawSt) ||
     rawSt.includes('辞退') ||
-    rawSt.includes('不合格')
+    rawSt.includes('不合格') ||
+    rawSt.includes('支援終了')
   ) {
     return '保留・辞退・不合格';
   }
@@ -1233,6 +1287,14 @@ const mergeCandidateRecords = (primary: Candidate, secondary: Candidate): Candid
     return a;
   })();
 
+  const bestFbName = (() => {
+    const a = String(primary.fbName || '').trim();
+    const b = String(secondary.fbName || '').trim();
+    if (!isInvalidDisplayName(a)) return a;
+    if (!isInvalidDisplayName(b)) return b;
+    return '';
+  })();
+
   return {
     ...secondary,
     ...primary,
@@ -1240,7 +1302,7 @@ const mergeCandidateRecords = (primary: Candidate, secondary: Candidate): Candid
     fbSenderId: pickStr(primary.fbSenderId, secondary.fbSenderId),
     fbProfileUrl: pickStr(primary.fbProfileUrl, secondary.fbProfileUrl),
     name: bestName,
-    fbName: pickStr(primary.fbName, secondary.fbName),
+    fbName: bestFbName,
     furigana: pickStr(primary.furigana, secondary.furigana),
     kintoneId: pickStr(primary.kintoneId, secondary.kintoneId),
     ptPartnerName: pickStr(primary.ptPartnerName, secondary.ptPartnerName),
@@ -1584,7 +1646,7 @@ export const isStale7DayProposal = (
   todayIsoOverride?: string
 ): boolean => {
   const st = String(person.progressStatus || '').trim();
-  if (st !== '企業提案中' && st !== '面接調整中') return false;
+  if (!['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st)) return false;
 
   const now = new Date();
   const todayIso =
@@ -1604,6 +1666,61 @@ export const isStale7DayProposal = (
   if (!refTs || !todayTs) return false;
   const diffDays = Math.floor((todayTs - refTs) / 86400000);
   return diffDays >= 7;
+};
+
+export const getEigyoProposalFollowUpDays = (
+  person: Partial<Candidate> = {},
+  todayIsoOverride?: string
+): number => {
+  const st = String(person.progressStatus || '').trim();
+  if (!['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st)) return 0;
+
+  const now = new Date();
+  const todayIso =
+    todayIsoOverride ||
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+  if (String(person.lastContactDate || '').trim() === todayIso) return 0;
+
+  const todayTs = parseFlexibleDateToTimestamp(todayIso, 2026);
+  const refDate =
+    String(person.proposalDate || '').trim() ||
+    String(person.interviewDate || '').trim() ||
+    String(person.lastContactDate || '').trim();
+  const refTs = parseFlexibleDateToTimestamp(refDate, 2026);
+  if (!refTs || !todayTs) return 0;
+  const diffDays = Math.floor((todayTs - refTs) / 86400000);
+  return diffDays > 3 ? diffDays : 0;
+};
+
+export const buildEigyoFollowUpCopyText = (
+  person: Partial<Candidate> = {},
+  lang: 'vi' | 'jp' = 'jp'
+): string => {
+  const name = !isInvalidDisplayName(person.name)
+    ? String(person.name).trim()
+    : !isInvalidDisplayName(person.fbName)
+    ? String(person.fbName).trim()
+    : '候補者';
+  const company = getEffectiveProposedCompany(person) || 'ご提案企業';
+  const status = String(person.progressStatus || '企業提案中').trim();
+  const days = getEigyoProposalFollowUpDays(person);
+  const dateStr = person.proposalDate || person.interviewDate || person.lastContactDate || '';
+
+  if (lang === 'vi') {
+    return `Nhờ team Eigyo kiểm tra giúp tiến độ hồ sơ bạn ${name} tại công ty ${company} (trạng thái hiện tại: ${status}${
+      dateStr ? `, ngày đề xuất/cập nhật: ${dateStr}` : ''
+    }${days > 0 ? `, đã qua ${days} ngày` : ''}). Có phản hồi mới từ công ty nhờ báo lại giúp mình nhé!`;
+  }
+  return [
+    'お疲れ様です。',
+    `下記の候補者について、企業様からの選考進捗をご確認いただけますでしょうか。`,
+    `・候補者名：${name} さん`,
+    `・推薦先企業：${company}`,
+    `・現在ステータス：${status}${dateStr ? `（更新日：${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`,
+    'ご確認のほどよろしくお願いいたします。',
+  ].join('\n');
 };
 
 export const detectKyujinShiftType = (shiftText = '', fullText = ''): string => {
@@ -1657,7 +1774,7 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
   const fbSenderId = cleanLegacyStr(raw.fbSenderId ?? raw.fb_sender_id);
   const fbProfileUrl = cleanLegacyStr(raw.fbProfileUrl ?? raw.fb_profile_url);
   const rawFbName = cleanLegacyStr(raw.fbName ?? raw.fb_name ?? raw.facebookName ?? raw.facebook_name);
-  const fbName = isPlaceholderExtractionVal(rawFbName) ? '' : rawFbName;
+  const fbName = isPlaceholderExtractionVal(rawFbName) || isInvalidDisplayName(rawFbName) ? '' : rawFbName;
   const rawName = cleanLegacyStr(raw.name ?? raw.fullName ?? raw.full_name ?? raw.candidate_name);
   const phone = cleanLegacyStr(raw.phone ?? raw.tel);
   let memo = cleanLegacyStr(raw.memo ?? raw.notes ?? raw.note);
@@ -1764,7 +1881,7 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
   }
 
   if (
-    ['内定辞退', '選考中辞退', '不合格', '辞退・終了'].includes(progressStatus) &&
+    ['他社内定・支援終了', '辞退・終了（連絡不通）', '内定辞退', '選考中辞退', '不合格', '辞退・終了'].includes(progressStatus) &&
     !declineReason &&
     memo
   ) {
@@ -2297,6 +2414,7 @@ export const isActualProposedRecord = (person: Partial<Candidate> = {}): boolean
     [
       '企業提案中',
       '1次面接予定',
+      '書類選考中',
       '2次面接予定',
       '面接調整中',
       '結果待ち',
@@ -2304,6 +2422,8 @@ export const isActualProposedRecord = (person: Partial<Candidate> = {}): boolean
       '内定承諾',
       '入社手続き中',
       '入社済み',
+      '他社内定・支援終了',
+      '辞退・終了（連絡不通）',
       '内定辞退',
       '選考中辞退',
       '不合格',
@@ -2376,6 +2496,22 @@ export const getUrgentFollowUpReason = (
   person: Partial<Candidate> = {},
   lang: 'vi' | 'jp' = 'vi'
 ): string => {
+  const st = String(person.progressStatus || '').trim();
+  const CLOSED_STATUSES = [
+    '内定',
+    '内定承諾',
+    '入社手続き中',
+    '入社済み',
+    '他社内定・支援終了',
+    '辞退・終了（連絡不通）',
+    '辞退・終了',
+    '内定辞退',
+    '選考中辞退',
+  ];
+  if (CLOSED_STATUSES.includes(st)) {
+    return '';
+  }
+
   const now = new Date();
   const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
     now.getDate()
@@ -2388,9 +2524,8 @@ export const getUrgentFollowUpReason = (
     return lang === 'jp' ? '⏰ 7日経過・要確認' : '⏰ Quá 7 ngày chưa phản hồi';
   }
 
-  const st = String(person.progressStatus || '').trim();
   const visaMeta = getVisaExpiryBadgeMeta(person.visaExpiry, lang);
-  if (visaMeta.isUrgent && !['内定', '入社手続き中', '入社済み', '辞退・終了'].includes(st)) {
+  if (visaMeta.isUrgent) {
     return visaMeta.label;
   }
 
@@ -2406,19 +2541,17 @@ export const getUrgentFollowUpReason = (
         ? `面談/PV直前（${mendan.dateLabel}）`
         : `Sắp Mendan/PV (${mendan.dateLabel})`;
     }
-    if (diffDays < 0 && !['内定', '入社手続き中', '辞退・終了'].includes(st)) {
+    if (diffDays < 0) {
       return lang === 'jp'
         ? `予定経過・要状況確認（${mendan.dateLabel}）`
         : `Đã qua lịch hẹn (${mendan.dateLabel})`;
     }
   }
-  if (!['内定', '入社手続き中', '辞退・終了'].includes(st)) {
-    const lastTs = parseFlexibleDateToTimestamp(person.lastContactDate, 2026);
-    if (!lastTs) return lang === 'jp' ? '最終連絡日未記録' : 'Chưa ghi ngày liên hệ cuối';
-    const daysSince = Math.floor((todayStart - lastTs) / 86400000);
-    if (daysSince >= 7) {
-      return lang === 'jp' ? `${daysSince}日間連絡なし` : `${daysSince} ngày chưa liên hệ`;
-    }
+  const lastTs = parseFlexibleDateToTimestamp(person.lastContactDate, 2026);
+  if (!lastTs) return lang === 'jp' ? '最終連絡日未記録' : 'Chưa ghi ngày liên hệ cuối';
+  const daysSince = Math.floor((todayStart - lastTs) / 86400000);
+  if (daysSince >= 7) {
+    return lang === 'jp' ? `${daysSince}日間連絡なし` : `${daysSince} ngày chưa liên hệ`;
   }
   return '';
 };
@@ -8281,6 +8414,7 @@ export const extractPreferredAreaFromChat = (chatText = ''): string => {
 const isPlaceholderExtractionVal = (val: string): boolean => {
   const s = String(val || '').trim();
   if (!s) return true;
+  if (isInvalidDisplayName(s)) return true;
   return /^(?:\(?\s*(?:chưa\s*(?:có|rõ|cập\s*nhật|biết)|không\s*có|trống)\b[^)]*\)?|未定|不明|未設定|未記入|未確認|なし|無|none|n\/a|-+|—+)$/i.test(
     s
   );
@@ -8763,8 +8897,14 @@ export const parseChatIntoUpdates = (chatText = '') => {
     }
   }
 
-  if (/内定/.test(scheduledLines)) updates.progressStatus = '内定';
-  else if (/2次面接/.test(scheduledLines)) updates.progressStatus = '2次面接予定';
+  if (/他社内定|他社決定|đậu\s*công\s*ty\s*khác/i.test(scheduledLines)) {
+    updates.progressStatus = '他社内定・支援終了';
+  } else if (
+    /内定(?:決定|が出|いただ|もら|獲得|承諾)/.test(scheduledLines) &&
+    !/内定.{0,4}(?:ない|無|まだ|未|目指|欲)/.test(scheduledLines)
+  ) {
+    updates.progressStatus = '内定';
+  } else if (/2次面接/.test(scheduledLines)) updates.progressStatus = '2次面接予定';
   else if (/1次面接|面接予定|面接決ま/.test(scheduledLines)) updates.progressStatus = '1次面接予定';
   else if (/面談した|面談済|面談終了/.test(scheduledLines)) updates.progressStatus = '面談済み';
   else if (/面談調整|日程調整/.test(scheduledLines)) updates.progressStatus = '面談調整中';
@@ -8816,7 +8956,9 @@ export const buildSmartReplyMessages = (
   scenario: ReplyScenario = 'first_mendan',
   kyujins: KyujinCompany[] = []
 ) => {
-  const rawName = String(person.fbName || person.name || '').trim();
+  const validFb = !isInvalidDisplayName(person.fbName) ? String(person.fbName || '').trim() : '';
+  const validLegal = !isInvalidDisplayName(person.name) ? String(person.name || '').trim() : '';
+  const rawName = validFb || validLegal;
   const nameVi = rawName || 'bạn';
   const nameJp = rawName ? `${rawName}さん` : 'ご担当者様';
   const nameEn = rawName || 'there';
@@ -8918,6 +9060,22 @@ export const buildSmartReplyMessages = (
       vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn Mendan / Phỏng vấn sắp tới:\n・Thời gian: ${dateTextVi}\n・Nội dung / Công ty: ${proposedCompVi}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn thì nhắn mình ngay nha!`,
       jp: `${nameJp}、こんにちは！面談・面接のリマインド連絡です。\n・日時：${dateTextJp}\n・対象企業／内容：${proposedCompJp}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習やご不明点があればいつでもご連絡ください！`,
       en: `Hello ${nameEn}! This is a friendly reminder for your upcoming Mendan / Interview:\n・Date/Time: ${dateTextEn}\n・Company / Details: ${proposedCompEn}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep!`,
+    };
+  }
+
+  if (scenario === 'other_company_accepted') {
+    return {
+      vi: `Chào ${nameVi}! Chúc mừng bạn đã nhận được Naitei (đậu công ty mới) nhé! 🎉\nCảm ơn bạn đã tin tưởng trao đổi cùng bên mình thời gian qua. Bên mình xin phép tạm khép lại hồ sơ hỗ trợ hiện tại, chúc bạn thật nhiều sức khỏe và thuận lợi ở môi trường làm việc mới! Sau này nếu có nhu cầu chuyển việc hay hỏi về thủ tục visa, bạn cứ nhắn lại cho mình bất cứ lúc nào nha.`,
+      jp: `${nameJp}、他社様での内定決定おめでとうございます！🎉\nこれまでご相談いただきありがとうございました。今回のご支援は一旦終了とさせていただきますが、今後の転職やビザ手続きなどでご相談がございましたら、いつでもお気軽にご連絡ください。新天地でのご活躍を心より応援しております！`,
+      en: `Hello ${nameEn}! Congratulations on your new job offer! 🎉\nThank you for connecting with us. We will close your current support file for now, and wish you every success at your new workplace. Please feel free to reach out anytime in the future!`,
+    };
+  }
+
+  if (scenario === 'no_response_close') {
+    return {
+      vi: `Chào ${nameVi}! Thời gian vừa qua bên mình có nhắn hỏi thăm tiến độ tìm việc của bạn nhưng chưa thấy bạn tiện phản hồi, nên mình xin phép tạm dừng hỗ trợ hồ sơ đợt này để tránh làm phiền bạn nhé.\nKhi nào bạn có nhu cầu tìm đơn hàng mới hoặc cần tư vấn hồ sơ chuyển visa, cứ nhắn lại cho mình bất cứ lúc nào nha! Chúc bạn luôn nhiều sức khỏe và bình an.`,
+      jp: `${nameJp}、お世話になっております。先般より何度かご連絡差し上げておりましたがご返信が確認できておりませんので、お忙しいところ恐縮ですが今回のサポートは一旦終了とさせていただきます。\nまた転職や求人紹介をご希望の際は、いつでもお気軽にご連絡ください！`,
+      en: `Hello ${nameEn}! Since we have not been able to reach you recently, we will close this support request for now so we do not bother you. Whenever you are ready to explore new job openings in the future, please feel free to message us anytime!`,
     };
   }
 

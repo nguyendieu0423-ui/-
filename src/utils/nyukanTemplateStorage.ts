@@ -10,6 +10,12 @@ import type {
 } from '../types/crm';
 import { STORAGE_KEYS } from '../data/seedData';
 import { BILINGUAL_LANG_OPTIONS } from './nyukanHelpers';
+import {
+  formatDateWareki,
+  getJstTodayYmd,
+  sanitizeResidenceCardNumber,
+  toWarekiParts,
+} from './resignationHelpers';
 
 const IDB_NAME = 'tokutei_crm_nyukan_tpl_idb';
 const IDB_VERSION = 1;
@@ -54,7 +60,10 @@ export interface NyukanPersonData {
   gender: string; // 男 / 女 / 男性 / 女性
   birthDate: string; // YYYY-MM-DD
   nationality: string;
+  address?: string; // 住居地（在留カード）
   residenceCardNumber: string;
+  visaStatus?: string; // 在留資格 (e.g. 特定技能1号)
+  visaPeriod?: string; // 在留期間 (e.g. 1年)
   visaExpiry?: string; // YYYY-MM-DD
   industry: string; // 特定産業分野
   jobCategory: string; // 業務区分
@@ -266,9 +275,8 @@ function escapeXmlText(val: string): string {
 
 function formatJpDateFields(ymd?: string): string {
   const s = String(ymd || '').trim();
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return s;
-  return `${m[1]}年${Number(m[2])}月${Number(m[3])}日`;
+  if (!s) return '';
+  return formatDateWareki(s, 'spaced');
 }
 
 export interface ExcelCellPatch {
@@ -298,7 +306,7 @@ function readCellText(ws: XLSX.WorkSheet, r: number, c: number): string {
 }
 
 const KNOWN_LABEL_RX =
-  /^(?:氏名|氏\s*名（ローマ字）|性別|生年月日|国籍・地域|国籍|在留カード番号|在留期限|特定産業分野|業務区分|法人番号|機関の氏名又は名称|郵便番号|機関の住所|住所|電話番号|担当者|登録番号|雇用契約終了年月日|支援委託契約|受入れ困難事由発生年月日|変更年月日|契約終了事由)/;
+  /^(?:氏名|氏\s*名（ローマ字）|性別|生年月日|国籍・地域|国籍|住居地|居住地|現住所|在留カード番号|在留資格|在留期間|在留期限|特定産業分野|業務区分|法人番号|機関の氏名又は名称|郵便番号|機関の住所|住所|電話番号|担当者|登録番号|雇用契約終了年月日|支援委託契約|受入れ困難事由発生年月日|変更年月日|契約終了事由)/;
 
 function findValueTargetAnchor(
   ws: XLSX.WorkSheet,
@@ -347,6 +355,7 @@ export function computeLabelBasedPatches(
     supportEndDate?: string;
     occurrenceDate?: string;
     changeDate?: string;
+    submissionDate?: string;
     reasonCode?: string;
     reasonCategory?: 'foreigner' | 'employer';
     reasonDetailNote?: string;
@@ -368,6 +377,60 @@ export function computeLabelBasedPatches(
     patches.push({ sheetName, r, c, value });
   };
 
+  const patchDateTarget = (
+    sheetName: string,
+    ws: XLSX.WorkSheet,
+    resolveAnchor: (r: number, c: number) => { r: number; c: number },
+    labelR: number,
+    labelC: number,
+    maxRow: number,
+    maxCol: number,
+    rawYmd?: string
+  ) => {
+    const parts = toWarekiParts(rawYmd);
+    if (!parts) return;
+    const labelAnchor = resolveAnchor(labelR, labelC);
+    const anchorsRight: Array<{ r: number; c: number; text: string }> = [];
+    const seen = new Set<string>();
+
+    for (let c = labelC + 1; c <= Math.min(maxCol, labelC + 18); c += 1) {
+      const a = resolveAnchor(labelR, c);
+      if (a.r === labelAnchor.r && a.c === labelAnchor.c) continue;
+      const k = `${a.r}::${a.c}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const txt = readCellText(ws, a.r, a.c);
+      if (txt && KNOWN_LABEL_RX.test(txt)) break;
+      anchorsRight.push({ ...a, text: txt });
+      if (anchorsRight.length >= 8) break;
+    }
+
+    const yearIdx = anchorsRight.findIndex((x) => /年/.test(x.text) && !/月/.test(x.text));
+    const monthIdx = anchorsRight.findIndex((x) => /月/.test(x.text) && !/日/.test(x.text));
+    const dayIdx = anchorsRight.findIndex((x) => /日/.test(x.text) && !/月/.test(x.text));
+
+    if (yearIdx >= 0 && monthIdx >= 0 && dayIdx >= 0) {
+      const eraCellBefore = yearIdx > 0 ? anchorsRight[yearIdx - 1] : null;
+      const yearCell = anchorsRight[yearIdx];
+      if (eraCellBefore && /(?:令和|平成|昭和|元号)/.test(eraCellBefore.text)) {
+        pushPatch(sheetName, eraCellBefore.r, eraCellBefore.c, parts.era);
+        pushPatch(sheetName, yearCell.r, yearCell.c, `${parts.eraYearStr} 年`);
+      } else if (/(?:令和|平成|昭和)/.test(yearCell.text)) {
+        pushPatch(sheetName, yearCell.r, yearCell.c, `${parts.era} ${parts.eraYearStr} 年`);
+      } else {
+        pushPatch(sheetName, yearCell.r, yearCell.c, `${parts.era}${parts.eraYearStr}年`);
+      }
+      pushPatch(sheetName, anchorsRight[monthIdx].r, anchorsRight[monthIdx].c, `${parts.month} 月`);
+      pushPatch(sheetName, anchorsRight[dayIdx].r, anchorsRight[dayIdx].c, `${parts.day} 日`);
+      return;
+    }
+
+    const target = findValueTargetAnchor(ws, resolveAnchor, labelR, labelC, maxRow, maxCol);
+    if (target) {
+      pushPatch(sheetName, target.r, target.c, formatJpDateFields(rawYmd));
+    }
+  };
+
   for (const sheetName of wb.SheetNames) {
     const ws = wb.Sheets[sheetName];
     if (!ws || !ws['!ref']) continue;
@@ -384,7 +447,7 @@ export function computeLabelBasedPatches(
         if (txt) rowTexts.push(txt);
       }
       const rowJoined = rowTexts.join(' ');
-      if (/登録支援機関|c\s*登録支援|（c）/.test(rowJoined)) {
+      if (/登録支援機関|c\s*登録支援|（c）|ｃ\s*委託契約/.test(rowJoined)) {
         section = 'support';
       } else if (/③\s*届出機関|届出機関の氏名|特定技能所属機関の欄|受入機関/.test(rowJoined)) {
         section = 'company';
@@ -396,11 +459,30 @@ export function computeLabelBasedPatches(
         const cellText = readCellText(ws, r, c);
         if (!cellText) continue;
 
+        // Top submission date (届出日) if present in header area
+        if (/^(?:届出日|作成日|提出日)/.test(cellText)) {
+          patchDateTarget(
+            sheetName,
+            ws,
+            resolveAnchor,
+            r,
+            c,
+            range.e.r,
+            range.e.c,
+            data.submissionDate || getJstTodayYmd()
+          );
+          continue;
+        }
+
         // Checkboxes (☐ -> ☑)
         if (/[☐□]/.test(cellText)) {
           let shouldCheck = false;
           if (formType === '3-1-2') {
-            if (/特定技能雇用契約の終了|Ａ\s*契約の終了|A\s*契約の終了/.test(cellText)) {
+            if (
+              /特定技能雇用契約の終了|Ａ\s*契約の終了|A\s*契約の終了|[☐□]\s*[１1][\s.．、]*特定技能雇用契約/.test(
+                cellText
+              )
+            ) {
               shouldCheck = true;
             }
             if (
@@ -417,7 +499,7 @@ export function computeLabelBasedPatches(
             }
             const rc = data.reasonCode || '10.自己都合退職';
             const rcNum = rc.match(/^(\d{2})/)?.[1];
-            const rcKeyword = rc.replace(/^\d+\.?/, '').trim();
+            const rcKeyword = rc.replace(/^\d+\.?/, '').replace(/（.*）$/, '').trim();
             if (
               (rcNum && new RegExp(`(?:^|\\D)${rcNum}[\\.．\\s]`).test(cellText)) ||
               (rcKeyword && cellText.includes(rcKeyword))
@@ -442,6 +524,7 @@ export function computeLabelBasedPatches(
         const person = data.person;
         const comp = data.company;
         const sup = data.supportOrg;
+        const safeCardNo = sanitizeResidenceCardNumber(person?.residenceCardNumber);
 
         if (person && section === 'person') {
           if (/氏名（ローマ字）|^氏\s*名$/.test(cellText)) {
@@ -456,17 +539,31 @@ export function computeLabelBasedPatches(
                 target.c,
                 /女/.test(gLabel) ? curVal.replace(/[☐□]?\s*女/, '☑ 女') : curVal.replace(/[☐□]?\s*男/, '☑ 男')
               );
-            } else {
+            } else if (gLabel) {
               pushPatch(sheetName, target.r, target.c, gLabel);
             }
           } else if (/生年月日/.test(cellText)) {
-            pushPatch(sheetName, target.r, target.c, formatJpDateFields(person.birthDate));
+            patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, person.birthDate);
           } else if (/国籍・地域|^国\s*籍$/.test(cellText)) {
             pushPatch(sheetName, target.r, target.c, person.nationality);
+          } else if (/住居地|居住地|^現住所$/.test(cellText)) {
+            if (person.address) {
+              pushPatch(sheetName, target.r, target.c, person.address);
+            }
           } else if (/在留カード番号/.test(cellText)) {
-            pushPatch(sheetName, target.r, target.c, person.residenceCardNumber);
+            if (safeCardNo) {
+              pushPatch(sheetName, target.r, target.c, safeCardNo);
+            }
+          } else if (/^在留資格$/.test(cellText) || /\(\d\)\s*在留資格/.test(cellText)) {
+            pushPatch(sheetName, target.r, target.c, person.visaStatus || '特定技能1号');
+          } else if (/^在留期間$/.test(cellText) || /\(\d\)\s*在留期間/.test(cellText)) {
+            if (person.visaPeriod) {
+              pushPatch(sheetName, target.r, target.c, person.visaPeriod);
+            } else if (person.visaExpiry) {
+              patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, person.visaExpiry);
+            }
           } else if (/在留期限|在留期間の満了日/.test(cellText) && person.visaExpiry) {
-            pushPatch(sheetName, target.r, target.c, formatJpDateFields(person.visaExpiry));
+            patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, person.visaExpiry);
           } else if (/特定産業分野/.test(cellText)) {
             pushPatch(sheetName, target.r, target.c, person.industry);
           } else if (/業務区分/.test(cellText)) {
@@ -475,27 +572,35 @@ export function computeLabelBasedPatches(
         }
 
         if (/支援委託契約.*終了|委託契約終了年月日/.test(cellText) && (data.supportEndDate || data.terminationDate)) {
-          pushPatch(
+          patchDateTarget(
             sheetName,
-            target.r,
-            target.c,
-            formatJpDateFields(data.supportEndDate || data.terminationDate)
+            ws,
+            resolveAnchor,
+            r,
+            c,
+            range.e.r,
+            range.e.c,
+            data.supportEndDate || data.terminationDate
           );
         } else if (/雇用契約終了年月日|契約終了年月日/.test(cellText) && data.terminationDate) {
-          pushPatch(sheetName, target.r, target.c, formatJpDateFields(data.terminationDate));
+          patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, data.terminationDate);
         } else if (/受入れ困難事由発生年月日|事由発生年月日/.test(cellText) && (data.occurrenceDate || data.terminationDate)) {
-          pushPatch(
+          patchDateTarget(
             sheetName,
-            target.r,
-            target.c,
-            formatJpDateFields(data.occurrenceDate || data.terminationDate)
+            ws,
+            resolveAnchor,
+            r,
+            c,
+            range.e.r,
+            range.e.c,
+            data.occurrenceDate || data.terminationDate
           );
         } else if (/受入れが困難となった理由|困難となった理由|具体的理由/.test(cellText) && data.reasonDetailNote) {
           pushPatch(sheetName, target.r, target.c, data.reasonDetailNote);
         } else if (/転職支援|講じた措置|支援措置/.test(cellText) && data.transferSupportMeasures) {
           pushPatch(sheetName, target.r, target.c, data.transferSupportMeasures);
         } else if (/^変更年月日$/.test(cellText) && data.changeDate) {
-          pushPatch(sheetName, target.r, target.c, formatJpDateFields(data.changeDate));
+          patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, data.changeDate);
         }
 
         // Section-aware company & support org fields
@@ -510,7 +615,7 @@ export function computeLabelBasedPatches(
             pushPatch(sheetName, target.r, target.c, sup.postalCode);
           } else if (/機関の住所|所在地|^住所/.test(cellText) && sup.address) {
             pushPatch(sheetName, target.r, target.c, sup.address);
-          } else if (/電話番号/.test(cellText) && sup.phone) {
+          } else if (/電話番号|連絡先/.test(cellText) && sup.phone) {
             pushPatch(sheetName, target.r, target.c, sup.phone);
           }
         } else if (comp && (section === 'company' || section === 'person')) {
@@ -524,7 +629,7 @@ export function computeLabelBasedPatches(
             pushPatch(sheetName, target.r, target.c, comp.address);
           } else if (/担当者/.test(cellText) && comp.contactPerson) {
             pushPatch(sheetName, target.r, target.c, comp.contactPerson);
-          } else if (/電話番号/.test(cellText) && comp.phone) {
+          } else if (/電話番号|連絡先/.test(cellText) && comp.phone) {
             pushPatch(sheetName, target.r, target.c, comp.phone);
           }
         }
@@ -760,6 +865,8 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
     '11.その他',
   ];
   const selectedReason = form.reasonCode || '10. 自己都合退職（本人からの申出による退職）';
+  const safeCardNo = sanitizeResidenceCardNumber(form.person.residenceCardNumber);
+  const subDateWareki = formatJpDateFields(form.submissionDate || getJstTodayYmd());
 
   const rows: unknown[][] = [
     ['参考様式第３－１－２号', '', '', '特定技能雇用契約の終了に係る届出書'],
@@ -767,17 +874,18 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
       '出入国在留管理庁長官 殿',
       '',
       `届出方法：${form.submissionMethod || '電子申請'}`,
-      `届出日：${formatJpDateFields(form.submissionDate) || '令和　　年　　月　　日'}`,
+      `届出日：${subDateWareki}`,
     ],
     [''],
     ['① 届出の対象となる特定技能外国人', '', '', ''],
     ['氏名（ローマ字）', form.person.fullName, '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'],
     ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', form.person.nationality],
-    ['在留カード番号', form.person.residenceCardNumber, '在留期限', formatJpDateFields(form.person.visaExpiry) || ''],
+    ['住居地', form.person.address || '', '在留資格', form.person.visaStatus || '特定技能1号'],
+    ['在留カード番号', safeCardNo, '在留期間（満了日）', formatJpDateFields(form.person.visaExpiry) || form.person.visaPeriod || ''],
     ['特定産業分野', form.person.industry, '業務区分', form.person.jobCategory],
     [''],
     ['② 特定技能雇用契約の終了の内容', '', '', ''],
-    ['届出区分', '☑ 特定技能雇用契約の終了', '', ''],
+    ['届出区分', '☑ １ 特定技能雇用契約の終了　☐ ２ 特定技能雇用契約の締結　☐ ３ 登録支援機関との委託契約', '', ''],
     [
       '該当項目',
       '☑ Ａ 契約の終了',
@@ -836,7 +944,7 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
         p.gender,
         formatJpDateFields(p.birthDate),
         p.nationality,
-        p.residenceCardNumber,
+        sanitizeResidenceCardNumber(p.residenceCardNumber),
         p.industry,
         p.jobCategory,
       ]),
@@ -846,7 +954,7 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
       { wch: 6 },
       { wch: 28 },
       { wch: 8 },
-      { wch: 16 },
+      { wch: 18 },
       { wch: 14 },
       { wch: 18 },
       { wch: 18 },
@@ -860,14 +968,17 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
 
 export function buildBuiltin311Workbook(form: Nyukan311FormData): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
+  const safeCardNo = sanitizeResidenceCardNumber(form.person.residenceCardNumber);
+  const subDateWareki = formatJpDateFields(form.submissionDate || getJstTodayYmd());
   const rows: unknown[][] = [
     ['参考様式第３－１－１号', '', '', '特定技能雇用契約の変更に係る届出書'],
-    ['出入国在留管理庁長官 殿', '', '', `届出日：${formatJpDateFields(form.submissionDate) || '令和　　年　　月　　日'}`],
+    ['出入国在留管理庁長官 殿', '', '', `届出日：${subDateWareki}`],
     [''],
     ['① 届出の対象となる特定技能外国人', '', '', ''],
     ['氏名（ローマ字）', form.person.fullName, '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'],
     ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', form.person.nationality],
-    ['在留カード番号', form.person.residenceCardNumber, '特定産業分野', form.person.industry],
+    ['住居地', form.person.address || '', '在留資格', form.person.visaStatus || '特定技能1号'],
+    ['在留カード番号', safeCardNo, '特定産業分野', form.person.industry],
     ['業務区分', form.person.jobCategory, '', ''],
     [''],
     ['② 特定技能雇用契約の変更の内容', '', '', ''],
@@ -945,6 +1056,7 @@ export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<str
       person: form.person,
       terminationDate: form.terminationDate,
       supportEndDate: form.supportEndDate,
+      submissionDate: form.submissionDate,
       reasonCode: form.reasonCode,
       reasonCategory: form.reasonCategory,
       reasonDetailNote: form.reasonDetailNote,
@@ -975,7 +1087,7 @@ export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<str
             p.gender,
             formatJpDateFields(p.birthDate),
             p.nationality,
-            p.residenceCardNumber,
+            sanitizeResidenceCardNumber(p.residenceCardNumber),
             p.industry,
             p.jobCategory,
           ]),
@@ -994,19 +1106,22 @@ export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<str
 
 export function buildBuiltin34Workbook(form: Nyukan34FormData): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
+  const safeCardNo = sanitizeResidenceCardNumber(form.person.residenceCardNumber);
+  const subDateWareki = formatJpDateFields(form.submissionDate || getJstTodayYmd());
   const rows: unknown[][] = [
     ['参考様式第３－４号', '', '', '受入れ困難に係る届出書'],
     [
       '出入国在留管理庁長官 殿',
       '',
       `届出方法：${form.submissionMethod || '電子申請'}`,
-      `届出日：${formatJpDateFields(form.submissionDate) || '令和　　年　　月　　日'}`,
+      `届出日：${subDateWareki}`,
     ],
     [''],
     ['① 受入れが困難となった特定技能外国人', '', '', ''],
     ['氏名（ローマ字）', form.person.fullName, '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'],
     ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', form.person.nationality],
-    ['在留カード番号', form.person.residenceCardNumber, '在留期限', formatJpDateFields(form.person.visaExpiry) || ''],
+    ['住居地', form.person.address || '', '在留資格', form.person.visaStatus || '特定技能1号'],
+    ['在留カード番号', safeCardNo, '在留期限', formatJpDateFields(form.person.visaExpiry) || ''],
     ['特定産業分野', form.person.industry, '業務区分', form.person.jobCategory],
     [''],
     ['② 受入れが困難となった事由等', '', '', ''],
@@ -1041,6 +1156,7 @@ export async function exportNyukan34Excel(form: Nyukan34FormData): Promise<strin
     const patches = computeLabelBasedPatches(customTpl, '3-4', {
       person: form.person,
       occurrenceDate: form.occurrenceDate,
+      submissionDate: form.submissionDate,
       reasonCode: form.reasonCode,
       reasonDetailNote: form.reasonDetailNote,
       transferSupportMeasures: form.transferSupportMeasures,
@@ -1075,6 +1191,7 @@ export async function exportNyukan311Excel(form: Nyukan311FormData): Promise<str
     const patches = computeLabelBasedPatches(customTpl, '3-1-1', {
       person: form.person,
       changeDate: form.changeDate,
+      submissionDate: form.submissionDate,
       company: form.company,
       supportOrg: form.supportOrg,
     });

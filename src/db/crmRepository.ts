@@ -24,9 +24,18 @@ import {
 import type {
   Candidate,
   KyujinCompany,
+  NyukanCompanyMaster,
   PtPartner,
+  RegisteredSupportOrgMaster,
   ResignationRecord,
 } from '../types/crm.ts';
+
+const NYUKAN_MASTERS_RECORD_ID = '__crm_nyukan_masters__';
+
+interface NyukanMastersPayload {
+  nyukanCompanyMasters?: NyukanCompanyMaster[];
+  nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
+}
 
 export interface MessengerExtractedProfile {
   name?: string;
@@ -43,6 +52,8 @@ export interface CrmSnapshot {
   kyujins: KyujinCompany[];
   ptPartners: PtPartner[];
   resignations?: ResignationRecord[];
+  nyukanCompanyMasters?: NyukanCompanyMaster[];
+  nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
 }
 
 export async function loadUserCrmData(userId: number): Promise<
@@ -83,17 +94,38 @@ export async function loadUserCrmData(userId: number): Promise<
       }
     }
 
+    const filteredPtPartners: PtPartner[] = [];
+    let nyukanCompanyMasters: NyukanCompanyMaster[] | undefined;
+    let nyukanSupportOrgs: RegisteredSupportOrgMaster[] | undefined;
+
+    for (const r of ptRows) {
+      if (r.recordId === NYUKAN_MASTERS_RECORD_ID) {
+        const masterPayload = (r.payload || {}) as unknown as NyukanMastersPayload;
+        if (Array.isArray(masterPayload.nyukanCompanyMasters)) {
+          nyukanCompanyMasters = masterPayload.nyukanCompanyMasters;
+        }
+        if (Array.isArray(masterPayload.nyukanSupportOrgs)) {
+          nyukanSupportOrgs = masterPayload.nyukanSupportOrgs;
+        }
+      } else {
+        filteredPtPartners.push(r.payload);
+      }
+    }
+
     return {
       candidates: regularCandidates,
       schoolStudents,
       kyujins: kyujinRows.map((r) => r.payload),
-      ptPartners: ptRows.map((r) => r.payload),
+      ptPartners: filteredPtPartners,
       resignations: resigRows.map((r) => r.payload),
+      nyukanCompanyMasters,
+      nyukanSupportOrgs,
       hasExistingData:
         candRows.length > 0 ||
         kyujinRows.length > 0 ||
-        ptRows.length > 0 ||
-        resigRows.length > 0,
+        filteredPtPartners.length > 0 ||
+        resigRows.length > 0 ||
+        (Array.isArray(nyukanCompanyMasters) && nyukanCompanyMasters.length > 0),
     };
   } catch (error) {
     if (isConnectivityErr(error)) {
@@ -113,6 +145,26 @@ export async function saveUserCrmSnapshot(
 ): Promise<void> {
   try {
     await db.transaction(async (tx) => {
+      let existingMastersPayload: NyukanMastersPayload | null = null;
+      if (
+        !Array.isArray(snapshot.nyukanCompanyMasters) ||
+        !Array.isArray(snapshot.nyukanSupportOrgs)
+      ) {
+        const existingMasterRows = await tx
+          .select()
+          .from(ptPartners)
+          .where(
+            and(
+              eq(ptPartners.userId, userId),
+              eq(ptPartners.recordId, NYUKAN_MASTERS_RECORD_ID)
+            )
+          )
+          .limit(1);
+        if (existingMasterRows[0]?.payload) {
+          existingMastersPayload = existingMasterRows[0].payload as unknown as NyukanMastersPayload;
+        }
+      }
+
       await tx.delete(candidates).where(eq(candidates.userId, userId));
       await tx.delete(kyujins).where(eq(kyujins.userId, userId));
       await tx.delete(ptPartners).where(eq(ptPartners.userId, userId));
@@ -181,15 +233,37 @@ export async function saveUserCrmSnapshot(
         );
       }
 
-      if (snapshot.ptPartners.length > 0) {
-        await tx.insert(ptPartners).values(
-          snapshot.ptPartners.map((p) => ({
-            userId,
-            recordId: String(p.id),
-            name: String(p.partnerName || 'Unnamed Partner'),
-            payload: p,
-          }))
-        );
+      const realPtPartners = snapshot.ptPartners.filter(
+        (p) => String(p.id) !== NYUKAN_MASTERS_RECORD_ID
+      );
+      const mastersCompanyList = Array.isArray(snapshot.nyukanCompanyMasters)
+        ? snapshot.nyukanCompanyMasters
+        : existingMastersPayload?.nyukanCompanyMasters;
+      const mastersSupportList = Array.isArray(snapshot.nyukanSupportOrgs)
+        ? snapshot.nyukanSupportOrgs
+        : existingMastersPayload?.nyukanSupportOrgs;
+
+      const ptInsertRows = realPtPartners.map((p) => ({
+        userId,
+        recordId: String(p.id),
+        name: String(p.partnerName || 'Unnamed Partner'),
+        payload: p,
+      }));
+
+      if (Array.isArray(mastersCompanyList) || Array.isArray(mastersSupportList)) {
+        ptInsertRows.push({
+          userId,
+          recordId: NYUKAN_MASTERS_RECORD_ID,
+          name: '__CRM_NYUKAN_MASTERS__',
+          payload: {
+            nyukanCompanyMasters: mastersCompanyList,
+            nyukanSupportOrgs: mastersSupportList,
+          } as unknown as PtPartner,
+        });
+      }
+
+      if (ptInsertRows.length > 0) {
+        await tx.insert(ptPartners).values(ptInsertRows);
       }
 
       if (Array.isArray(snapshot.resignations) && snapshot.resignations.length > 0) {

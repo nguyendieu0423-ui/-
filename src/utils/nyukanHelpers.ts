@@ -9,7 +9,9 @@ import type {
 } from '../types/crm';
 import {
   normalizeFlexibleDateToYmd,
+  normalizePaperworkStatus,
   normalizeResignationNationality,
+  sanitizeResidenceCardNumber,
   subtractDaysFromYmd,
   suggestNationalityFromName,
 } from './resignationHelpers';
@@ -244,6 +246,114 @@ export function findMatchingCompanyMaster(
   }
 
   return undefined;
+}
+
+const KNOWN_COMPANY_POSTAL_CODES: Array<[RegExp, string]> = [
+  [/創生事業団|グッドタイムホーム/, '107-0052'],
+  [/アールビー・ホスピタリティ|RBH/, '107-0061'],
+  [/フジオフード/, '530-0047'],
+  [/ミールケア/, '380-0803'],
+];
+
+const ADDRESS_POSTAL_PREFIXES: Array<[RegExp, string]> = [
+  [/東京都港区赤坂/, '107-0052'],
+  [/東京都港区北青山/, '107-0061'],
+  [/東京都港区南青山/, '107-0062'],
+  [/東京都中野区新井/, '165-0026'],
+  [/東京都新宿区西新宿/, '160-0023'],
+  [/東京都渋谷区/, '150-0002'],
+  [/東京都中央区/, '104-0061'],
+  [/東京都千代田区/, '100-0005'],
+  [/東京都品川区/, '140-0001'],
+  [/東京都大田区/, '144-0052'],
+  [/東京都豊島区/, '170-0013'],
+  [/東京都足立区/, '120-0005'],
+  [/大阪府大阪市北区/, '530-0001'],
+  [/大阪府大阪市中央区/, '541-0054'],
+  [/愛知県名古屋市中村区/, '450-0002'],
+  [/愛知県名古屋市中区/, '460-0008'],
+  [/神奈川県横浜市西区/, '220-0004'],
+  [/埼玉県さいたま市大宮区/, '330-0854'],
+  [/千葉県千葉市中央区/, '260-0015'],
+  [/福岡県福岡市博多区/, '812-0011'],
+  [/沖縄県那覇市/, '900-0015'],
+];
+
+export function sanitizePostalCode(raw?: unknown): string {
+  const s = String(raw ?? '')
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[‐‑–—−－ー]/g, '-')
+    .trim();
+  if (!s) return '';
+  // Look for first valid NNN-NNNN or NNNNNNN pattern (fixes duplicates like "〒107-0061 〒107-0061" and garbled "〒165-0026e-0026")
+  const hyphenMatch = s.match(/(\d{3})\s*-\s*(\d{4})/);
+  if (hyphenMatch) {
+    return `${hyphenMatch[1]}-${hyphenMatch[2]}`;
+  }
+  const plainDigits = s.replace(/\D/g, '');
+  if (plainDigits.length >= 7) {
+    return `${plainDigits.slice(0, 3)}-${plainDigits.slice(3, 7)}`;
+  }
+  return '';
+}
+
+export function inferPostalCodeFromCompanyOrAddress(
+  companyName?: string,
+  address?: string
+): string {
+  const addr = String(address || '').trim();
+  const zipInAddr = sanitizePostalCode(addr);
+  if (zipInAddr) return zipInAddr;
+
+  const comp = String(companyName || '').trim();
+  for (const [rx, zip] of KNOWN_COMPANY_POSTAL_CODES) {
+    if (rx.test(comp)) return zip;
+  }
+  for (const [rx, zip] of ADDRESS_POSTAL_PREFIXES) {
+    if (rx.test(addr)) return zip;
+  }
+  return '';
+}
+
+export function cleanCompanyMasterRecord(m: NyukanCompanyMaster): NyukanCompanyMaster {
+  const rawAddr = String(m.address || '').replace(/\s+/g, ' ').trim();
+  const zipFromField = sanitizePostalCode(m.postalCode);
+  const zipFromAddr = sanitizePostalCode(rawAddr);
+  const cleanedAddr = rawAddr
+    .replace(/^(?:〒\s*)?(?:\d{3}\s*[-‐‑–—−－]?\s*\d{4}[a-zA-Z0-9\-]*\s*)+/, '')
+    .replace(/^〒\s*/, '')
+    .trim();
+  const finalPostal =
+    zipFromField ||
+    zipFromAddr ||
+    inferPostalCodeFromCompanyOrAddress(m.companyName, cleanedAddr);
+  const cleanCorp = String(m.corporateNumber || '')
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\D/g, '')
+    .slice(0, 13);
+  const cleanPhone = String(m.phone || '')
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[‐‑–—−－]/g, '-')
+    .trim();
+  const cleanContact = String(m.contactPerson || '').trim();
+  const cleanAliases = Array.isArray(m.aliases)
+    ? Array.from(new Set(m.aliases.map((a) => String(a || '').trim()).filter(Boolean)))
+    : [];
+
+  return {
+    ...m,
+    corporateNumber: cleanCorp,
+    companyName: String(m.companyName || '').replace(/\s+/g, ' ').trim(),
+    postalCode: finalPostal || '',
+    address: cleanedAddr,
+    contactPerson: cleanContact,
+    phone: cleanPhone,
+    aliases: cleanAliases,
+  };
+}
+
+export function cleanCompanyMastersList(list: NyukanCompanyMaster[]): NyukanCompanyMaster[] {
+  return list.map(cleanCompanyMasterRecord);
 }
 
 export function parseGoogleSheetsResignationPaste(
@@ -490,9 +600,36 @@ export function parseGoogleSheetsResignationPaste(
   };
 }
 
+export function areResignationsSamePerson(
+  a: Pick<ResignationRecord, 'managementCode' | 'fullName' | 'birthDate' | 'previousCompany'>,
+  b: Pick<ResignationRecord, 'managementCode' | 'fullName' | 'birthDate' | 'previousCompany'>
+): boolean {
+  const codeA = String(a.managementCode || '').trim().toLowerCase();
+  const codeB = String(b.managementCode || '').trim().toLowerCase();
+  if (codeA && codeB && codeA === codeB) {
+    return true;
+  }
+  const nameA = normalizePersonNameKey(a.fullName);
+  const nameB = normalizePersonNameKey(b.fullName);
+  if (!nameA || !nameB || nameA !== nameB) return false;
+
+  const dobA = normalizeFlexibleDateToYmd(a.birthDate);
+  const dobB = normalizeFlexibleDateToYmd(b.birthDate);
+  if (dobA && dobB) {
+    return dobA === dobB;
+  }
+
+  const compA = normalizeCompanyMatchKey(a.previousCompany);
+  const compB = normalizeCompanyMatchKey(b.previousCompany);
+  if (compA && compB && compA !== 'chuarocongtycu' && compB !== 'chuarocongtycu') {
+    return compA === compB || compA.includes(compB) || compB.includes(compA);
+  }
+  return false;
+}
+
 /**
- * Deduplicate and merge pasted resignation records:
- * - Match by `managementCode` OR (`fullName` + `previousCompany`).
+ * Deduplicate and merge pasted/imported resignation records:
+ * - Match by `managementCode` OR (`fullName` + `birthDate`) OR (`fullName` + `previousCompany`).
  * - If existing record found, ONLY fill empty/missing fields while preserving existing data & GAS protection!
  */
 export function mergePastedResignationsPreservingExisting(
@@ -504,20 +641,7 @@ export function mergePastedResignationsPreservingExisting(
   let updatedCount = 0;
 
   incomingRows.forEach((incoming) => {
-    const idx = nextList.findIndex((item) => {
-      if (
-        incoming.managementCode &&
-        item.managementCode &&
-        item.managementCode.trim().toLowerCase() === incoming.managementCode.trim().toLowerCase()
-      ) {
-        return true;
-      }
-      return (
-        normalizePersonNameKey(item.fullName) === normalizePersonNameKey(incoming.fullName) &&
-        normalizeCompanyMatchKey(item.previousCompany) ===
-          normalizeCompanyMatchKey(incoming.previousCompany)
-      );
-    });
+    const idx = nextList.findIndex((item) => areResignationsSamePerson(item, incoming));
 
     if (idx < 0) {
       newEntries.push(incoming);
@@ -538,11 +662,25 @@ export function mergePastedResignationsPreservingExisting(
       ? cur.resignationDate
       : cur.resignationDate || incoming.resignationDate || '';
 
-    const nextDeadline = isProtected('paperworkDeadline')
+    const nextDeadline = !nextResigDate
+      ? ''
+      : isProtected('paperworkDeadline')
       ? cur.paperworkDeadline
       : cur.paperworkDeadline ||
         incoming.paperworkDeadline ||
-        (nextResigDate ? subtractDaysFromYmd(nextResigDate, 3) : '');
+        subtractDaysFromYmd(nextResigDate, 3);
+
+    const statusRank = (st?: string): number => {
+      const norm = normalizePaperworkStatus(st);
+      if (norm === 'Hoàn tất') return 3;
+      if (norm === 'Đã gửi công ty') return 2;
+      if (norm === 'Đang thu thập') return 1;
+      return 0;
+    };
+    const nextStatus =
+      statusRank(incoming.paperworkStatus) > statusRank(cur.paperworkStatus)
+        ? normalizePaperworkStatus(incoming.paperworkStatus)
+        : cur.paperworkStatus;
 
     nextList[idx] = {
       ...cur,
@@ -562,12 +700,17 @@ export function mergePastedResignationsPreservingExisting(
         ? cur.resignationDateRaw
         : fillEmpty(cur.resignationDateRaw, incoming.resignationDateRaw),
       paperworkDeadline: nextDeadline,
+      paperworkStatus: nextStatus,
       recruitmentCategory: fillEmpty(cur.recruitmentCategory, incoming.recruitmentCategory),
       supportStaff: fillEmpty(cur.supportStaff, incoming.supportStaff),
       rcMemo: fillEmpty(cur.rcMemo, incoming.rcMemo),
       gender: fillEmpty(cur.gender, incoming.gender),
-      residenceCardNumber: fillEmpty(cur.residenceCardNumber, incoming.residenceCardNumber),
+      residenceCardNumber:
+        sanitizeResidenceCardNumber(cur.residenceCardNumber) ||
+        sanitizeResidenceCardNumber(incoming.residenceCardNumber) ||
+        undefined,
       visaExpiry: fillEmpty(cur.visaExpiry, incoming.visaExpiry),
+      address: fillEmpty(cur.address, incoming.address),
       jobCategory: fillEmpty(cur.jobCategory, incoming.jobCategory),
       resignationReasonCode: fillEmpty(cur.resignationReasonCode, incoming.resignationReasonCode),
       supportEndDate: fillEmpty(cur.supportEndDate, incoming.supportEndDate),
@@ -587,6 +730,91 @@ export function mergePastedResignationsPreservingExisting(
     mergedList: [...newEntries, ...nextList],
     addedCount: newEntries.length,
     updatedCount,
+  };
+}
+
+export interface DuplicateResignationGroup {
+  key: string;
+  primary: ResignationRecord;
+  duplicates: ResignationRecord[];
+  reason: string;
+}
+
+export function findDuplicateResignationGroups(
+  records: ResignationRecord[]
+): DuplicateResignationGroup[] {
+  const visited = new Set<string>();
+  const groups: DuplicateResignationGroup[] = [];
+
+  for (let i = 0; i < records.length; i += 1) {
+    const base = records[i];
+    if (visited.has(base.id)) continue;
+    const matches: ResignationRecord[] = [];
+    for (let j = i + 1; j < records.length; j += 1) {
+      const other = records[j];
+      if (visited.has(other.id)) continue;
+      if (areResignationsSamePerson(base, other)) {
+        matches.push(other);
+        visited.add(other.id);
+      }
+    }
+    if (matches.length > 0) {
+      visited.add(base.id);
+      const allInGroup = [base, ...matches].sort((a, b) => {
+        const rank = (r: ResignationRecord) =>
+          (r.paperworkStatus === 'Hoàn tất' ? 20 : 0) +
+          (r.residenceCardNumber ? 5 : 0) +
+          (r.resignationDate ? 4 : 0) +
+          (r.birthDate ? 3 : 0) +
+          (r.address ? 2 : 0) +
+          (r.gasProtected ? 2 : 0);
+        return rank(b) - rank(a);
+      });
+      const primary = allInGroup[0];
+      const duplicates = allInGroup.slice(1);
+      const reason =
+        primary.managementCode && duplicates.some((d) => d.managementCode === primary.managementCode)
+          ? `管理番号 ${primary.managementCode} が一致`
+          : primary.birthDate && duplicates.some((d) => d.birthDate === primary.birthDate)
+          ? `氏名＋生年月日（${primary.birthDate}）が一致`
+          : `氏名＋企業名（${primary.previousCompany}）が一致`;
+      groups.push({
+        key: primary.id,
+        primary,
+        duplicates,
+        reason,
+      });
+    }
+  }
+  return groups;
+}
+
+export function mergeDuplicateResignationsList(
+  records: ResignationRecord[],
+  selectedKeys?: Set<string>
+): { mergedList: ResignationRecord[]; removedCount: number } {
+  const groups = findDuplicateResignationGroups(records);
+  const toRemoveIds = new Set<string>();
+  const replacements = new Map<string, ResignationRecord>();
+
+  groups.forEach((g) => {
+    if (selectedKeys && !selectedKeys.has(g.key)) return;
+    let combined = g.primary;
+    g.duplicates.forEach((dup) => {
+      toRemoveIds.add(dup.id);
+      const res = mergePastedResignationsPreservingExisting([combined], [dup]);
+      combined = res.mergedList[0] || combined;
+    });
+    replacements.set(g.primary.id, combined);
+  });
+
+  const mergedList = records
+    .filter((r) => !toRemoveIds.has(r.id))
+    .map((r) => replacements.get(r.id) || r);
+
+  return {
+    mergedList,
+    removedCount: toRemoveIds.size,
   };
 }
 
@@ -737,7 +965,8 @@ export function workbookBufferToPlainText(buffer: ArrayBuffer): string {
 function toHalfWidthAlnumAndHyphens(input: string): string {
   return String(input || '')
     .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/[‐‑–—−ー－]/g, '-')
+    .replace(/[‐‑–—−－]/g, '-')
+    .replace(/(\d|登)\s*ー\s*(\d)/g, '$1-$2')
     .trim();
 }
 
@@ -745,7 +974,8 @@ function normalizePdfBrokenLabels(rawText: string): string {
   let s = String(rawText || '')
     .replace(/\r\n?/g, '\n')
     .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/[‐‑–—−ー－]/g, '-');
+    .replace(/[‐‑–—−－]/g, '-')
+    .replace(/(\d|登)\s*ー\s*(\d)/g, '$1-$2');
 
   // Rejoin Japanese field labels split by whitespace/newlines during PDF text extraction
   const brokenLabels: Array<[RegExp, string]> = [

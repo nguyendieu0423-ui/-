@@ -29,13 +29,22 @@ export type ReplyScenario =
   | 'remind_interview'
   | 'followup_silent'
   | 'missing_info_request'
-  | 'post_interview_followup';
+  | 'post_interview_followup'
+  | 'other_company_accepted'
+  | 'no_response_close';
 
 export type CandidateViewMode = 'list' | 'card';
 
-export type ProposedGroupFilter = 'in_progress' | 'naitei' | 'jitai' | 'all';
+export type ProposedGroupFilter = 'in_progress' | 'naitei' | 'failed' | 'jitai' | 'all';
 
-export type JitaiSubFilter = 'all' | '内定辞退' | '選考中辞退' | '不合格' | '辞退・終了';
+export type JitaiSubFilter =
+  | 'all'
+  | '他社内定・支援終了'
+  | '辞退・終了（連絡不通）'
+  | '内定辞退'
+  | '選考中辞退'
+  | '不合格'
+  | '辞退・終了';
 
 export interface Candidate {
   id: string;
@@ -77,10 +86,13 @@ export interface Candidate {
   mendanDate?: string;
   interviewDate?: string;
   lastContactDate?: string;
+  contactAttemptCount?: number;
   declineReason?: string;
   memo?: string;
   nationalityManuallyEdited?: boolean;
   channelManuallyEdited?: boolean;
+  manualProtectedFields?: string[];
+  updatedAt?: string;
   googleCalendarEventId?: string;
   googleCalendarEventLink?: string;
   kintoneId?: string;
@@ -186,7 +198,8 @@ export type ResignationPaperworkStatus =
 export type ResignationProtectedField =
   | 'nationality'
   | 'resignationDate'
-  | 'paperworkDeadline';
+  | 'paperworkDeadline'
+  | 'paperworkStatus';
 
 export interface ResignationRecord {
   id: string;
@@ -223,6 +236,7 @@ export interface ResignationRecord {
   googleCalendarEventLink?: string;
   manualProtectedFields?: ResignationProtectedField[];
   gasProtected?: boolean;
+  completedAt?: string;
   updatedAt?: string;
 }
 
@@ -279,6 +293,7 @@ export interface DailyFocusItem {
   category:
     | 'mendan'
     | 'uncontacted'
+    | 'eigyo_proposal_followup'
     | 'visa_expiry'
     | 'resignation'
     | 'resignation_unconfirmed'

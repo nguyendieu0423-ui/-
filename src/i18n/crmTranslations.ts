@@ -21,14 +21,36 @@ export function saveStoredUiLang(lang: UiLang): void {
   }
 }
 
+export function isInvalidDisplayName(raw?: string | null): boolean {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return true;
+  const lower = s.toLowerCase();
+  if (lower === 'undefined' || lower === 'null' || lower === 'none' || lower === 'n/a' || lower === '-') {
+    return true;
+  }
+  // Reject date periods like "05/2026 – 10/2026", "2026/05 - 2026/10", "2025-04-01", "2026年5月"
+  if (/^\d{1,4}\s*[\/.\-年]\s*\d{1,4}(\s*[–\-〜~～]\s*\d{1,4}(\s*[\/.\-年]\s*\d{1,4})*)?$/i.test(s)) {
+    return true;
+  }
+  if (/\d{1,2}\/\d{4}\s*[–\-〜~～]\s*\d{1,2}\/\d{4}/.test(s)) {
+    return true;
+  }
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(s) && !/[A-Za-z\u3040-\u30ff\u4e00-\u9faf]{2,}/.test(s)) {
+    return true;
+  }
+  // Pure digits / symbols
+  if (/^[\d\s\/\-–—.,:;()~〜]+$/.test(s)) return true;
+  return false;
+}
+
 export function getCandidateDisplayName(
   person: Partial<Candidate> | null | undefined,
   lang: UiLang = 'vi'
 ): string {
   const legal = String(person?.name || '').trim();
-  if (legal && legal !== 'undefined' && legal !== 'null') return legal;
+  if (!isInvalidDisplayName(legal)) return legal;
   const fb = String(person?.fbName || '').trim();
-  if (fb && fb !== 'undefined' && fb !== 'null') return fb;
+  if (!isInvalidDisplayName(fb)) return fb;
   return lang === 'jp' ? '名前未設定' : 'Chưa rõ tên';
 }
 
@@ -37,9 +59,9 @@ export function getResignationDisplayName(
   lang: UiLang = 'vi'
 ): string {
   const full = String(record?.fullName || '').trim();
-  if (full && full !== 'undefined' && full !== 'null') return full;
+  if (!isInvalidDisplayName(full)) return full;
   const fb = String(record?.fbName || '').trim();
-  if (fb && fb !== 'undefined' && fb !== 'null') return fb;
+  if (!isInvalidDisplayName(fb)) return fb;
   return lang === 'jp' ? '名前未設定' : 'Chưa rõ tên';
 }
 
@@ -241,6 +263,7 @@ export const CRM_I18N = {
       resigWarn: (name: string) => `Giấy tờ nghỉ việc: ${name}`,
       followup: (name: string) => `Follow-up: ${name}`,
       uncontactedFallback: 'Chưa liên hệ > 3 ngày',
+      eigyoFollowup: (days: number, name: string) => `Hỏi tiến độ Eigyo (${days} ngày): ${name}`,
       visaExp: (name: string) => `Hạn thẻ ngoại kiều: ${name}`,
       visaExpired: (days: number, exp: string) => `Đã hết hạn ${days} ngày (${exp})`,
       visaRemain: (days: number, exp: string) => `Còn ${days} ngày (${exp})`,
@@ -349,11 +372,14 @@ export const CRM_I18N = {
     proposedGroups: {
       inProgress: 'Đang xử lý',
       naitei: 'Đã có Naitei',
-      jitai: 'Jitai / Không đạt',
+      failed: 'Trượt (Chờ đơn khác)',
+      jitai: 'Jitai / Kết thúc',
       all: 'Tất cả',
     },
     jitaiSub: {
       all: 'Tất cả',
+      otherAccepted: 'Đậu cty khác',
+      noResponseClose: 'Mất liên lạc (≥3 lần)',
       naiteiJitai: 'Bỏ Naitei',
       midJitai: 'Hủy ngang',
       fail: 'Trượt',
@@ -641,6 +667,7 @@ export const CRM_I18N = {
       resigWarn: (name: string) => `退職書類手続: ${name}`,
       followup: (name: string) => `フォロー: ${name}`,
       uncontactedFallback: '3日以上未連絡',
+      eigyoFollowup: (days: number, name: string) => `営業へ進捗確認（${days}日経過）: ${name}`,
       visaExp: (name: string) => `在留期限注意: ${name}`,
       visaExpired: (days: number, exp: string) => `期限切れ ${days}日 (${exp})`,
       visaRemain: (days: number, exp: string) => `残り ${days}日 (${exp})`,
@@ -749,11 +776,14 @@ export const CRM_I18N = {
     proposedGroups: {
       inProgress: '進行中',
       naitei: '内定・入社準備',
-      jitai: '辞退・終了',
+      failed: '不合格 (他案件可)',
+      jitai: '辞退・他社決定',
       all: 'すべて',
     },
     jitaiSub: {
       all: 'すべて',
+      otherAccepted: '他社内定・支援終了',
+      noResponseClose: '辞退・終了（連絡不通）',
       naiteiJitai: '内定辞退',
       midJitai: '選考中辞退',
       fail: '不合格',

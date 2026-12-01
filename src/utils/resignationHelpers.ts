@@ -32,6 +32,75 @@ export function requiresForm34ForReason(reasonCode?: string): boolean {
   return true;
 }
 
+export interface WarekiParts {
+  era: '令和' | '平成' | '昭和';
+  eraYear: number;
+  eraYearStr: string;
+  month: number;
+  day: number;
+}
+
+export function toWarekiParts(rawYmd?: string): WarekiParts | null {
+  const ymd = normalizeFlexibleDateToYmd(rawYmd);
+  if (!ymd) return null;
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const numDate = year * 10000 + month * 100 + day;
+
+  let era: '令和' | '平成' | '昭和' = '令和';
+  let eraYear = 1;
+  if (numDate >= 20190501) {
+    era = '令和';
+    eraYear = year - 2018;
+  } else if (numDate >= 19890108) {
+    era = '平成';
+    eraYear = year - 1988;
+  } else if (numDate >= 19261225) {
+    era = '昭和';
+    eraYear = year - 1925;
+  } else {
+    return null;
+  }
+
+  return {
+    era,
+    eraYear,
+    eraYearStr: eraYear === 1 ? '元' : String(eraYear),
+    month,
+    day,
+  };
+}
+
+export function formatDateWareki(
+  rawYmd?: string,
+  style: 'compact' | 'spaced' = 'compact'
+): string {
+  const parts = toWarekiParts(rawYmd);
+  if (!parts) return String(rawYmd || '').trim();
+  if (style === 'spaced') {
+    const yrPad = parts.eraYear === 1 ? '元' : String(parts.eraYear).padStart(2, ' ');
+    const moPad = String(parts.month).padStart(2, ' ');
+    const daPad = String(parts.day).padStart(2, ' ');
+    return `${parts.era}${yrPad}年${moPad}月${daPad}日`;
+  }
+  return `${parts.era}${parts.eraYearStr}年${parts.month}月${parts.day}日`;
+}
+
+export function sanitizeResidenceCardNumber(raw?: unknown): string {
+  const cleaned = String(raw || '')
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[^A-Z0-9]/gi, '')
+    .toUpperCase();
+  return /^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{12}$/.test(cleaned) ? cleaned : '';
+}
+
+export function isValidResidenceCardNumber(raw?: unknown): boolean {
+  return Boolean(sanitizeResidenceCardNumber(raw));
+}
+
 export function mapIndustryToDefaultJobCategory(industry?: string): string {
   const s = String(industry || '').trim();
   if (!s) return '';
@@ -259,6 +328,8 @@ export function suggestNationalityFromName(fullName?: string): string | null {
     tokens[0] === 'PHAM' ||
     tokens[0] === 'HOANG' ||
     tokens[0] === 'HUYNH' ||
+    tokens[0] === 'DUONG' ||
+    (tokens.length >= 2 && (tokens[0] === 'LE' || tokens[0] === 'VO' || tokens[0] === 'DANG' || tokens[0] === 'BUI' || tokens[0] === 'DO' || tokens[0] === 'NGO') && tokens.filter((t) => vietnameseTokens.has(t)).length >= 1) ||
     tokens.filter((t) => vietnameseTokens.has(t)).length >= 2
   ) {
     return 'ベトナム';
@@ -266,15 +337,15 @@ export function suggestNationalityFromName(fullName?: string): string | null {
 
   const myanmarTokens = new Set([
     'AUNG', 'KYAW', 'THANT', 'PHOME', 'PHYO', 'ZAW', 'MYO', 'HTET', 'MAUNG',
-    'HLA', 'SWE', 'NYEIN', 'THURA', 'WIN', 'TUN', 'SOE', 'HTUN', 'TIN',
-    'MON', 'OO', 'KO', 'HEIN', 'WAI', 'PAING', 'KHANT', 'THEIN', 'NAING',
-    'MYINT', 'SAN', 'THIDA', 'YEE', 'EI', 'SU', 'HNIN', 'SI', 'NWE',
+    'HLA', 'SWE', 'NYEIN', 'THURA', 'WIN', 'TUN', 'SOE', 'HTUN', 'TIN', 'MIN',
+    'MON', 'OO', 'KO', 'HEIN', 'WAI', 'PAING', 'KHANT', 'THEIN', 'NAING', 'AYE',
+    'MYINT', 'SAN', 'THIDA', 'YEE', 'EI', 'SU', 'HNIN', 'SI', 'NWE', 'YUPER',
     'KAY', 'KHAING', 'LAY', 'THU', 'SANDAR', 'PHYU', 'MOE', 'THIN', 'ZIN',
-    'YIN', 'KHIN', 'MYA', 'HLAING',
+    'YIN', 'KHIN', 'MYA', 'HLAING', 'MAR', 'LWIN', 'THAW', 'HLAING',
   ]);
   const strongMyanmarTokens = new Set([
     'AUNG', 'KYAW', 'THANT', 'PHOME', 'PHYO', 'HTET', 'MAUNG', 'NYEIN',
-    'THURA', 'KHANT', 'KHAING', 'SANDAR', 'PHYU', 'HLAING', 'NWE',
+    'THURA', 'KHANT', 'KHAING', 'SANDAR', 'PHYU', 'HLAING', 'NWE', 'YUPER',
   ]);
   if (
     (tokens.filter((t) => myanmarTokens.has(t)).length >= 2 || hasToken(strongMyanmarTokens)) &&
@@ -305,8 +376,8 @@ export function suggestNationalityFromName(fullName?: string): string | null {
   }
 
   const nepaliTokens = new Set([
-    'TAMANG', 'GURUNG', 'THAPA', 'MAGAR', 'LIMBU', 'SHRESTHA', 'ADHIKARI',
-    'KHADKA', 'POUDEL', 'PAUDEL', 'BHANDARI', 'KARKI', 'BASNET', 'LAMA',
+    'TAMANG', 'GURUNG', 'THAPA', 'MAGAR', 'LIMBU', 'SHRESTHA', 'ADHIKARI', 'NEUPANE',
+    'KHADKA', 'POUDEL', 'PAUDEL', 'BHANDARI', 'KARKI', 'BASNET', 'LAMA', 'TITUNG',
     'GHALE', 'BAHADUR', 'BIKRAM', 'KUMARI', 'PRASAD', 'SUBEDI', 'ACHARYA',
     'BISTA', 'TIMILSINA', 'POKHREL', 'REGMI', 'KOIRALA', 'BHATTARAI', 'RAI', 'PUN',
   ]);
@@ -346,9 +417,9 @@ export function suggestNationalityFromName(fullName?: string): string | null {
   const chineseStrongTokens = new Set([
     'WANG', 'ZHANG', 'LIU', 'ZHAO', 'YANG', 'HUANG', 'ZHOU', 'WU', 'XU',
     'SUN', 'FANG', 'YALEI', 'TSUN', 'KIT', 'GUO', 'GAO', 'DENG', 'XIAO',
-    'ZHENG', 'XIE', 'TANG', 'FENG', 'YUAN', 'LIANG', 'CHEN', 'LIN',
+    'ZHENG', 'XIE', 'TANG', 'FENG', 'YUAN', 'LIANG', 'CHEN', 'LIN', 'ZHU', 'LUO',
   ]);
-  const chinesePairTokens = new Set([...chineseStrongTokens, 'LI', 'TO', 'HAN', 'CAO']);
+  const chinesePairTokens = new Set([...chineseStrongTokens, 'LI', 'TO', 'HAN', 'CAO', 'MA', 'HU', 'HE', 'SONG']);
   if (
     !hasToken(vietnameseTokens) &&
     (hasToken(chineseStrongTokens) ||
@@ -358,6 +429,46 @@ export function suggestNationalityFromName(fullName?: string): string | null {
   }
 
   return null;
+}
+
+export interface ResignationNationalityAuditItem {
+  id: string;
+  fullName: string;
+  previousCompany: string;
+  currentNationality: string;
+  suggestedNationality: string;
+  reason: string;
+}
+
+export function auditResignationsNationalities(
+  records: ResignationRecord[]
+): ResignationNationalityAuditItem[] {
+  const diffs: ResignationNationalityAuditItem[] = [];
+  records.forEach((rec) => {
+    const isProtected =
+      Boolean(rec.gasProtected) ||
+      Boolean(rec.manualProtectedFields?.includes('nationality'));
+    if (isProtected) return;
+    const currentNorm = normalizeResignationNationality(rec.nationality);
+    const suggested = suggestNationalityFromName(rec.fullName);
+    if (!suggested) return;
+    const shouldFlag =
+      currentNorm === '国籍不明' ||
+      currentNorm === '韓国' ||
+      (currentNorm === 'ベトナム' && suggested !== 'ベトナム') ||
+      !rec.nationality;
+    if (shouldFlag && suggested !== currentNorm) {
+      diffs.push({
+        id: rec.id,
+        fullName: rec.fullName,
+        previousCompany: rec.previousCompany,
+        currentNationality: currentNorm,
+        suggestedNationality: suggested,
+        reason: `氏名「${rec.fullName}」の綴りルールから ${suggested} を推奨`,
+      });
+    }
+  });
+  return diffs;
 }
 
 export function applyManualProtectionOnResignationSave(
@@ -420,7 +531,7 @@ export function mergeResignationWithGasProtection(
   const incomingFullName = String(incomingRaw.fullName || incomingRaw['氏名'] || 'Chưa rõ tên').trim();
   const isBogusIncomingResig = isBogusBirthDateInResignationField(incomingFullName, rawIncomingResig);
   const incomingResigDate = isBogusIncomingResig ? '' : rawIncomingResig;
-  const incomingDeadline = isBogusIncomingResig
+  const incomingDeadline = !incomingResigDate
     ? ''
     : normalizeFlexibleDateToYmd(
         incomingRaw.paperworkDeadline ?? incomingRaw['書類提出期限'] ?? incomingRaw['提出期限']
@@ -525,10 +636,10 @@ export function mergeResignationWithGasProtection(
     ? effectiveExistingDeadline
     : incomingDeadline || effectiveExistingDeadline;
 
-  const autoMergedDeadline =
-    autoMergedResigDate &&
-    (!rawMergedDeadline || rawMergedDeadline === autoMergedResigDate) &&
-    !isProtected('paperworkDeadline')
+  const autoMergedDeadline = !autoMergedResigDate
+    ? ''
+    : (!rawMergedDeadline || rawMergedDeadline === autoMergedResigDate) &&
+      !isProtected('paperworkDeadline')
       ? subtractDaysFromYmd(autoMergedResigDate, 3)
       : rawMergedDeadline;
 
@@ -630,6 +741,53 @@ export function subtractDaysFromYmd(rawYmd?: string, days = 3): string {
   }
   const shifted = new Date(dt.getTime() - days * 86400000);
   return shifted.toISOString().slice(0, 10);
+}
+
+export function addDaysToYmd(rawYmd?: string, days = 14): string {
+  return subtractDaysFromYmd(rawYmd, -days);
+}
+
+export function buildEigyoResignationShareMessage(params: {
+  companyName?: string;
+  peopleNames: string[];
+  resignationDate?: string;
+  formTypeLabel?: string; // e.g. '第3-1-2号（雇用契約終了届）'
+  extraNotes?: string;
+}): string {
+  const comp = String(params.companyName || '').trim() || '貴社';
+  const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
+  const resigYmd = normalizeFlexibleDateToYmd(params.resignationDate);
+  const statutoryDeadline = resigYmd ? addDaysToYmd(resigYmd, 14) : '';
+  const fmtSlash = (ymd: string) => (ymd ? ymd.replace(/-/g, '/') : '未設定');
+  const formLabel = params.formTypeLabel || '参考様式第3-1-2号（雇用契約終了に係る届出書）';
+
+  if (names.length <= 1) {
+    const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
+    return [
+      'お疲れ様です。',
+      `${comp}の${personLabel}（退職日：${fmtSlash(resigYmd)}）の${formLabel}を作成いたしました。`,
+      statutoryDeadline
+        ? `【入管届出期限】${fmtSlash(statutoryDeadline)}（退職日から14日以内）`
+        : '【入管届出期限】退職確定日から14日以内',
+      params.extraNotes ? `補足：${params.extraNotes}` : '',
+      'ご確認および入管・企業様への提出手配をお願いいたします。',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  return [
+    'お疲れ様です。',
+    `${comp}の${names.length}名（${names.join('、')}）の${formLabel}書類一式を作成いたしました。`,
+    resigYmd ? `・退職日（事由日）：${fmtSlash(resigYmd)}` : '',
+    statutoryDeadline
+      ? `・入管届出期限：${fmtSlash(statutoryDeadline)}（事由発生日から14日以内）`
+      : '',
+    params.extraNotes ? `・補足：${params.extraNotes}` : '',
+    'ご確認のほどよろしくお願いいたします。',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function extractResignationDateFromText(text?: string): string {
@@ -747,7 +905,7 @@ export function normalizeAndAutoComputeResignationDates(
     : rawResigYmd ||
       (isBogusBirthDateInResignationField(record.fullName, extractedResig) ? '' : extractedResig);
 
-  let normalizedDeadline = isBogusDobInResig
+  let normalizedDeadline = !normalizedResig || isBogusDobInResig
     ? ''
     : normalizeFlexibleDateToYmd(record.paperworkDeadline);
 
@@ -983,6 +1141,7 @@ const COLUMN_ALIASES: Record<keyof Omit<ResignationRecord, 'id'>, RegExp[]> = {
   googleCalendarEventLink: [],
   manualProtectedFields: [],
   gasProtected: [],
+  completedAt: [],
   updatedAt: [],
 };
 
@@ -1060,15 +1219,26 @@ export async function parseResignationSpreadsheetFile(
 
     const fullName = String(getCell(row, 'fullName') || '').trim();
     const previousCompany = String(getCell(row, 'previousCompany') || '').trim();
+    const managementCode = String(getCell(row, 'managementCode') || '').trim();
     const rawNationality = getCell(row, 'nationality');
-    const nationality = normalizeResignationNationality(rawNationality);
+    let nationality = normalizeResignationNationality(rawNationality);
+    if (nationality === '国籍不明' && fullName) {
+      const inferred = suggestNationalityFromName(fullName);
+      if (inferred) nationality = inferred;
+    }
     const handoverNotes = String(getCell(row, 'handoverNotes') || '').trim();
-    const resignationDate =
-      normalizeFlexibleDateToYmd(getCell(row, 'resignationDate')) ||
-      extractResignationDateFromText(handoverNotes);
-    let paperworkDeadline = normalizeFlexibleDateToYmd(
-      getCell(row, 'paperworkDeadline')
-    );
+    const birthDate = normalizeFlexibleDateToYmd(getCell(row, 'birthDate')) || undefined;
+    const joinDate = normalizeFlexibleDateToYmd(getCell(row, 'joinDate')) || undefined;
+    const rawResigCell = String(getCell(row, 'resignationDate') || '').trim();
+    const hasTentativeQuestion = /[?？]|未確定|未定/.test(rawResigCell);
+    const parsedResig = hasTentativeQuestion
+      ? ''
+      : normalizeFlexibleDateToYmd(rawResigCell) || extractResignationDateFromText(handoverNotes);
+    const isBogusResig = isBogusBirthDateInResignationField(fullName, parsedResig);
+    const resignationDate = isBogusResig ? '' : parsedResig;
+    let paperworkDeadline = !resignationDate
+      ? ''
+      : normalizeFlexibleDateToYmd(getCell(row, 'paperworkDeadline'));
     if (
       resignationDate &&
       (!paperworkDeadline || paperworkDeadline === resignationDate)
@@ -1081,21 +1251,39 @@ export async function parseResignationSpreadsheetFile(
     const fbName = String(getCell(row, 'fbName') || '').trim();
     const industry = String(getCell(row, 'industry') || '').trim();
     const jlpt = String(getCell(row, 'jlpt') || '').trim();
+    const gender = String(getCell(row, 'gender') || '').trim() || undefined;
+    const residenceCardNumber = sanitizeResidenceCardNumber(getCell(row, 'residenceCardNumber')) || undefined;
+    const visaExpiry = normalizeFlexibleDateToYmd(getCell(row, 'visaExpiry')) || undefined;
+    const address = String(getCell(row, 'address') || '').trim() || undefined;
+    const recruitmentCategory = String(getCell(row, 'recruitmentCategory') || '').trim() || undefined;
+    const supportStaff = String(getCell(row, 'supportStaff') || '').trim() || undefined;
+    const rcMemo = String(getCell(row, 'rcMemo') || '').trim() || undefined;
 
     const warnings: string[] = [];
     if (!fullName) warnings.push('Thiếu Họ tên');
     if (nationality === '国籍不明') warnings.push('Chưa rõ quốc tịch (cần chọn)');
     if (!previousCompany) warnings.push('Thiếu Công ty cũ');
-    if (!paperworkDeadline) warnings.push('Chưa có hạn nộp giấy tờ');
+    if (!resignationDate) warnings.push('退職日未確定');
 
     parsedRows.push({
       id: `resig_${Date.now()}_${r}`,
+      managementCode: managementCode || undefined,
       fullName: fullName || `Chưa rõ tên (Dòng ${r + 1})`,
       nationality,
       previousCompany: previousCompany || 'Chưa rõ công ty cũ',
+      birthDate,
+      joinDate,
       resignationDate,
+      resignationDateRaw: hasTentativeQuestion ? rawResigCell : undefined,
       paperworkDeadline,
       paperworkStatus,
+      recruitmentCategory,
+      supportStaff,
+      rcMemo,
+      gender,
+      residenceCardNumber,
+      visaExpiry,
+      address,
       handoverNotes,
       newJobNeed,
       phone,

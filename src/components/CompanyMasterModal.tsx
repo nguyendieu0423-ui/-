@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { NyukanCompanyMaster, RegisteredSupportOrgMaster } from '../types/crm';
 import {
+  cleanCompanyMasterRecord,
   extractCompanyAndSupportFromTextLocal,
   extractCompanyMasterFromWorkbookLocal,
   workbookBufferToPlainText,
@@ -117,7 +118,7 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
     const cleanCorpNo = companyForm.corporateNumber.replace(/\D/g, '').slice(0, 13);
-    const item: NyukanCompanyMaster = {
+    const item = cleanCompanyMasterRecord({
       id: editingCompanyId || `nyukan_comp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       corporateNumber: cleanCorpNo,
       companyName: companyForm.companyName.trim(),
@@ -128,7 +129,7 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
       aliases,
       sourceFileName: companyForm.sourceFileName,
       updatedAt: new Date().toISOString(),
-    };
+    });
 
     const next = editingCompanyId
       ? companies.map((c) => (c.id === editingCompanyId ? item : c))
@@ -288,7 +289,8 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
       const normHw = (v: unknown) =>
         String(v || '')
           .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-          .replace(/[‐‑–—−ー－]/g, '-')
+          .replace(/[‐‑–—−－]/g, '-')
+          .replace(/(\d|登)\s*ー\s*(\d)/g, '$1-$2')
           .trim();
 
       const mergedCompName = String(aiCompany.companyName || localCompany.companyName || '').trim();
@@ -340,7 +342,7 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
             (mergedCompName && normKey(c.companyName) === normKey(mergedCompName))
         );
         const nowIso = new Date().toISOString();
-        savedCompanyRecord = {
+        savedCompanyRecord = cleanCompanyMasterRecord({
           id:
             existingComp?.id ||
             `nyukan_comp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -353,7 +355,7 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
           aliases: Array.from(new Set([...(existingComp?.aliases || []), ...mergedAliases])),
           sourceFileName: file.name,
           updatedAt: nowIso,
-        };
+        });
         const nextCompanies = existingComp
           ? companies.map((c) => (c.id === existingComp.id ? savedCompanyRecord! : c))
           : [savedCompanyRecord, ...companies];

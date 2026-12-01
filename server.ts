@@ -1734,7 +1734,8 @@ Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin 
       const toHalfWidth = (v: unknown) =>
         String(v || '')
           .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-          .replace(/[‐‑–—−ー－]/g, '-')
+          .replace(/[‐‑–—−－]/g, '-')
+          .replace(/(\d|登)\s*ー\s*(\d)/g, '$1-$2')
           .trim();
 
       const rawExtracted = safeParseGeminiJson<Record<string, Record<string, unknown>>>(response.text, {});
@@ -2282,8 +2283,15 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
 
   app.put('/api/crm/state', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const { candidates, schoolStudents, kyujins, ptPartners, resignations } =
-        req.body ?? {};
+      const {
+        candidates,
+        schoolStudents,
+        kyujins,
+        ptPartners,
+        resignations,
+        nyukanCompanyMasters,
+        nyukanSupportOrgs,
+      } = req.body ?? {};
       if (
         !Array.isArray(candidates) ||
         !Array.isArray(schoolStudents) ||
@@ -2306,6 +2314,12 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
         ptPartners,
         resignations: Array.isArray(resignations)
           ? (resignations as ResignationRecord[])
+          : undefined,
+        nyukanCompanyMasters: Array.isArray(nyukanCompanyMasters)
+          ? nyukanCompanyMasters
+          : undefined,
+        nyukanSupportOrgs: Array.isArray(nyukanSupportOrgs)
+          ? nyukanSupportOrgs
           : undefined,
       });
 

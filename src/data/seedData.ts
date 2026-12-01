@@ -90,6 +90,7 @@ export const PROGRESS_STATUSES = [
   '面談済み',
   '履歴書作成中',
   '企業提案中',
+  '書類選考中',
   '面接調整中',
   '1次面接予定',
   '2次面接予定',
@@ -99,14 +100,17 @@ export const PROGRESS_STATUSES = [
   '入社手続き中',
   '入社済み',
   '保留・連絡待ち',
+  '不合格',
+  '他社内定・支援終了',
+  '辞退・終了（連絡不通）',
   '内定辞退',
   '選考中辞退',
-  '不合格',
   '辞退・終了',
 ];
 
 export const PROPOSED_IN_PROGRESS_STATUSES = [
   '企業提案中',
+  '書類選考中',
   '面接調整中',
   '1次面接予定',
   '2次面接予定',
@@ -120,10 +124,15 @@ export const PROPOSED_NAITEI_STATUSES = [
   '入社済み',
 ];
 
+export const PROPOSED_FAILED_STATUSES = [
+  '不合格',
+];
+
 export const PROPOSED_JITAI_STATUSES = [
+  '他社内定・支援終了',
+  '辞退・終了（連絡不通）',
   '内定辞退',
   '選考中辞退',
-  '不合格',
   '辞退・終了',
 ];
 

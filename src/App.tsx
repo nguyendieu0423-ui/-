@@ -35,11 +35,16 @@ import { GeminiChatbotDrawer } from './components/GeminiChatbotDrawer';
 import { ResignationTab } from './components/ResignationTab';
 import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
-import { findMatchingCandidateForResignation } from './utils/nyukanHelpers';
+import {
+  cleanCompanyMastersList,
+  findMatchingCandidateForResignation,
+  mergePastedResignationsPreservingExisting,
+} from './utils/nyukanHelpers';
 import {
   CRM_I18N,
   getCandidateDisplayName,
   getResignationDisplayName,
+  isInvalidDisplayName,
   readStoredUiLang,
   saveStoredUiLang,
   type UiLang,
@@ -52,6 +57,7 @@ import {
   KAIGO_FACILITY_TYPES,
   PROGRESS_STATUSES,
   PROPOSED_NAITEI_STATUSES,
+  PROPOSED_FAILED_STATUSES,
   PROPOSED_JITAI_STATUSES,
   JLPT_LEVELS,
   CANDIDATE_NATIONALITIES,
@@ -82,9 +88,10 @@ import type {
   SavedRirekishoRecord,
 } from './types/crm';
 import {
-  autoFixCandidatesNationalities,
+  auditCandidatesNationalities,
   buildAnonymousJobPostText,
   buildCandidateAnonJobInviteMessage,
+  buildEigyoFollowUpCopyText,
   buildRirekishoFallbackFromText,
   buildRirekishoStandaloneHtml,
   buildSmartReplyMessages,
@@ -121,10 +128,12 @@ import {
   formatPublicArea,
   generateDeterministicShortJobCode,
   getEffectiveProposedCompany,
+  getEigyoProposalFollowUpDays,
   getInitialRirekishoDraftForCandidate,
   getMissingInfoForCandidate,
   getUrgentFollowUpReason,
   getVisaExpiryBadgeMeta,
+  type CandidateNationalityAuditItem,
   isActualProposedRecord,
   isCleanProposedCompanyOption,
   isStale7DayProposal,
@@ -290,7 +299,7 @@ function readFallbackNyukanCompanies(): NyukanCompanyMaster[] {
     const saved = localStorage.getItem(STORAGE_KEYS.NYUKAN_COMPANIES);
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) return cleanCompanyMastersList(parsed);
     }
   } catch {
     // ignore storage parse errors
@@ -547,6 +556,10 @@ export default function App() {
   const [ptModal, setPtModal] = useState<{
     isNew: boolean;
     data: PtPartner;
+  } | null>(null);
+  const [nationalityAuditModal, setNationalityAuditModal] = useState<{
+    items: CandidateNationalityAuditItem[];
+    selectedIds: string[];
   } | null>(null);
 
   // App View Mode, Auth, Webhook Status & Chatbot State
@@ -1306,10 +1319,17 @@ export default function App() {
 
   const handleResignationStatusChange = useCallback(
     async (record: ResignationRecord, nextStatus: string) => {
+      const nowIso = new Date().toISOString();
+      const prevProtected = Array.isArray(record.manualProtectedFields)
+        ? record.manualProtectedFields
+        : [];
       const updated: ResignationRecord = {
         ...record,
         paperworkStatus: nextStatus as ResignationRecord['paperworkStatus'],
-        updatedAt: new Date().toISOString(),
+        completedAt: nextStatus === 'Hoàn tất' ? record.completedAt || nowIso : '',
+        updatedAt: nowIso,
+        gasProtected: true,
+        manualProtectedFields: Array.from(new Set([...prevProtected, 'paperworkStatus'])),
       };
       setResignations((prev) => prev.map((r) => (r.id === record.id ? updated : r)));
       showToast(
@@ -1321,6 +1341,43 @@ export default function App() {
       if (nextStatus === 'Hoàn tất' && record.googleCalendarEventId) {
         void executeCalendarDelete(record.id, record.googleCalendarEventId, true, 'resignation');
       }
+    },
+    [executeCalendarDelete, showToast, uiLang]
+  );
+
+  const handleMarkResignationsComplete = useCallback(
+    (resignationIds: string[]) => {
+      if (!resignationIds.length) return;
+      const targetSet = new Set(resignationIds);
+      const nowIso = new Date().toISOString();
+      const calDeletes: ResignationRecord[] = [];
+      setResignations((prev) =>
+        prev.map((r) => {
+          if (!targetSet.has(r.id)) return r;
+          if (r.googleCalendarEventId) calDeletes.push(r);
+          const prevProtected = Array.isArray(r.manualProtectedFields)
+            ? r.manualProtectedFields
+            : [];
+          return {
+            ...r,
+            paperworkStatus: 'Hoàn tất',
+            completedAt: r.completedAt || nowIso,
+            updatedAt: nowIso,
+            gasProtected: true,
+            manualProtectedFields: Array.from(new Set([...prevProtected, 'paperworkStatus'])),
+          };
+        })
+      );
+      calDeletes.forEach((rec) => {
+        if (rec.googleCalendarEventId) {
+          void executeCalendarDelete(rec.id, rec.googleCalendarEventId, true, 'resignation');
+        }
+      });
+      showToast(
+        uiLang === 'jp'
+          ? `✅ ${resignationIds.length}名の書類ステータスを『手続完了』に更新しました`
+          : `✅ Đã chuyển ${resignationIds.length} hồ sơ sang trạng thái "Hoàn tất"`
+      );
     },
     [executeCalendarDelete, showToast, uiLang]
   );
@@ -1344,40 +1401,27 @@ export default function App() {
   const handleBulkImportResignations = useCallback(
     (rows: ResignationRecord[]) => {
       if (!rows.length) return;
+      const normalizedIncoming = rows.map((rawRow) =>
+        normalizeAndAutoComputeResignationDates({
+          ...rawRow,
+          nationality: normalizeResignationNationality(rawRow.nationality),
+        })
+      );
+      let addedCount = 0;
+      let updatedCount = 0;
       setResignations((prev) => {
-        const nextList = [...prev];
-        const newEntries: ResignationRecord[] = [];
-        rows.forEach((rawRow) => {
-          const rowWithNat: ResignationRecord = {
-            ...rawRow,
-            nationality: normalizeResignationNationality(rawRow.nationality),
-          };
-          const matchIdx = nextList.findIndex(
-            (item) =>
-              item.id === rowWithNat.id ||
-              (item.fullName.trim().toLowerCase() === rowWithNat.fullName.trim().toLowerCase() &&
-                item.previousCompany.trim().toLowerCase() ===
-                  rowWithNat.previousCompany.trim().toLowerCase())
-          );
-          if (matchIdx >= 0) {
-            nextList[matchIdx] = mergeResignationWithGasProtection(
-              nextList[matchIdx],
-              rowWithNat as ResignationRecord & Record<string, unknown>,
-              gasWriteLocked
-            );
-          } else {
-            newEntries.push(rowWithNat);
-          }
-        });
-        return [...newEntries, ...nextList];
+        const res = mergePastedResignationsPreservingExisting(prev, normalizedIncoming);
+        addedCount = res.addedCount;
+        updatedCount = res.updatedCount;
+        return res.mergedList;
       });
       showToast(
         uiLang === 'jp'
-          ? `✅ Excel/CSVから退職者データ ${rows.length}件を取り込みました`
-          : `✅ Đã nhập ${rows.length} hồ sơ nghỉ việc từ Excel/CSV`
+          ? `✅ 重複防止マージ取込完了（新規 ${addedCount}件 / 既存補完 ${updatedCount}件）`
+          : `✅ Nhập thông minh không trùng lặp (Thêm mới: ${addedCount} / Bổ sung hồ sơ cũ: ${updatedCount})`
       );
     },
-    [gasWriteLocked, showToast, uiLang]
+    [showToast, uiLang]
   );
 
   const handleBulkUpdateResignations = useCallback((updatedRecords: ResignationRecord[]) => {
@@ -1579,8 +1623,39 @@ export default function App() {
           kyujins?: KyujinCompany[];
           ptPartners?: PtPartner[];
           resignations?: ResignationRecord[];
+          nyukanCompanyMasters?: NyukanCompanyMaster[];
+          nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
           pendingWebhookCandidates?: Candidate[];
           storageMode?: string;
+        };
+
+        const mergeCandidateListNonDestructively = (
+          prevList: Candidate[],
+          incomingList: Candidate[]
+        ): Candidate[] => {
+          const prevMap = new Map(prevList.map((c) => [c.id, c]));
+          const seenIds = new Set<string>();
+          const merged = incomingList.map((incRaw) => {
+            const inc = migrateCandidateRecord(incRaw);
+            seenIds.add(inc.id);
+            const cur = prevMap.get(inc.id);
+            if (!cur) return inc;
+            const curTs = cur.updatedAt ? Date.parse(cur.updatedAt) : 0;
+            const incTs = inc.updatedAt ? Date.parse(inc.updatedAt) : 0;
+            if (curTs > incTs) {
+              return cur;
+            }
+            return {
+              ...inc,
+              contactAttemptCount: Math.max(
+                cur.contactAttemptCount || 0,
+                inc.contactAttemptCount || 0
+              ),
+              savedRirekisho: cur.savedRirekisho || inc.savedRirekisho,
+            };
+          });
+          const localOnly = prevList.filter((c) => !seenIds.has(c.id));
+          return [...localOnly, ...merged];
         };
 
         if (
@@ -1588,9 +1663,9 @@ export default function App() {
           Array.isArray(data.candidates)
         ) {
           setCandidates((prev) => {
-            const migrated = data.candidates!.map(migrateCandidateRecord);
+            const nonDestructive = mergeCandidateListNonDestructively(prev, data.candidates!);
             const merged = mergePendingWebhookCandidates(
-              migrated,
+              nonDestructive,
               data.pendingWebhookCandidates
             );
             if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
@@ -1611,11 +1686,11 @@ export default function App() {
           Array.isArray(data.schoolStudents)
         ) {
           setSchoolStudents((prev) => {
-            const migrated = data.schoolStudents!.map(migrateCandidateRecord);
-            const nextJson = JSON.stringify(migrated);
+            const merged = mergeCandidateListNonDestructively(prev, data.schoolStudents!);
+            const nextJson = JSON.stringify(merged);
             if (JSON.stringify(prev) === nextJson) return prev;
             skipNextSqlSaveRef.current = true;
-            return migrated;
+            return merged;
           });
         }
 
@@ -1625,7 +1700,9 @@ export default function App() {
         ) {
           setResignations((prev) => {
             const prevMap = new Map(prev.map((item) => [item.id, item]));
+            const incomingIds = new Set<string>();
             const merged = data.resignations!.map((incoming) => {
+              incomingIds.add(incoming.id);
               const existing = prevMap.get(incoming.id);
               if (
                 existing &&
@@ -1649,8 +1726,51 @@ export default function App() {
                 nationality: normalizeResignationNationality(incoming.nationality),
               });
             });
-            const nextJson = JSON.stringify(merged);
+            const localOnly = prev.filter((item) => !incomingIds.has(item.id));
+            const combined = [...localOnly, ...merged];
+            const nextJson = JSON.stringify(combined);
             if (JSON.stringify(prev) === nextJson) return prev;
+            skipNextSqlSaveRef.current = true;
+            return combined;
+          });
+        }
+
+        if (
+          data.storageMode === 'cloudsql' &&
+          Array.isArray(data.nyukanCompanyMasters) &&
+          data.nyukanCompanyMasters.length > 0
+        ) {
+          setNyukanCompanyMasters((prev) => {
+            const cleanedIncoming = cleanCompanyMastersList(data.nyukanCompanyMasters!);
+            const prevIds = new Set(prev.map((c) => c.id));
+            const incIds = new Set(cleanedIncoming.map((c) => c.id));
+            const merged = [
+              ...prev.filter((c) => !incIds.has(c.id)),
+              ...cleanedIncoming.map((c) => {
+                const existing = prevIds.has(c.id) ? prev.find((x) => x.id === c.id) : undefined;
+                return existing && !c.corporateNumber && existing.corporateNumber
+                  ? { ...c, corporateNumber: existing.corporateNumber }
+                  : c;
+              }),
+            ];
+            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return merged;
+          });
+        }
+
+        if (
+          data.storageMode === 'cloudsql' &&
+          Array.isArray(data.nyukanSupportOrgs) &&
+          data.nyukanSupportOrgs.length > 0
+        ) {
+          setNyukanSupportOrgs((prev) => {
+            const incIds = new Set(data.nyukanSupportOrgs!.map((s) => s.id));
+            const merged = [
+              ...prev.filter((s) => !incIds.has(s.id)),
+              ...data.nyukanSupportOrgs!,
+            ];
+            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
             skipNextSqlSaveRef.current = true;
             return merged;
           });
@@ -1705,6 +1825,8 @@ export default function App() {
           kyujins?: KyujinCompany[];
           ptPartners?: PtPartner[];
           resignations?: ResignationRecord[];
+          nyukanCompanyMasters?: NyukanCompanyMaster[];
+          nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
           pendingWebhookCandidates?: Candidate[];
           hasExistingData?: boolean;
         };
@@ -1761,6 +1883,12 @@ export default function App() {
               )
             );
           }
+          if (Array.isArray(data.nyukanCompanyMasters) && data.nyukanCompanyMasters.length > 0) {
+            setNyukanCompanyMasters(cleanCompanyMastersList(data.nyukanCompanyMasters));
+          }
+          if (Array.isArray(data.nyukanSupportOrgs) && data.nyukanSupportOrgs.length > 0) {
+            setNyukanSupportOrgs(data.nyukanSupportOrgs);
+          }
         } else {
           const seedCandidates = mergePendingWebhookCandidates(
             readFallbackCandidates(),
@@ -1770,6 +1898,8 @@ export default function App() {
           const seedKyujins = readFallbackKyujins();
           const seedPt = readFallbackPtPartners();
           const seedResignations = readFallbackResignations();
+          const seedNyukanCompanies = cleanCompanyMastersList(readFallbackNyukanCompanies());
+          const seedNyukanSupportOrgs = readFallbackNyukanSupportOrgs();
 
           skipNextSqlSaveRef.current = true;
           setCandidates(seedCandidates);
@@ -1777,6 +1907,8 @@ export default function App() {
           setKyujins(seedKyujins);
           setPtPartners(seedPt);
           setResignations(seedResignations);
+          setNyukanCompanyMasters(seedNyukanCompanies);
+          setNyukanSupportOrgs(seedNyukanSupportOrgs);
 
           await fetch('/api/crm/state', {
             method: 'PUT',
@@ -1790,6 +1922,8 @@ export default function App() {
               kyujins: seedKyujins,
               ptPartners: seedPt,
               resignations: seedResignations,
+              nyukanCompanyMasters: seedNyukanCompanies,
+              nyukanSupportOrgs: seedNyukanSupportOrgs,
             }),
           });
         }
@@ -1852,6 +1986,8 @@ export default function App() {
             kyujins,
             ptPartners,
             resignations,
+            nyukanCompanyMasters,
+            nyukanSupportOrgs,
           }),
         });
       } catch {
@@ -1865,7 +2001,17 @@ export default function App() {
         sqlSyncTimerRef.current = null;
       }
     };
-  }, [authStatus, authUser, candidates, schoolStudents, kyujins, ptPartners, resignations]);
+  }, [
+    authStatus,
+    authUser,
+    candidates,
+    schoolStudents,
+    kyujins,
+    ptPartners,
+    resignations,
+    nyukanCompanyMasters,
+    nyukanSupportOrgs,
+  ]);
 
   // Hydrate any offloaded CV / portrait photo payloads stored in IndexedDB on startup
   useEffect(() => {
@@ -2852,6 +2998,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             ...r,
             nationality: normalizeResignationNationality(r.nationality),
           })),
+          nyukanCompanyMasters,
+          nyukanSupportOrgs,
         }),
       });
       showToast('☁️ Google Apps Scriptへデータを送信しました');
@@ -3045,7 +3193,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         Array.isArray((parsed as { nyukanCompanyMasters?: unknown[] }).nyukanCompanyMasters)
       ) {
         setNyukanCompanyMasters(
-          (parsed as { nyukanCompanyMasters: NyukanCompanyMaster[] }).nyukanCompanyMasters
+          cleanCompanyMastersList(
+            (parsed as { nyukanCompanyMasters: NyukanCompanyMaster[] }).nyukanCompanyMasters
+          )
         );
       }
 
@@ -3170,11 +3320,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       all: allProposedPeople.length,
       in_progress: 0,
       naitei: 0,
+      failed: 0,
       jitai: 0,
       jitaiBreakdown: {
         内定辞退: 0,
         選考中辞退: 0,
-        不合格: 0,
+        '他社内定・支援終了': 0,
+        '辞退・終了（連絡不通）': 0,
         '辞退・終了': 0,
       },
     };
@@ -3185,7 +3337,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         const st = String(p.progressStatus || '').trim();
         if (st === '内定辞退') counts.jitaiBreakdown['内定辞退'] += 1;
         else if (st === '選考中辞退') counts.jitaiBreakdown['選考中辞退'] += 1;
-        else if (st === '不合格') counts.jitaiBreakdown['不合格'] += 1;
+        else if (st === '他社内定・支援終了') counts.jitaiBreakdown['他社内定・支援終了'] += 1;
+        else if (st === '辞退・終了（連絡不通）')
+          counts.jitaiBreakdown['辞退・終了（連絡不通）'] += 1;
         else counts.jitaiBreakdown['辞退・終了'] += 1;
       }
     });
@@ -3424,10 +3578,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       });
 
     // 0c. Stale proposed candidates (> 7 days in 企業提案中 / 面接待ち)
+    const staleProposedIds = new Set<string>();
     allPeopleCombined
       .filter((p) => isStale7DayProposal(p))
       .slice(0, 5)
       .forEach((p) => {
+        staleProposedIds.add(p.id);
         const displayName = getCandidateDisplayName(p, uiLang);
         const comp = getEffectiveProposedCompany(p) || '-';
         items.push({
@@ -3441,6 +3597,25 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           urgency: 'critical',
           targetTab: 'proposed',
           entityId: p.id,
+        });
+      });
+
+    // 0d. Eigyo proposal follow-up (> 3 days in 企業提案中 / 書類選考中 / 面接調整中 / 結果待ち)
+    allPeopleCombined
+      .map((p) => ({ person: p, days: getEigyoProposalFollowUpDays(p, todayYmd) }))
+      .filter(({ person, days }) => days > 0 && !staleProposedIds.has(person.id))
+      .slice(0, 5)
+      .forEach(({ person, days }) => {
+        const displayName = getCandidateDisplayName(person, uiLang);
+        const comp = getEffectiveProposedCompany(person) || '-';
+        items.push({
+          id: `focus_eigyo_${person.id}`,
+          category: 'eigyo_proposal_followup',
+          title: dfLabels.eigyoFollowup(days, displayName),
+          subtitle: `${comp} · ${person.progressStatus || ''} (${person.proposalDate || person.interviewDate || person.lastContactDate || '-'})`,
+          urgency: days >= 7 ? 'critical' : 'warning',
+          targetTab: 'proposed',
+          entityId: person.id,
         });
       });
 
@@ -3747,7 +3922,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         if (proposedStageFilter === 'jitai' && jitaiSubFilter !== 'all') {
           const st = String(p.progressStatus || '').trim();
           if (jitaiSubFilter === '辞退・終了') {
-            if (['内定辞退', '選考中辞退', '不合格'].includes(st)) return false;
+            if (
+              [
+                '内定辞退',
+                '選考中辞退',
+                '他社内定・支援終了',
+                '辞退・終了（連絡不通）',
+                '不合格',
+              ].includes(st)
+            ) {
+              return false;
+            }
           } else if (st !== jitaiSubFilter) {
             return false;
           }
@@ -3961,15 +4146,40 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
       now.getDate()
     ).padStart(2, '0')}`;
+    const nowIso = now.toISOString();
+    const nextAttemptCount = (person.contactAttemptCount || 0) + 1;
     const updater = (list: Candidate[]) =>
-      list.map((p) => (p.id === person.id ? { ...p, lastContactDate: todayIso } : p));
+      list.map((p) =>
+        p.id === person.id
+          ? {
+              ...p,
+              lastContactDate: todayIso,
+              contactAttemptCount: (p.contactAttemptCount || 0) + 1,
+              updatedAt: nowIso,
+            }
+          : p
+      );
     if (isSchool) setSchoolStudents(updater);
     else setCandidates(updater);
-    showToast(t.toasts.contactedUpdated(getCandidateDisplayName(person, uiLang), todayIso));
+    if (
+      nextAttemptCount >= 3 &&
+      ![...PROPOSED_NAITEI_STATUSES, ...PROPOSED_JITAI_STATUSES].includes(
+        person.progressStatus || ''
+      )
+    ) {
+      showToast(
+        uiLang === 'jp'
+          ? `📵 ${getCandidateDisplayName(person, uiLang)} さんは ${nextAttemptCount}回目の連絡です — 「辞退・終了（連絡不通）」への切替＆終了案内送信が可能になりました`
+          : `📵 ${getCandidateDisplayName(person, uiLang)} đã liên hệ ${nextAttemptCount} lần — Có thể chuyển sang "辞退・終了（連絡不通）" và gửi tin nhắn kết thúc`
+      );
+    } else {
+      showToast(t.toasts.contactedUpdated(getCandidateDisplayName(person, uiLang), todayIso));
+    }
   };
 
   const handleQuickStatusChange = (personId: string, isSchool: boolean, newStatus: string) => {
     const todayIso = getJstTodayYmd();
+    const nowIso = new Date().toISOString();
     const updater = (list: Candidate[]) =>
       list.map((p) =>
         p.id === personId
@@ -3977,8 +4187,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               ...p,
               progressStatus: newStatus,
               proposalDate:
-                newStatus === '企業提案中' && !p.proposalDate ? todayIso : p.proposalDate,
+                ['企業提案中', '書類選考中'].includes(newStatus) && !p.proposalDate
+                  ? todayIso
+                  : p.proposalDate,
               lastContactDate: todayIso,
+              updatedAt: nowIso,
             }
           : p
       );
@@ -4005,7 +4218,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       });
       return;
     }
-    if (PROPOSED_JITAI_STATUSES.includes(newStatus)) {
+    if (PROPOSED_JITAI_STATUSES.includes(newStatus) || PROPOSED_FAILED_STATUSES.includes(newStatus)) {
       setJitaiPromptModal({
         personId: person.id,
         isSchool,
@@ -4021,6 +4234,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const handleConfirmNaiteiPrompt = () => {
     if (!naiteiPromptModal) return;
     const todayIso = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
     const {
       personId,
       isSchool,
@@ -4045,6 +4259,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           expectedJoinDate: expectedJoinDate.trim(),
           visaSubmissionDeadline: visaSubmissionDeadline.trim(),
           lastContactDate: todayIso,
+          updatedAt: nowIso,
           memo: p.memo ? `${noteLine}\n${p.memo}` : noteLine,
         };
       });
@@ -4057,6 +4272,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const handleConfirmJitaiPrompt = () => {
     if (!jitaiPromptModal) return;
     const todayIso = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
     const { personId, isSchool, targetStatus, reason } = jitaiPromptModal;
     const cleanReason = reason.trim();
     const noteLine = `[${todayIso} ${targetStatus}] ${
@@ -4071,6 +4287,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           progressStatus: targetStatus,
           declineReason: cleanReason || p.declineReason || targetStatus,
           lastContactDate: todayIso,
+          updatedAt: nowIso,
           memo: p.memo ? `${noteLine}\n${p.memo}` : noteLine,
         };
       });
@@ -4325,11 +4542,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         : base.jlpt || extractedJlpt || '要確認';
     const normalizedExtractedNat = normalizeCandidateNationality(extracted.nationality);
 
+    const cleanIncomingFb = !isInvalidDisplayName(extracted.fbName) ? extracted.fbName : '';
+    const cleanBaseFb = !isInvalidDisplayName(base.fbName) ? base.fbName : '';
+
     return {
       ...base,
       channel: extracted.channel || base.channel,
       name: shouldReplaceName ? extracted.name! : base.name,
-      fbName: extracted.fbName || base.fbName,
+      fbName: cleanIncomingFb || cleanBaseFb,
       fbProfileUrl: extracted.fbProfileUrl || extracted.fbUrl || base.fbProfileUrl,
       nationality: normalizedExtractedNat || base.nationality,
       gender: extracted.gender || base.gender,
@@ -4354,6 +4574,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       progressStatus: extracted.progressStatus || base.progressStatus,
       proposedCompany: extracted.proposedCompany || base.proposedCompany,
       lastContactDate: extracted.lastContactDate || base.lastContactDate || todayIso,
+      updatedAt: new Date().toISOString(),
       negotiationLog: incomingLog
         ? base.negotiationLog && !base.negotiationLog.includes(incomingLog)
           ? `${base.negotiationLog}\n\n${incomingLog}`
@@ -4824,6 +5045,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           showToast('⚠️ Không tìm thấy ứng viên cần cập nhật');
           return;
         }
+        const prevStatus = String(existingTarget.progressStatus || '').trim();
+        const wasClosedOrFailed = [
+          ...PROPOSED_JITAI_STATUSES,
+          ...PROPOSED_FAILED_STATUSES,
+        ].includes(prevStatus);
         const mergedTarget = mergeExtractedCandidateData(
           { ...existingTarget, channel: fbChatChannel || existingTarget.channel },
           extracted,
@@ -4856,13 +5082,44 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               ? `🔄 ${formatFriendlyAiError(lastAiErr, uiLang)} — Đã cập nhật hồ sơ bằng bộ đọc cục bộ!`
               : '🔄 Đã cập nhật bằng bộ lọc cục bộ & bảo toàn 100% nguyên văn!'
         );
+        if (wasClosedOrFailed && mergedTarget.progressStatus === prevStatus) {
+          const dispName = getCandidateDisplayName(mergedTarget, uiLang);
+          setConfirmDialog({
+            title:
+              uiLang === 'jp'
+                ? 'ステータスを「ヒアリング中」へ戻しますか？'
+                : 'Khôi phục trạng thái về「ヒアリング中」?',
+            message:
+              uiLang === 'jp'
+                ? `${dispName} さんは現在「${prevStatus}」ですが、新しいチャット内容が追加されました。再対応として「ヒアリング中」に戻しますか？`
+                : `${dispName} hiện đang ở trạng thái "${prevStatus}" và vừa có cập nhật chat mới. Chuyển lại sang「ヒアリング中」để tư vấn tiếp?`,
+            confirmLabel: uiLang === 'jp' ? 'ヒアリング中に戻す' : 'Chuyển về ヒアリング中',
+            cancelLabel: uiLang === 'jp' ? '今のまま維持' : 'Giữ nguyên',
+            tone: 'accent',
+            onConfirm: () => {
+              const nowIso = new Date().toISOString();
+              const applyReopen = (list: Candidate[]) =>
+                list.map((c) =>
+                  c.id === mergedTarget.id
+                    ? { ...c, progressStatus: 'ヒアリング中', updatedAt: nowIso }
+                    : c
+                );
+              if (targetIsSchool) setSchoolStudents(applyReopen);
+              else setCandidates(applyReopen);
+              setConfirmDialog(null);
+              showToast(t.toasts.statusUpdated('ヒアリング中'));
+            },
+          });
+        }
         return;
       }
 
       const todayIso = getJstTodayYmd();
+      const validFbName = !isInvalidDisplayName(extracted.fbName) ? extracted.fbName || '' : '';
+      const validLegalName = !isInvalidDisplayName(extracted.name) ? extracted.name || '' : '';
       const missingNamePrefix =
-        !extracted.name && extracted.fbName
-          ? `[Chưa có họ tên khai sinh — tạm hiển thị theo tên FB: ${extracted.fbName}]\n`
+        !validLegalName && validFbName
+          ? `[Chưa có họ tên khai sinh — tạm hiển thị theo tên FB: ${validFbName}]\n`
           : '';
       const rawArchive = `[${todayIso} Nguyên văn đoạn chat]\n${missingNamePrefix}${raw}`;
       const fullNegLog =
@@ -4872,8 +5129,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
       const newPerson: Candidate = {
         id: `cand_${Date.now()}`,
-        name: extracted.name || extracted.fbName || 'Ứng viên FB (chưa rõ tên)',
-        fbName: extracted.fbName || '',
+        name: validLegalName || validFbName || 'Ứng viên FB (chưa rõ tên)',
+        fbName: validFbName,
         fbProfileUrl: extracted.fbProfileUrl || '',
         channel: fbChatChannel,
         nationality: normalizeCandidateNationality(extracted.nationality) || '国籍不明',
@@ -4899,6 +5156,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         mendanDate: extracted.mendanDate || '',
         interviewDate: extracted.interviewDate || '',
         lastContactDate: extracted.lastContactDate || todayIso,
+        updatedAt: new Date().toISOString(),
         negotiationLog: fullNegLog,
         memo: String(extracted.memoLine || rawArchive || '').trim(),
       };
@@ -4995,13 +5253,54 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     );
   };
 
-  const handleBulkAutoFixCandidateNationalities = () => {
-    const fixedCand = autoFixCandidatesNationalities(candidates);
-    const fixedStu = autoFixCandidatesNationalities(schoolStudents);
-    const totalChanged = fixedCand.changedCount + fixedStu.changedCount;
-    if (fixedCand.changedCount > 0) setCandidates(fixedCand.updated);
-    if (fixedStu.changedCount > 0) setSchoolStudents(fixedStu.updated);
-    showToast(t.autoFixNatToast(totalChanged));
+  const handleOpenCandidateNationalityAudit = () => {
+    const items = auditCandidatesNationalities(allPeopleCombined);
+    if (items.length === 0) {
+      showToast(
+        uiLang === 'jp'
+          ? '✅ 国籍の確認・修正が必要な候補者はいません'
+          : '✅ Không phát hiện hồ sơ ứng viên nào cần chỉnh sửa quốc tịch'
+      );
+      return;
+    }
+    setNationalityAuditModal({
+      items,
+      selectedIds: items.map((i) => i.id),
+    });
+  };
+
+  const handleConfirmCandidateNationalityAudit = () => {
+    if (!nationalityAuditModal) return;
+    const selectedSet = new Set(nationalityAuditModal.selectedIds);
+    const fixMap = new Map(
+      nationalityAuditModal.items
+        .filter((i) => selectedSet.has(i.id))
+        .map((i) => [i.id, i.suggestedNationality])
+    );
+    if (fixMap.size === 0) {
+      setNationalityAuditModal(null);
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const applyFixes = (list: Candidate[]) =>
+      list.map((c) => {
+        const nextNat = fixMap.get(c.id);
+        if (!nextNat) return c;
+        const prevProtected = Array.isArray(c.manualProtectedFields)
+          ? c.manualProtectedFields
+          : [];
+        return {
+          ...c,
+          nationality: nextNat,
+          nationalityManuallyEdited: true,
+          updatedAt: nowIso,
+          manualProtectedFields: Array.from(new Set([...prevProtected, 'nationality'])),
+        };
+      });
+    setCandidates(applyFixes);
+    setSchoolStudents(applyFixes);
+    setNationalityAuditModal(null);
+    showToast(t.autoFixNatToast(fixMap.size));
   };
 
   const handleDataCleanupAndReclassify = () => {
@@ -5124,6 +5423,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     const savedPerson: Candidate = {
       ...data,
       name: effectiveName,
+      fbName: isInvalidDisplayName(data.fbName) ? '' : String(data.fbName || '').trim(),
       kintoneId: finalKintoneId,
       ptPartnerName: nextChannelValue === 'pt' ? trimmedPtPartner : data.ptPartnerName,
       proposalDate: finalProposalDate,
@@ -5132,6 +5432,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       channel: nextChannelValue,
       channelManuallyEdited: channelChangedByUser ? true : data.channelManuallyEdited,
       _isSchool: isSchoolTarget,
+      updatedAt: new Date().toISOString(),
     };
 
     if (nextChannelValue === 'pt' && trimmedPtPartner) {
@@ -6062,7 +6363,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               <span className="text-base font-semibold tracking-tight text-[#0F172A]">
                 {displayName}
               </span>
-              {person.fbName && person.fbName !== displayName && (
+              {person.fbName && !isInvalidDisplayName(person.fbName) && person.fbName !== displayName && (
                 <span className="font-mono text-[11px] font-medium text-sky-700">
                   FB: {person.fbName}
                 </span>
@@ -6109,6 +6410,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     {t.lastContactPrefix} {person.lastContactDate}
                   </span>
                 )
+              )}
+              {(person.contactAttemptCount || 0) > 0 && (
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                    (person.contactAttemptCount || 0) >= 3
+                      ? 'border-rose-300 bg-rose-50 text-rose-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  📞 {person.contactAttemptCount}
+                  {uiLang === 'jp' ? '回連絡済' : ' lần liên hệ'}
+                </span>
               )}
               {proposedComp && (
                 <span
@@ -6161,6 +6474,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     ? 'border border-orange-300 bg-orange-50 text-orange-800'
                     : PROPOSED_NAITEI_STATUSES.includes(person.progressStatus || '')
                     ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : PROPOSED_FAILED_STATUSES.includes(person.progressStatus || '')
+                    ? 'border border-violet-200 bg-violet-50 text-violet-800'
                     : PROPOSED_JITAI_STATUSES.includes(person.progressStatus || '')
                     ? 'border border-rose-200 bg-rose-50 text-rose-700'
                     : 'text-emerald-700'
@@ -6181,6 +6496,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   ? 'border-orange-300 bg-orange-50 text-orange-800'
                   : PROPOSED_NAITEI_STATUSES.includes(person.progressStatus || '')
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : PROPOSED_FAILED_STATUSES.includes(person.progressStatus || '')
+                  ? 'border-violet-200 bg-violet-50 text-violet-800'
                   : PROPOSED_JITAI_STATUSES.includes(person.progressStatus || '')
                   ? 'border-rose-200 bg-rose-50 text-rose-700'
                   : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
@@ -6204,6 +6521,45 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             >
               {isContactedToday ? t.contactedTodayBtn : t.markContactedTodayBtn}
             </button>
+
+            {(person.contactAttemptCount || 0) >= 3 &&
+              ![...PROPOSED_NAITEI_STATUSES, ...PROPOSED_JITAI_STATUSES].includes(
+                person.progressStatus || ''
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleQuickStatusChange(person.id, isSchool, '辞退・終了（連絡不通）');
+                    setReplyModal({ person, scenario: 'no_response_close' });
+                  }}
+                  className="rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {uiLang === 'jp'
+                    ? '📵 連絡不通・終了＆案内文'
+                    : '📵 Đóng mất liên lạc & Gửi tin'}
+                </button>
+              )}
+
+            {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(
+              person.progressStatus || ''
+            ) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafely(buildEigyoFollowUpCopyText(person, uiLang));
+                  showToast(
+                    ok
+                      ? uiLang === 'jp'
+                        ? '📋 営業確認メッセージをコピーしました！'
+                        : '📋 Đã sao chép tin nhắn hỏi tiến độ Eigyo!'
+                      : t.toasts.copyFailed
+                  );
+                }}
+                className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {uiLang === 'jp' ? '📋 営業確認コピー' : '📋 Copy hỏi Eigyo'}
+              </button>
+            )}
 
             <button
               type="button"
@@ -6357,7 +6713,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               {t.cardLabels.fbName}
             </div>
             <div className="mt-0.5 break-words text-xs font-medium text-[#0F172A]">
-              {person.fbName || displayName}
+              {(!isInvalidDisplayName(person.fbName) ? person.fbName : '') || displayName}
             </div>
           </div>
           <div>
@@ -7428,7 +7784,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                     <button
                       type="button"
-                      onClick={handleBulkAutoFixCandidateNationalities}
+                      onClick={handleOpenCandidateNationalityAudit}
                       className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -7622,6 +7978,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               activeClass: 'bg-[#16A34A] text-white',
                             },
                             {
+                              id: 'failed',
+                              label: `${t.proposedGroups.failed} (${proposedStageCounts.failed})`,
+                              activeClass: 'bg-violet-600 text-white',
+                            },
+                            {
                               id: 'jitai',
                               label: `${t.proposedGroups.jitai} (${proposedStageCounts.jitai})`,
                               activeClass: 'bg-rose-600 text-white',
@@ -7675,8 +8036,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                 tone: 'amber',
                               },
                               {
-                                id: '不合格',
-                                label: `${t.jitaiSub.fail} (${proposedStageCounts.jitaiBreakdown['不合格']})`,
+                                id: '他社内定・支援終了',
+                                label: `${t.jitaiSub.otherAccepted} (${proposedStageCounts.jitaiBreakdown['他社内定・支援終了']})`,
+                                tone: 'rose',
+                              },
+                              {
+                                id: '辞退・終了（連絡不通）',
+                                label: `${t.jitaiSub.noResponseClose} (${proposedStageCounts.jitaiBreakdown['辞退・終了（連絡不通）']})`,
                                 tone: 'rose',
                               },
                               ...(proposedStageCounts.jitaiBreakdown['辞退・終了'] > 0
@@ -7744,6 +8110,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           const st = person.progressStatus || '新規相談';
                           const isNaiteiJitai = st === '内定辞退';
                           const isNaitei = PROPOSED_NAITEI_STATUSES.includes(st);
+                          const isFailed = PROPOSED_FAILED_STATUSES.includes(st);
                           const isJitai = PROPOSED_JITAI_STATUSES.includes(st);
                           const rawNote =
                             extractDeclineReason(person) ||
@@ -7909,6 +8276,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                       ? 'border-orange-300 bg-orange-50 text-orange-800'
                                       : isNaitei
                                       ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                      : isFailed
+                                      ? 'border-violet-200 bg-violet-50 text-violet-800'
                                       : isJitai
                                       ? 'border-rose-200 bg-rose-50 text-rose-700'
                                       : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
@@ -7960,6 +8329,58 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     {firstNoteLine}
                                   </span>
                                   <div className="flex items-center gap-1 shrink-0">
+                                    {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st) && (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const ok = await copyTextSafely(
+                                            buildEigyoFollowUpCopyText(person, uiLang)
+                                          );
+                                          showToast(
+                                            ok
+                                              ? uiLang === 'jp'
+                                                ? '📋 営業確認メッセージをコピーしました！'
+                                                : '📋 Đã sao chép tin nhắn hỏi tiến độ Eigyo!'
+                                              : t.toasts.copyFailed
+                                          );
+                                        }}
+                                        title={
+                                          uiLang === 'jp'
+                                            ? '営業確認メッセージをコピー'
+                                            : 'Copy tin nhắn hỏi tiến độ Eigyo'
+                                        }
+                                        className="rounded border border-sky-300 bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                      >
+                                        {uiLang === 'jp' ? '📋 営業確認' : '📋 Eigyo'}
+                                      </button>
+                                    )}
+                                    {(person.contactAttemptCount || 0) >= 3 &&
+                                      ![...PROPOSED_NAITEI_STATUSES, ...PROPOSED_JITAI_STATUSES].includes(
+                                        st
+                                      ) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            handleQuickStatusChange(
+                                              person.id,
+                                              isSchool,
+                                              '辞退・終了（連絡不通）'
+                                            );
+                                            setReplyModal({
+                                              person,
+                                              scenario: 'no_response_close',
+                                            });
+                                          }}
+                                          title={
+                                            uiLang === 'jp'
+                                              ? `${person.contactAttemptCount}回連絡済・連絡不通へ切替`
+                                              : `Đã liên hệ ${person.contactAttemptCount} lần — Đóng mất liên lạc`
+                                          }
+                                          className="rounded border border-rose-300 bg-rose-50 px-1.5 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
+                                        >
+                                          📵 {person.contactAttemptCount}
+                                        </button>
+                                      )}
                                     {person.savedRirekisho?.draft && (
                                       <button
                                         type="button"
@@ -8897,6 +9318,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 onStatusChange={handleResignationStatusChange}
                 onBulkImport={handleBulkImportResignations}
                 onBulkUpdateRecords={handleBulkUpdateResignations}
+                onMarkResignationComplete={handleMarkResignationsComplete}
                 onSyncCalendarSingle={handleSyncResignationCalendarSingle}
                 onSyncCalendarBulk={handleBulkSyncResignationsCalendar}
                 onConvertToCandidate={handleConvertResignationToCandidate}
@@ -9202,6 +9624,59 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   .sort((a, b) => b.total - a.total);
                 const totalSlotsSafe = kyujinStats.totalSlots || 1;
 
+                // 退職者分析レポート
+                const resigTotal = resignations.length;
+                const resigCompleted = resignations.filter(
+                  (r) => r.paperworkStatus === 'Hoàn tất'
+                ).length;
+                const resigCompletionRate =
+                  resigTotal > 0 ? Math.round((resigCompleted / resigTotal) * 100) : 0;
+                const resigConvertedCount = resignations.filter(
+                  (r) =>
+                    Boolean(r.convertedCandidateId) ||
+                    Boolean(findMatchingCandidateForResignation(r, allPeopleCombined))
+                ).length;
+                const resigConversionRate =
+                  resigTotal > 0 ? Math.round((resigConvertedCount / resigTotal) * 100) : 0;
+                const resigMonthMap: Record<string, number> = {};
+                const resigCompanyMap: Record<string, number> = {};
+                const resigIndustryMap: Record<string, number> = {};
+                const resigNatMap: Record<string, number> = {};
+                resignations.forEach((r) => {
+                  const ym = /^\d{4}-\d{2}/.test(String(r.resignationDate || ''))
+                    ? String(r.resignationDate).slice(0, 7)
+                    : uiLang === 'jp'
+                    ? '退職日未定'
+                    : 'Chưa rõ ngày';
+                  resigMonthMap[ym] = (resigMonthMap[ym] || 0) + 1;
+                  const comp =
+                    getResignationCompanyLabel(r.previousCompany, uiLang) ||
+                    (uiLang === 'jp' ? '企業未設定' : 'Chưa rõ công ty');
+                  resigCompanyMap[comp] = (resigCompanyMap[comp] || 0) + 1;
+                  const ind =
+                    String(r.industry || '').trim() ||
+                    (uiLang === 'jp' ? '未設定' : 'Chưa rõ');
+                  resigIndustryMap[ind] = (resigIndustryMap[ind] || 0) + 1;
+                  const nat =
+                    normalizeResignationNationality(r.nationality) || '国籍不明';
+                  resigNatMap[nat] = (resigNatMap[nat] || 0) + 1;
+                });
+                const resigMonthRows = Object.entries(resigMonthMap)
+                  .map(([ym, count]) => ({ ym, count }))
+                  .sort((a, b) => b.ym.localeCompare(a.ym))
+                  .slice(0, 8);
+                const resigCompanyRows = Object.entries(resigCompanyMap)
+                  .map(([company, count]) => ({ company, count }))
+                  .sort((a, b) => b.count - a.count)
+                  .slice(0, 8);
+                const resigIndustryRows = Object.entries(resigIndustryMap)
+                  .map(([industry, count]) => ({ industry, count }))
+                  .sort((a, b) => b.count - a.count)
+                  .slice(0, 8);
+                const resigNatRows = Object.entries(resigNatMap)
+                  .map(([nat, count]) => ({ nat, count }))
+                  .sort((a, b) => b.count - a.count);
+
                 const handleCopyBossReport = async () => {
                   const todayStr = getJstTodayYmd();
                   const channelLines = channelBreakdown
@@ -9210,6 +9685,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   const pipeLines = statusChartRows
                     .map((r) => `  - ${r.status}: ${r.count}${t.report.peopleUnit} (${r.pct}%)`)
                     .join('\n');
+                  const resigTopCompanies = resigCompanyRows
+                    .slice(0, 4)
+                    .map((c) => `${c.company}: ${c.count}${t.report.peopleUnit}`)
+                    .join(' / ');
                   const summaryText =
                     uiLang === 'jp'
                       ? [
@@ -9217,27 +9696,33 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           `■ 総登録人材: ${allPeopleCombined.length}名`,
                           `■ 企業提案済み・選考中: ${allProposedPeople.length}名（内定・入社準備: ${naiteiActiveCount}名 / 進行中: ${proposedStageCounts.in_progress}名）`,
                           `■ 保有求人: ${kyujinStats.totalCompanies}社・${kyujinStats.totalSlots}枠（募集中: ${kyujinStats.openSlots}枠）`,
-                          `■ 退職者サポート: ${resignations.length}名（期限注意: ${resignationAlerts.length}名）`,
+                          `■ 退職者サポート: ${resigTotal}名（手続完了: ${resigCompleted}名・${resigCompletionRate}% / 求職者転換: ${resigConvertedCount}名・${resigConversionRate}% / 期限注意: ${resignationAlerts.length}名）`,
+                          resigTopCompanies ? `  └ 主な退職元企業: ${resigTopCompanies}` : '',
                           ``,
                           `【流入チャネル内訳 (計 ${channelSum}名)】`,
                           channelLines,
                           ``,
                           `【選考パイプライン (6段階)】`,
                           pipeLines,
-                        ].join('\n')
+                        ]
+                          .filter(Boolean)
+                          .join('\n')
                       : [
                           `【BÁO CÁO TÓM TẮT TUYỂN DỤNG TOKUTEI (${todayStr})】`,
                           `■ Tổng số ứng viên: ${allPeopleCombined.length} người`,
                           `■ Đã tiến cử / Đang tuyển: ${allProposedPeople.length} người (Naitei / Nhập công ty: ${naiteiActiveCount} người · Đang xử lý: ${proposedStageCounts.in_progress} người)`,
                           `■ Kho đơn hàng Kyujin: ${kyujinStats.totalCompanies} công ty · ${kyujinStats.totalSlots} vị trí (Đang mở: ${kyujinStats.openSlots})`,
-                          `■ Hỗ trợ nghỉ việc: ${resignations.length} hồ sơ (Cần chú ý hạn: ${resignationAlerts.length})`,
+                          `■ Hỗ trợ nghỉ việc: ${resigTotal} hồ sơ (Hoàn tất giấy tờ: ${resigCompleted} [${resigCompletionRate}%] · Chuyển sang ứng viên: ${resigConvertedCount} [${resigConversionRate}%] · Sắp đến hạn: ${resignationAlerts.length})`,
+                          resigTopCompanies ? `  └ Công ty cũ nhiều nhất: ${resigTopCompanies}` : '',
                           ``,
                           `【Cơ cấu nguồn ứng viên (Tổng ${channelSum} người)】`,
                           channelLines,
                           ``,
                           `【Phễu tiến độ tuyển chọn (6 giai đoạn)】`,
                           pipeLines,
-                        ].join('\n');
+                        ]
+                          .filter(Boolean)
+                          .join('\n');
                   const ok = await copyTextSafely(summaryText);
                   showToast(ok ? t.report.copiedBossSummaryToast : t.toasts.copyFailed);
                 };
@@ -9605,6 +10090,141 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                 </div>
                               );
                             })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 退職者分析レポート (Resignation Analytics) */}
+                    <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '📊 退職者分析レポート（届出進捗・求職者転換率）'
+                              : '📊 Báo cáo phân tích Người nghỉ việc (Tiến độ Nyukan & Tỉ lệ chuyển ứng viên)'}
+                          </h3>
+                          <p className="text-[11px] text-[#64748B]">
+                            {uiLang === 'jp'
+                              ? '退職者管理の総数・書類手続完了率・転職支援への転換状況を自動集計'
+                              : 'Tự động tổng hợp số lượng, tỉ lệ hoàn tất giấy tờ và tỉ lệ chuyển sang tư vấn việc làm mới'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('resignation')}
+                          className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] cursor-pointer"
+                        >
+                          {uiLang === 'jp' ? '退職者管理を開く →' : 'Mở Tab Nghỉ việc →'}
+                        </button>
+                      </div>
+
+                      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                          <div className="font-mono text-[10px] font-semibold uppercase text-[#64748B]">
+                            {uiLang === 'jp' ? '退職者総数' : 'Tổng người nghỉ việc'}
+                          </div>
+                          <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
+                            {resigTotal} {t.report.peopleUnit}
+                          </div>
+                        </div>
+                        <div className="rounded-md border border-emerald-200 bg-emerald-50/70 p-3">
+                          <div className="font-mono text-[10px] font-semibold uppercase text-emerald-700">
+                            {uiLang === 'jp' ? '書類手続完了率' : 'Tỉ lệ hoàn tất giấy tờ'}
+                          </div>
+                          <div className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                            {resigCompletionRate}%
+                          </div>
+                          <div className="text-[11px] text-emerald-800 tabular-nums">
+                            {resigCompleted}/{resigTotal} {uiLang === 'jp' ? '完了' : 'hoàn tất'}
+                          </div>
+                        </div>
+                        <div className="rounded-md border border-sky-200 bg-sky-50/70 p-3">
+                          <div className="font-mono text-[10px] font-semibold uppercase text-sky-700">
+                            {uiLang === 'jp' ? '求職者転換率' : 'Tỉ lệ chuyển thành Ứng viên'}
+                          </div>
+                          <div className="mt-1 font-mono text-xl font-bold text-sky-700 tabular-nums">
+                            {resigConversionRate}%
+                          </div>
+                          <div className="text-[11px] text-sky-800 tabular-nums">
+                            {resigConvertedCount}/{resigTotal} {uiLang === 'jp' ? '名連携済' : 'đã chuyển'}
+                          </div>
+                        </div>
+                        <div className="rounded-md border border-amber-200 bg-amber-50/70 p-3">
+                          <div className="font-mono text-[10px] font-semibold uppercase text-amber-800">
+                            {uiLang === 'jp' ? '期限アラート中' : 'Hồ sơ sắp đến hạn'}
+                          </div>
+                          <div className="mt-1 font-mono text-xl font-bold text-amber-800 tabular-nums">
+                            {resignationAlerts.length} {t.report.peopleUnit}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                        <div className="rounded-md border border-[#E2E8F0] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp' ? '月別 退職者推移' : 'Số người nghỉ theo tháng'}
+                          </div>
+                          <div className="space-y-1.5 text-xs">
+                            {resigMonthRows.map((m) => (
+                              <div key={m.ym} className="flex items-center justify-between">
+                                <span className="font-mono text-[#475569]">{m.ym}</span>
+                                <span className="font-mono font-bold text-[#0F172A] tabular-nums">
+                                  {m.count} {t.report.peopleUnit}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="rounded-md border border-[#E2E8F0] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp' ? '退職元企業別（上位）' : 'Theo công ty cũ (Top)'}
+                          </div>
+                          <div className="space-y-1.5 text-xs">
+                            {resigCompanyRows.map((c) => (
+                              <div key={c.company} className="flex items-center justify-between gap-2">
+                                <span className="truncate text-[#475569]" title={c.company}>
+                                  {c.company}
+                                </span>
+                                <span className="font-mono font-bold text-[#0F172A] tabular-nums shrink-0">
+                                  {c.count} {t.report.peopleUnit}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-3 rounded-md border border-[#E2E8F0] p-3">
+                          <div>
+                            <div className="mb-1.5 text-xs font-bold text-[#0F172A]">
+                              {uiLang === 'jp' ? '分野別' : 'Theo ngành nghề'}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 text-[11px]">
+                              {resigIndustryRows.map((ind) => (
+                                <span
+                                  key={ind.industry}
+                                  className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-medium text-[#0F172A]"
+                                >
+                                  {ind.industry}: <strong>{ind.count}</strong>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="border-t border-[#E2E8F0] pt-2">
+                            <div className="mb-1.5 text-xs font-bold text-[#0F172A]">
+                              {uiLang === 'jp' ? '国籍別' : 'Theo quốc tịch'}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 text-[11px]">
+                              {resigNatRows.map((n) => (
+                                <span
+                                  key={n.nat}
+                                  className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800"
+                                >
+                                  {n.nat}: <strong>{n.count}</strong>
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -9997,6 +10617,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             setActiveTab(item.targetTab);
                             if (item.category === 'visa_submission') {
                               setProposedStageFilter('naitei');
+                            } else if (
+                              item.category === 'eigyo_proposal_followup' ||
+                              item.category === 'stale_proposed'
+                            ) {
+                              setProposedStageFilter('in_progress');
                             }
                             if (
                               item.entityId &&
@@ -12301,6 +12926,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         ? '6. 未返信フォロー'
                         : '6. Chăm sóc lại / Chưa phản hồi',
                   },
+                  {
+                    id: 'other_company_accepted',
+                    label:
+                      uiLang === 'jp'
+                        ? '7. 他社内定・支援終了'
+                        : '7. Đậu cty khác / Kết thúc',
+                  },
+                  {
+                    id: 'no_response_close',
+                    label:
+                      uiLang === 'jp'
+                        ? '8. 連絡不通・終了案内'
+                        : '8. Mất liên lạc / Kết thúc',
+                  },
                 ] as Array<{ id: ReplyScenario; label: string }>
               ).map((sc) => (
                 <button
@@ -13580,6 +14219,136 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         </div>
       )}
 
+      {/* Candidate Nationality Audit Diff Modal */}
+      {nationalityAuditModal && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+          <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-[#0F172A] shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  {uiLang === 'jp'
+                    ? '🌐 国籍一括チェック・修正提案（確認後に反映）'
+                    : '🌐 Kiểm tra & Đề xuất sửa Quốc tịch Ứng viên'}
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  {uiLang === 'jp'
+                    ? '氏名から自動判定した修正候補のみ表示しています（手動保護済みは除外）。'
+                    : 'Chỉ hiển thị các hồ sơ có quốc tịch đề xuất khác hiện tại (đã bỏ qua hồ sơ bảo vệ thủ công).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNationalityAuditModal(null)}
+                className="rounded-lg bg-slate-100 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                {t.close}
+              </button>
+            </div>
+
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-mono text-[11px] font-semibold text-[#475569]">
+                {nationalityAuditModal.selectedIds.length}/{nationalityAuditModal.items.length}{' '}
+                {uiLang === 'jp' ? '件選択中' : 'đã chọn'}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNationalityAuditModal({
+                      ...nationalityAuditModal,
+                      selectedIds: nationalityAuditModal.items.map((i) => i.id),
+                    })
+                  }
+                  className="text-[11px] font-semibold text-emerald-700 underline cursor-pointer"
+                >
+                  {uiLang === 'jp' ? '全選択' : 'Chọn tất cả'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNationalityAuditModal({
+                      ...nationalityAuditModal,
+                      selectedIds: [],
+                    })
+                  }
+                  className="text-[11px] font-semibold text-slate-600 underline cursor-pointer"
+                >
+                  {uiLang === 'jp' ? '選択解除' : 'Bỏ chọn'}
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
+              {nationalityAuditModal.items.map((item) => {
+                const checked = nationalityAuditModal.selectedIds.includes(item.id);
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 cursor-pointer ${
+                      checked
+                        ? 'border-emerald-300 bg-emerald-50/50'
+                        : 'border-[#E2E8F0] bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const nextIds = e.target.checked
+                            ? [...nationalityAuditModal.selectedIds, item.id]
+                            : nationalityAuditModal.selectedIds.filter((id) => id !== item.id);
+                          setNationalityAuditModal({
+                            ...nationalityAuditModal,
+                            selectedIds: nextIds,
+                          });
+                        }}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[#0F172A]">
+                          {item.name}
+                          {item.fbName && item.fbName !== item.name ? ` (${item.fbName})` : ''}
+                        </div>
+                        <div className="truncate text-[10px] text-[#64748B]">{item.reason}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                        {item.currentNationality}
+                      </span>
+                      <span>→</span>
+                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-bold text-emerald-800">
+                        {item.suggestedNationality}
+                      </span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+              <button
+                type="button"
+                onClick={() => setNationalityAuditModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-3.5 py-2 font-semibold text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={nationalityAuditModal.selectedIds.length === 0}
+                onClick={handleConfirmCandidateNationalityAudit}
+                className="rounded-md bg-[#16A34A] px-4 py-2 font-semibold text-white hover:bg-[#15803D] disabled:opacity-50 cursor-pointer"
+              >
+                {uiLang === 'jp'
+                  ? `選択した ${nationalityAuditModal.selectedIds.length}件を修正する`
+                  : `Áp dụng sửa ${nationalityAuditModal.selectedIds.length} hồ sơ`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Nyukan 3-1-1号 & 1-6別紙 Modal triggered from Candidate Drawer */}
       <NyukanPaperworkModal
         isOpen={drawerNyukanModal.isOpen}
@@ -13587,10 +14356,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         lang={uiLang}
         initialMode="3-1-1-and-1-6"
         initialCandidate={drawerNyukanModal.candidate}
+        resignations={resignations}
         candidates={allPeopleCombined}
         companies={nyukanCompanyMasters}
         supportOrgs={nyukanSupportOrgs}
         onOpenCompanyMasterModal={() => setDrawerCompanyMasterOpen(true)}
+        onMarkResignationComplete={handleMarkResignationsComplete}
         getIdToken={getFirebaseIdToken}
         onNotify={(msg) => showToast(msg)}
       />
