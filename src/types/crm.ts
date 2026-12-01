@@ -210,6 +210,7 @@ export interface ResignationRecord {
   resignationReasonCode?: string; // 終了事由 (e.g. 10. 自己都合退職（本人からの申出による退職）)
   supportEndDate?: string; // YYYY-MM-DD (支援委託契約終了日)
   submissionMethod?: string; // 届出方法 ('電子申請' | '窓口・郵送')
+  address?: string; // 住居地（在留カード）
   handoverNotes?: string;
   newJobNeed?: string;
   phone?: string;

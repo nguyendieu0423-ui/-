@@ -455,6 +455,7 @@ export function mergeResignationWithGasProtection(
       gender: String(incomingRaw.gender || '').trim() || undefined,
       residenceCardNumber: String(incomingRaw.residenceCardNumber || '').trim().toUpperCase() || undefined,
       visaExpiry: normalizeFlexibleDateToYmd(incomingRaw.visaExpiry) || undefined,
+      address: String(incomingRaw.address || '').trim() || undefined,
       jobCategory:
         String(incomingRaw.jobCategory || '').trim() ||
         mapIndustryToDefaultJobCategory(String(incomingRaw.industry || '')) ||
@@ -570,6 +571,7 @@ export function mergeResignationWithGasProtection(
       (String(incomingRaw.residenceCardNumber || '').trim().toUpperCase() || undefined),
     visaExpiry:
       existing.visaExpiry || normalizeFlexibleDateToYmd(incomingRaw.visaExpiry) || undefined,
+    address: existing.address || (String(incomingRaw.address || '').trim() || undefined),
     jobCategory:
       existing.jobCategory ||
       (String(incomingRaw.jobCategory || '').trim() ||
@@ -964,6 +966,7 @@ const COLUMN_ALIASES: Record<keyof Omit<ResignationRecord, 'id'>, RegExp[]> = {
   gender: [/性別|giới\s*tính/i],
   residenceCardNumber: [/在留カード番号|số\s*thẻ/i],
   visaExpiry: [/在留期限|hạn\s*thẻ|hạn\s*visa/i],
+  address: [/住居地|現住所|địa\s*chỉ|address/i],
   jobCategory: [/業務区分/i],
   resignationReasonCode: [/終了事由|lý\s*do\s*nghỉ/i],
   supportEndDate: [/支援委託契約終了日/i],
@@ -1248,6 +1251,7 @@ export function convertResignationToCandidate(record: ResignationRecord): Candid
     `Công ty cũ (前職企業名): ${record.previousCompany}`,
     record.residenceCardNumber ? `在留カード番号: ${record.residenceCardNumber}` : '',
     record.visaExpiry ? `在留期限: ${record.visaExpiry}` : '',
+    record.address ? `住居地: ${record.address}` : '',
     record.birthDate ? `生年月日: ${record.birthDate}` : '',
     record.gender ? `性別: ${record.gender}` : '',
     record.resignationDate ? `Ngày nghỉ việc (退職日): ${record.resignationDate}` : '',
@@ -1271,6 +1275,7 @@ export function convertResignationToCandidate(record: ResignationRecord): Candid
     birthDate: record.birthDate || '',
     residenceCardNumber: record.residenceCardNumber || '',
     visaExpiry: record.visaExpiry || '',
+    address: record.address || '',
     previousCompany: record.previousCompany || '',
     jlpt: record.jlpt || '要確認',
     desiredIndustry: record.industry || '',
@@ -1326,6 +1331,7 @@ export function mergeResignationIntoExistingCandidate(
     birthDate: existing.birthDate || record.birthDate || undefined,
     residenceCardNumber: existing.residenceCardNumber || record.residenceCardNumber || undefined,
     visaExpiry: existing.visaExpiry || record.visaExpiry || undefined,
+    address: existing.address || record.address || undefined,
     previousCompany: existing.previousCompany || record.previousCompany || undefined,
     desiredIndustry: existing.desiredIndustry || record.industry || undefined,
     jlpt:

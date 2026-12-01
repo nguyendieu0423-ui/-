@@ -1644,23 +1644,25 @@ async function startServer() {
       }
 
       const COMPANY_MASTER_PROMPT = `Bạn là chuyên gia phân tích hồ sơ Nyukan (出入国在留管理庁) Nhật Bản.
-Hãy đọc toàn bộ nội dung tài liệu (参考様式第3-1-2号、参考様式第3-1-1号、参考様式第1-6号別紙 hoặc file thông tin doanh nghiệp) và bóc tách chính xác 2 nhóm thông tin dưới dạng JSON:
-1. company (③ 届出機関 / 受入機関 / 雇用主):
+Hãy đọc toàn bộ nội dung tài liệu (参考様式第3-1-2号、参考様式第3-1-1号、参考様式第3-3-2号、支援計画書 hoặc file thông tin doanh nghiệp) và bóc tách chính xác 2 nhóm thông tin dưới dạng JSON:
+
+1. company (③ 届出機関 / 受入機関 / 特定技能所属機関 / 雇用主):
 - corporateNumber: Mã số doanh nghiệp 13 chữ số (法人番号 13桁, chỉ giữ 13 chữ số, bỏ khoảng trắng/dấu gạch)
-- companyName: Tên pháp nhân chính thức (機関の氏名又は名称, VD: 株式会社〇〇, アールビー・ホスピタリティ株式会社)
+- companyName: Tên pháp nhân chính thức (機関の氏名又は名称, VD: 株式会社〇〇, アールビー・ホスピタリティ株式会社, 株式会社ハートフルケア)
 - postalCode: Mã bưu điện (郵便番号, VD: 123-4567)
 - address: Địa chỉ trụ sở chính (住所・本店所在地)
 - contactPerson: Người phụ trách (担当者氏名)
 - phone: Số điện thoại (電話番号)
 - aliases: Mảng các tên viết tắt/thương hiệu thường gọi nếu thấy trong tài liệu (VD: ["RBH", "フジオフード"])
 
-2. supportOrg (c 登録支援機関 - nếu có trên mẫu 3-1-2号 / 3-1-1号):
-- registrationNumber: Số đăng ký cơ quan hỗ trợ (VD: 19登-000123)
-- corporateNumber: Mã số 13 chữ số của 登録支援機関
-- organizationName: Tên 登録支援機関
-- postalCode: Mã bưu điện của 登録支援機関
-- address: Địa chỉ của 登録支援機関
-- phone: SĐT của 登録支援機関
+2. supportOrg (Khối "c 委託契約を締結していた登録支援機関" / "c 登録支援機関" / hoặc phần 登録支援機関 trên 3-1-2号 / 3-3-2号 / 支援計画書):
+Hãy đặc biệt chú ý quét khối có chữ "c 委託契約を締結していた登録支援機関" hoặc mã đăng ký dạng "〇〇登-〇〇〇〇〇〇" (VD: "24登-010987"), kể cả khi nhãn PDF bị xuống dòng/ngắt chữ như "機関の住" + "所", dấu "〒" bị tách dòng với mã bưu điện, hoặc 13 chữ số 法人番号 bị tách ô:
+- registrationNumber: Số đăng ký cơ quan hỗ trợ dạng NN登-NNNNNN (VD: "24登-010987")
+- corporateNumber: Mã số doanh nghiệp 13 chữ số của 登録支援機関 (VD: "7010401166408")
+- organizationName: Tên cơ quan hỗ trợ (機関の氏名又は名称, VD: "アールビー・ライズ株式会社")
+- postalCode: Mã bưu điện của 登録支援機関 (VD: "107-0062")
+- address: Địa chỉ của 登録支援機関 (機関の住所 / 所在地, VD: "東京都港区南青山2丁目27-27")
+- phone: SĐT của 登録支援機関 (nếu có)
 
 Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin của 登録支援機関 (Mục c) với 届出機関 / 受入企業 (Mục ③). Nếu trường nào không có trong tài liệu hãy trả chuỗi rỗng "".`;
 
@@ -1729,7 +1731,45 @@ Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin 
         },
       });
 
-      const extracted = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      const toHalfWidth = (v: unknown) =>
+        String(v || '')
+          .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+          .replace(/[‐‑–—−ー－]/g, '-')
+          .trim();
+
+      const rawExtracted = safeParseGeminiJson<Record<string, Record<string, unknown>>>(response.text, {});
+      const rawComp = rawExtracted.company || {};
+      const rawSup = rawExtracted.supportOrg || {};
+      const normZip = (v: unknown) => {
+        const d = toHalfWidth(v).replace(/\D/g, '');
+        return d.length === 7 ? `${d.slice(0, 3)}-${d.slice(3)}` : toHalfWidth(v).replace(/^〒\s*/, '');
+      };
+      const normCorp13 = (v: unknown) => {
+        const d = toHalfWidth(v).replace(/\D/g, '');
+        return d.length === 13 ? d : '';
+      };
+
+      const extracted = {
+        company: {
+          corporateNumber: normCorp13(rawComp.corporateNumber),
+          companyName: String(rawComp.companyName || '').replace(/\s+/g, ' ').trim(),
+          postalCode: normZip(rawComp.postalCode),
+          address: String(rawComp.address || '').replace(/\s+/g, ' ').trim(),
+          contactPerson: String(rawComp.contactPerson || '').replace(/\s+/g, ' ').trim(),
+          phone: toHalfWidth(rawComp.phone),
+          aliases: Array.isArray(rawComp.aliases)
+            ? rawComp.aliases.map((x) => String(x || '').trim()).filter(Boolean)
+            : [],
+        },
+        supportOrg: {
+          registrationNumber: toHalfWidth(rawSup.registrationNumber).replace(/\s+/g, ''),
+          corporateNumber: normCorp13(rawSup.corporateNumber),
+          organizationName: String(rawSup.organizationName || '').replace(/\s+/g, ' ').trim(),
+          postalCode: normZip(rawSup.postalCode),
+          address: String(rawSup.address || '').replace(/\s+/g, ' ').trim(),
+          phone: toHalfWidth(rawSup.phone),
+        },
+      };
       res.json({ extracted });
     } catch (err) {
       const mapped = formatServerGeminiErrorResponse(err, 'Company master extraction failed');
@@ -1915,17 +1955,29 @@ ${JSON.stringify(safeEntries)}`;
         return;
       }
 
-      const RESIDENCE_CARD_PROMPT = `Bạn là hệ thống OCR chuyên trích xuất thông tin Thẻ ngoại kiều Nhật Bản (在留カード / Residence Card).
-Hãy đọc ảnh/PDF mặt trước (và mặt sau nếu có) của 在留カード và trả về JSON chính xác các trường sau:
-- fullName: 氏名 (Tên chữ in hoa Romaji giống hệt trên thẻ, VD: "NGUYEN VAN A" hoặc "THANT YUPER")
-- gender: 性別 (Chỉ trả về "男" hoặc "女"; nếu trên thẻ ghi MALE thì "男", FEMALE thì "女", nếu không rõ thì "")
-- birthDate: 生年月日 (Định dạng chuẩn "YYYY-MM-DD", VD: "1999-05-12")
-- nationality: 国籍・地域 (Chuẩn tiếng Nhật, VD: "ベトナム", "ミャンマー", "インドネシア", "フィリピン", "ネパール", "中国", "カンボジア", "バングラデシュ", "スリランカ", "台湾", "韓国", "タイ")
-- residenceCardNumber: 番号 / 在留カード番号 (Đúng mã 12 ký tự chữ+số viết hoa góc trên phải, VD: "LJ13063303MA")
-- visaExpiry: 在留期間の満了日 (Định dạng chuẩn "YYYY-MM-DD", VD: "2027-08-31")
-- visaStatus: 在留資格 (VD: "特定技能1号", "技術・人文知識・国際業務", "留学"...)
+      const RESIDENCE_CARD_PROMPT = `Bạn là hệ thống OCR chuyên trích xuất thông tin Thẻ ngoại kiều Nhật Bản (在留カード / RESIDENCE CARD) VÀ Giấy chỉ định (指定書 / DESIGNATION) kèm theo (nếu có).
+Người dùng có thể gửi 1 hoặc nhiều ảnh/PDF cùng lúc (mặt trước, mặt sau 在留カード, và/hoặc tờ 指定書 chụp chung hoặc tách riêng).
 
-Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng "" nếu mờ hoặc không có).`;
+HÃY ĐỌC CHÍNH XÁC CẢ 2 MẪU THẺ NGOẠI KIỀU ĐỜI CŨ VÀ ĐỜI MỚI:
+1. residenceCardNumber (番号 / 在留カード番号 — đúng 12 ký tự chữ+số viết hoa):
+   - Mẫu thẻ cũ: mã nằm ở GÓC TRÊN BÊN PHẢI (VD: "LJ21705909QA").
+   - Mẫu thẻ mới: mã nằm ở VÙNG PHÍA DƯỚI GẦN ĐÁY THẺ (VD: "LJ54819812EA").
+   Quét kỹ cả 2 vị trí để lấy chính xác chuỗi 12 ký tự (bỏ dấu cách).
+2. fullName: 氏名 (Họ tên Romaji chữ in hoa giống hệt trên thẻ, VD: "BUI THANH THAO", "THANT YUPER").
+3. birthDate: 生年月日 (Đổi sang chuẩn "YYYY-MM-DD", VD từ "1999年05月12日" -> "1999-05-12").
+4. gender: 性別 (Chỉ trả về "男" hoặc "女"; quy đổi từ "男 M" / "MALE" -> "男", "女 F" / "FEMALE" -> "女").
+5. nationality: 国籍・地域 (Chuẩn tiếng Nhật, VD: "ベトナム", "ミャンマー", "インドネシア", "フィリピン", "ネパール", "中国", "カンボジア", "バングラデシュ", "スリランカ", "台湾", "韓国", "タイ").
+6. address: 住居地 (Ghép đầy đủ các dòng địa chỉ trên mặt trước; nếu mặt sau có ghi thay đổi địa chỉ 住居地変更 mới nhất thì ưu tiên lấy địa chỉ mới nhất. Giữ nguyên địa danh tiếng Nhật).
+7. postalCode: Mã bưu điện 7 số NNN-NNNN nếu có ghi trên giấy tờ (nếu không có trả "").
+8. visaStatus: 在留資格 (VD: "特定技能1号", "特定活動", "技能実習2号", "技術・人文知識・国際業務", "留学"...).
+9. visaExpiry: 在留期間（満了日） (Đổi sang chuẩn "YYYY-MM-DD", VD từ "2027年08月31日" -> "2027-08-31").
+
+NẾU TRONG ẢNH / PDF CÓ TỜ 指定書 (DESIGNATION):
+10. previousCompany: Lấy đúng tên doanh nghiệp/cơ quan tại mục "本邦の公私の機関（氏名又は名称）" (VD: "アールビー・ホスピタリティ株式会社"). Nếu không có 指定書 thì trả "".
+11. industry: Lấy đúng tên ngành tại mục "特定産業分野" (VD: "ビルクリーニング", "介護", "外食業", "宿泊", "飲食料品製造業", "建設"...). Nếu không có 指定書 thì trả "".
+12. jobCategory: Lấy đúng mục "業務区分" trên 指定書 nếu có (VD: "建築物内部の清掃", "身体介護等", "外食全般", "宿泊サービス", "飲食料品製造全般"). Nếu có 特定産業分野 mà không ghi rõ 業務区分 hãy tự quy đổi chuẩn (ビルクリーニング -> 建築物内部の清掃, 介護 -> 身体介護等, 外食業 -> 外食全般, 宿泊 -> 宿泊サービス, 飲食料品製造業 -> 飲食料品製造全般).
+
+Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng "" nếu không có).`;
 
       const sanitizedParts: Array<
         { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -1933,7 +1985,7 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
 
       for (const p of rawParts as ClientPart[]) {
         if (p && typeof p.text === 'string' && p.text.trim()) {
-          sanitizedParts.push({ text: p.text.slice(0, 20000) });
+          sanitizedParts.push({ text: p.text.slice(0, 30000) });
         } else if (
           p?.inlineData &&
           typeof p.inlineData.mimeType === 'string' &&
@@ -1951,7 +2003,7 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
       }
 
       if (sanitizedParts.length <= 1) {
-        res.status(400).json({ error: 'Định dạng ảnh/PDF Thẻ ngoại kiều không hợp lệ.' });
+        res.status(400).json({ error: 'Định dạng ảnh/PDF Thẻ ngoại kiều & 指定書 không hợp lệ.' });
         return;
       }
 
@@ -1969,34 +2021,79 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
               birthDate: { type: Type.STRING },
               nationality: { type: Type.STRING },
               residenceCardNumber: { type: Type.STRING },
+              address: { type: Type.STRING },
+              postalCode: { type: Type.STRING },
               visaExpiry: { type: Type.STRING },
               visaStatus: { type: Type.STRING },
+              previousCompany: { type: Type.STRING },
+              industry: { type: Type.STRING },
+              jobCategory: { type: Type.STRING },
             },
           },
         },
       });
 
       const raw = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      const normalizeCardYmd = (val: unknown): string => {
+        const s = String(val || '')
+          .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+          .trim();
+        if (!s) return '';
+        const m = s.match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);
+        if (m) {
+          return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+        }
+        return s;
+      };
+
       const cleanCardNo = String(raw.residenceCardNumber || '')
+        .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
         .replace(/[^A-Z0-9]/gi, '')
         .toUpperCase()
         .slice(0, 12);
       const rawGender = String(raw.gender || '').trim();
-      const normalizedGender = /女|female|f/i.test(rawGender)
+      const normalizedGender = /女|female|\bf\b/i.test(rawGender)
         ? '女'
-        : /男|male|m/i.test(rawGender)
+        : /男|male|\bm\b/i.test(rawGender)
         ? '男'
         : '';
 
+      const rawIndustry = String(raw.industry || '').replace(/分野$|業種$/g, '').trim();
+      let normalizedIndustry = rawIndustry;
+      if (/ビルクリーニング/.test(rawIndustry)) normalizedIndustry = 'ビルクリーニング';
+      else if (/外食/.test(rawIndustry)) normalizedIndustry = '外食業';
+      else if (/飲食料品製造/.test(rawIndustry)) normalizedIndustry = '飲食料品製造業';
+      else if (/介護/.test(rawIndustry)) normalizedIndustry = '介護';
+      else if (/宿泊/.test(rawIndustry)) normalizedIndustry = '宿泊';
+      else if (/建設/.test(rawIndustry)) normalizedIndustry = '建設';
+
+      const rawJobCategory = String(raw.jobCategory || '').trim();
+      const autoJobCatMap: Record<string, string> = {
+        ビルクリーニング: '建築物内部の清掃',
+        外食業: '外食全般',
+        介護: '身体介護等',
+        宿泊: '宿泊サービス',
+        飲食料品製造業: '飲食料品製造全般',
+        建設: '土木/建築/ライフライン・設備',
+      };
+      const normalizedJobCategory = rawJobCategory || autoJobCatMap[normalizedIndustry] || '';
+
       res.json({
         card: {
-          fullName: String(raw.fullName || '').trim().toUpperCase(),
+          fullName: String(raw.fullName || '').replace(/\s+/g, ' ').trim().toUpperCase(),
           gender: normalizedGender,
-          birthDate: String(raw.birthDate || '').trim(),
+          birthDate: normalizeCardYmd(raw.birthDate),
           nationality: String(raw.nationality || '').trim(),
           residenceCardNumber: cleanCardNo,
-          visaExpiry: String(raw.visaExpiry || '').trim(),
-          visaStatus: String(raw.visaStatus || '').trim(),
+          address: String(raw.address || '').replace(/\s+/g, ' ').trim(),
+          postalCode: String(raw.postalCode || '')
+            .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+            .trim(),
+          visaExpiry: normalizeCardYmd(raw.visaExpiry),
+          visaStatus: String(raw.visaStatus || '').replace(/\s+/g, ' ').trim(),
+          previousCompany: String(raw.previousCompany || '').replace(/\s+/g, ' ').trim(),
+          industry: normalizedIndustry,
+          jobCategory: normalizedJobCategory,
         },
       });
     } catch (err) {

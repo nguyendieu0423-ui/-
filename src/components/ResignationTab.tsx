@@ -72,10 +72,9 @@ import { CompanyMasterModal } from './CompanyMasterModal';
 import { NyukanPaperworkModal, type NyukanModalMode } from './NyukanPaperworkModal';
 import {
   copyTextSafely,
-  extractPlainTextFromLocalDocumentFile,
+  extractResidenceCardAndDesignationViaServer,
   formatFriendlyAiError,
 } from '../utils/crmHelpers';
-import { compressImageFileToBase64, fileToBase64Raw } from '../utils/imageCompression';
 import { isValidGoogleCalendarUrl } from '../utils/calendarHelpers';
 import { getResignationDisplayName, type UiLang } from '../i18n/crmTranslations';
 
@@ -123,6 +122,7 @@ const EMPTY_FORM: Omit<ResignationRecord, 'id'> = {
   gender: '男',
   residenceCardNumber: '',
   visaExpiry: '',
+  address: '',
   jobCategory: '',
   supportEndDate: '',
   submissionMethod: '電子申請',
@@ -638,6 +638,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       gender: normalized.gender || '男',
       residenceCardNumber: normalized.residenceCardNumber || '',
       visaExpiry: normalized.visaExpiry || '',
+      address: normalized.address || '',
       jobCategory:
         normalized.jobCategory || mapIndustryToDefaultJobCategory(normalized.industry || ''),
       supportEndDate: normalized.supportEndDate || normalized.resignationDate || '',
@@ -653,75 +654,10 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
     setIsModalOpen(true);
   };
 
-  const handleResidenceCardUpload = async (file: File) => {
+  const handleResidenceCardUpload = async (files: File[]) => {
     setIsReadingResidenceCard(true);
     try {
-      const lower = file.name.toLowerCase();
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-      if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lower)) {
-        const compressed = await compressImageFileToBase64(file, 1600, 0.82);
-        parts.push({
-          inlineData: {
-            mimeType: compressed.mimeType,
-            data: compressed.base64Data,
-          },
-        });
-      } else if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-        if (file.size > 15 * 1024 * 1024) {
-          throw new Error(
-            lang === 'jp'
-              ? 'PDFサイズが15MBを超えています。圧縮して再試行してください。'
-              : 'File PDF vượt quá 15MB. Vui lòng nén nhỏ lại trước khi tải lên.'
-          );
-        }
-        const base64Data = await fileToBase64Raw(file);
-        parts.push({
-          inlineData: {
-            mimeType: 'application/pdf',
-            data: base64Data,
-          },
-        });
-      } else {
-        const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
-        const txt = typeof localDoc === 'string' ? localDoc : localDoc?.text || '';
-        if (txt.trim()) {
-          parts.push({ text: txt });
-        }
-      }
-
-      if (parts.length === 0) {
-        throw new Error(
-          lang === 'jp'
-            ? '在留カードの画像（JPG/PNG）またはPDFを選択してください。'
-            : 'Vui lòng chọn ảnh (JPG/PNG) hoặc file PDF của Thẻ ngoại kiều (在留カード).'
-        );
-      }
-
-      const token = getIdToken ? await getIdToken() : null;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      const resp = await fetch('/api/gemini/extract-residence-card', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ parts }),
-      });
-      const payload = (await resp.json().catch(() => ({}))) as {
-        error?: string;
-        card?: {
-          fullName?: string;
-          gender?: string;
-          birthDate?: string;
-          nationality?: string;
-          residenceCardNumber?: string;
-          visaExpiry?: string;
-        };
-      };
-      if (!resp.ok || !payload.card) {
-        throw new Error(payload.error || `HTTP ${resp.status}`);
-      }
-
-      const card = payload.card;
+      const card = await extractResidenceCardAndDesignationViaServer(files, getIdToken, lang);
       const normNat = card.nationality
         ? normalizeResignationNationality(card.nationality)
         : '';
@@ -730,6 +666,14 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
             normNat as (typeof RESIGNATION_NATIONALITIES)[number]
           )
         : true;
+      const matchedIndustry = card.industry
+        ? INDUSTRIES.find((ind) => ind === card.industry) ||
+          INDUSTRIES.find((ind) => ind.includes(card.industry) || card.industry.includes(ind)) ||
+          card.industry
+        : '';
+      const resolvedJobCategory =
+        card.jobCategory ||
+        (matchedIndustry ? mapIndustryToDefaultJobCategory(matchedIndustry) : '');
 
       setFormState((prev) => ({
         ...prev,
@@ -739,6 +683,10 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
         nationality: normNat ? (isPresetNat ? normNat : 'その他') : prev.nationality,
         residenceCardNumber: card.residenceCardNumber || prev.residenceCardNumber,
         visaExpiry: card.visaExpiry || prev.visaExpiry,
+        address: card.address || prev.address,
+        previousCompany: card.previousCompany || prev.previousCompany,
+        industry: matchedIndustry || prev.industry,
+        jobCategory: resolvedJobCategory || prev.jobCategory,
       }));
       if (normNat && !isPresetNat && normNat !== 'その他') {
         setCustomNationalityInput(normNat);
@@ -748,11 +696,13 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
         card.fullName,
         card.residenceCardNumber ? `#${card.residenceCardNumber}` : '',
         card.visaExpiry ? `期限:${card.visaExpiry}` : '',
+        card.previousCompany ? `前職:${card.previousCompany}` : '',
+        matchedIndustry ? `分野:${matchedIndustry}` : '',
       ].filter(Boolean);
       onNotify(
         lang === 'jp'
-          ? `🪪 在留カードを読み取りました: ${summaryParts.join(' / ') || '完了'}`
-          : `🪪 Đã đọc xong Thẻ ngoại kiều: ${summaryParts.join(' / ') || 'Hoàn tất'}`,
+          ? `🪪 在留カード・指定書を読み取りました: ${summaryParts.join(' / ') || '完了'}`
+          : `🪪 Đã đọc xong Thẻ ngoại kiều / 指定書: ${summaryParts.join(' / ') || 'Hoàn tất'}`,
         'success'
       );
     } catch (err) {
@@ -1487,6 +1437,14 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           {rec.resignationReasonCode || DEFAULT_NYUKAN_REASON_CODE}
                         </span>
                       </div>
+                      {rec.address && (
+                        <div className="sm:col-span-2">
+                          <span className="text-[#64748B]">
+                            {lang === 'jp' ? '住居地:' : 'Địa chỉ (在留カード):'}{' '}
+                          </span>
+                          <span className="text-[#0F172A]">{rec.address}</span>
+                        </div>
+                      )}
                     </div>
 
                     {rec.handoverNotes && (
@@ -1649,8 +1607,8 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                 onDrop={(e) => {
                   e.preventDefault();
                   setIsDraggingResidenceCard(false);
-                  const f = e.dataTransfer.files?.[0];
-                  if (f) void handleResidenceCardUpload(f);
+                  const files = Array.from(e.dataTransfer.files || []);
+                  if (files.length > 0) void handleResidenceCardUpload(files);
                 }}
                 className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2.5 transition ${
                   isDraggingResidenceCard
@@ -1663,23 +1621,24 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                   <div>
                     <div className="font-semibold">
                       {lang === 'jp'
-                        ? '在留カード（写真・PDF）をドラッグ＆ドロップまたは選択で自動入力'
-                        : 'Kéo thả hoặc tải ảnh / PDF Thẻ ngoại kiều (在留カード) để tự động điền'}
+                        ? '在留カード（旧・新様式）＆指定書をドラッグ＆ドロップまたは複数選択で自動入力'
+                        : 'Kéo thả hoặc chọn 1–nhiều ảnh / PDF Thẻ ngoại kiều (mẫu cũ & mới) + 指定書'}
                     </div>
                     <div className="text-[10px] text-[#64748B]">
                       {lang === 'jp'
-                        ? '氏名・性別・生年月日・国籍・在留カード番号(12桁)・在留期限を自動抽出します'
-                        : 'Tự động đọc Họ tên, Giới tính, Ngày sinh, Quốc tịch, Số thẻ 12 ký tự và Hạn lưu trú'}
+                        ? '氏名・性別・生年月日・国籍・住居地・カード番号12桁・期限・指定書の受入企業名・分野まで一括抽出します'
+                        : 'Tự động đọc Họ tên, Giới tính, Ngày sinh, Quốc tịch, Địa chỉ, Số thẻ 12 ký tự, Hạn thẻ + Công ty & Ngành trên 指定書'}
                     </div>
                   </div>
                 </div>
                 <input
                   ref={residenceCardInputRef}
                   type="file"
+                  multiple
                   accept="image/*,.pdf"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleResidenceCardUpload(f);
+                    const files = Array.from(e.target.files || []);
+                    if (files.length > 0) void handleResidenceCardUpload(files);
                     e.target.value = '';
                   }}
                   className="hidden"
@@ -1695,7 +1654,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                   ) : (
                     <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  🪪 在留カード読取
+                  🪪 在留カード・指定書から自動入力
                 </button>
               </div>
 
@@ -1839,6 +1798,19 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                     value={formState.visaExpiry || ''}
                     onChange={(e) => setFormState((s) => ({ ...s, visaExpiry: e.target.value }))}
                     className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '住居地（在留カード）' : 'Địa chỉ cư trú (住居地 trên Thẻ ngoại kiều)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={formState.address || ''}
+                    onChange={(e) => setFormState((s) => ({ ...s, address: e.target.value }))}
+                    placeholder="東京都新宿区..."
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
                   />
                 </div>
 

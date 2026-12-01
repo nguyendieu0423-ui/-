@@ -13,10 +13,12 @@ import {
 } from 'lucide-react';
 import type { NyukanCompanyMaster, RegisteredSupportOrgMaster } from '../types/crm';
 import {
+  extractCompanyAndSupportFromTextLocal,
   extractCompanyMasterFromWorkbookLocal,
   workbookBufferToPlainText,
 } from '../utils/nyukanHelpers';
 import { extractPlainTextFromLocalDocumentFile, formatFriendlyAiError } from '../utils/crmHelpers';
+import { extractPdfWithOcrFallback } from '../utils/pdfExtractor';
 import type { UiLang } from '../i18n/crmTranslations';
 
 interface CompanyMasterModalProps {
@@ -208,10 +210,23 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
             data: base64,
           },
         });
-        const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
-        const txt = typeof localDoc === 'string' ? localDoc : localDoc?.text || '';
-        if (txt.trim()) {
-          parts.push({ text: `Extracted text:\n${txt}` });
+        if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+          const pdfResult = await extractPdfWithOcrFallback(file, undefined, {
+            includeVisualImages: false,
+          }).catch(() => null);
+          const pdfTxt = pdfResult?.text || '';
+          if (pdfTxt.trim()) {
+            const localRes = extractCompanyAndSupportFromTextLocal(pdfTxt, file.name);
+            localCompany = localRes.company;
+            localSupport = localRes.supportOrg;
+            parts.push({ text: `Extracted PDF text:\n${pdfTxt}` });
+          }
+        } else {
+          const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
+          const txt = typeof localDoc === 'string' ? localDoc : localDoc?.text || '';
+          if (txt.trim()) {
+            parts.push({ text: `Extracted text:\n${txt}` });
+          }
         }
       } else {
         const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
@@ -219,6 +234,9 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
           (typeof localDoc === 'string' ? localDoc : localDoc?.text || '') ||
           (await file.text().catch(() => ''));
         if (txt.trim()) {
+          const localRes = extractCompanyAndSupportFromTextLocal(txt, file.name);
+          localCompany = localRes.company;
+          localSupport = localRes.supportOrg;
           parts.push({ text: txt });
         }
       }
@@ -247,79 +265,164 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
             aiSupport = json.extracted?.supportOrg || {};
           } else {
             const errJson = await resp.json().catch(() => ({}));
-            if (!localCompany.companyName && !localSupport.organizationName) {
+            if (
+              !localCompany.companyName &&
+              !localSupport.organizationName &&
+              !localSupport.registrationNumber
+            ) {
               throw new Error(errJson?.error || `HTTP ${resp.status}`);
             }
           }
         } catch (aiErr) {
-          if (!localCompany.companyName && !localSupport.organizationName) {
+          if (
+            !localCompany.companyName &&
+            !localSupport.organizationName &&
+            !localSupport.registrationNumber
+          ) {
             throw aiErr;
           }
           onNotify(formatFriendlyAiError(aiErr, lang), 'info');
         }
       }
 
+      const normHw = (v: unknown) =>
+        String(v || '')
+          .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+          .replace(/[‐‑–—−ー－]/g, '-')
+          .trim();
+
       const mergedCompName = String(aiCompany.companyName || localCompany.companyName || '').trim();
-      const mergedCompCorp = String(
-        aiCompany.corporateNumber || localCompany.corporateNumber || ''
-      )
+      const mergedCompCorp = normHw(aiCompany.corporateNumber || localCompany.corporateNumber || '')
         .replace(/\D/g, '')
         .slice(0, 13);
-      const mergedCompPostal = String(aiCompany.postalCode || localCompany.postalCode || '').trim();
+      const mergedCompPostal = normHw(aiCompany.postalCode || localCompany.postalCode || '').replace(
+        /^〒\s*/,
+        ''
+      );
       const mergedCompAddr = String(aiCompany.address || localCompany.address || '').trim();
       const mergedCompContact = String(
         aiCompany.contactPerson || localCompany.contactPerson || ''
       ).trim();
-      const mergedCompPhone = String(aiCompany.phone || localCompany.phone || '').trim();
-      const mergedAliases = Array.isArray(aiCompany.aliases)
-        ? aiCompany.aliases.map((a) => String(a).trim()).filter(Boolean)
-        : [];
+      const mergedCompPhone = normHw(aiCompany.phone || localCompany.phone || '');
+      const mergedAliases = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(aiCompany.aliases) ? aiCompany.aliases : []),
+            ...(Array.isArray(localCompany.aliases) ? localCompany.aliases : []),
+          ]
+            .map((a) => String(a).trim())
+            .filter(Boolean)
+        )
+      );
 
-      const mergedSupReg = String(
+      const mergedSupReg = normHw(
         aiSupport.registrationNumber || localSupport.registrationNumber || ''
-      ).trim();
-      const mergedSupCorp = String(
-        aiSupport.corporateNumber || localSupport.corporateNumber || ''
-      )
+      ).replace(/\s+/g, '');
+      const mergedSupCorp = normHw(aiSupport.corporateNumber || localSupport.corporateNumber || '')
         .replace(/\D/g, '')
         .slice(0, 13);
       const mergedSupName = String(
         aiSupport.organizationName || localSupport.organizationName || ''
       ).trim();
-      const mergedSupPostal = String(aiSupport.postalCode || localSupport.postalCode || '').trim();
+      const mergedSupPostal = normHw(aiSupport.postalCode || localSupport.postalCode || '').replace(
+        /^〒\s*/,
+        ''
+      );
       const mergedSupAddr = String(aiSupport.address || localSupport.address || '').trim();
-      const mergedSupPhone = String(aiSupport.phone || localSupport.phone || '').trim();
+      const mergedSupPhone = normHw(aiSupport.phone || localSupport.phone || '');
 
+      let savedCompanyRecord: NyukanCompanyMaster | null = null;
       if (mergedCompName || mergedCompCorp || mergedCompAddr) {
+        const normKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+        const existingComp = companies.find(
+          (c) =>
+            (mergedCompCorp && c.corporateNumber === mergedCompCorp) ||
+            (mergedCompName && normKey(c.companyName) === normKey(mergedCompName))
+        );
+        const nowIso = new Date().toISOString();
+        savedCompanyRecord = {
+          id:
+            existingComp?.id ||
+            `nyukan_comp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          corporateNumber: mergedCompCorp || existingComp?.corporateNumber || '',
+          companyName: mergedCompName || existingComp?.companyName || '',
+          postalCode: mergedCompPostal || existingComp?.postalCode || '',
+          address: mergedCompAddr || existingComp?.address || '',
+          contactPerson: mergedCompContact || existingComp?.contactPerson || '',
+          phone: mergedCompPhone || existingComp?.phone || '',
+          aliases: Array.from(new Set([...(existingComp?.aliases || []), ...mergedAliases])),
+          sourceFileName: file.name,
+          updatedAt: nowIso,
+        };
+        const nextCompanies = existingComp
+          ? companies.map((c) => (c.id === existingComp.id ? savedCompanyRecord! : c))
+          : [savedCompanyRecord, ...companies];
+        onSaveCompanies(nextCompanies);
+
         setCompanyForm({
-          corporateNumber: mergedCompCorp,
-          companyName: mergedCompName,
-          postalCode: mergedCompPostal,
-          address: mergedCompAddr,
-          contactPerson: mergedCompContact,
-          phone: mergedCompPhone,
-          aliases: mergedAliases,
+          corporateNumber: savedCompanyRecord.corporateNumber,
+          companyName: savedCompanyRecord.companyName,
+          postalCode: savedCompanyRecord.postalCode || '',
+          address: savedCompanyRecord.address,
+          contactPerson: savedCompanyRecord.contactPerson || '',
+          phone: savedCompanyRecord.phone || '',
+          aliases: savedCompanyRecord.aliases || [],
           sourceFileName: file.name,
         });
-        setAliasesText(mergedAliases.join(', '));
-        setEditingCompanyId(null);
+        setAliasesText((savedCompanyRecord.aliases || []).join(', '));
+        setEditingCompanyId(savedCompanyRecord.id);
       }
 
-      if (mergedSupName || mergedSupReg) {
+      let savedSupportRecord: RegisteredSupportOrgMaster | null = null;
+      let autoSetDefault = false;
+      if (mergedSupName || mergedSupReg || mergedSupCorp) {
+        const normKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+        const existingSup = supportOrgs.find(
+          (s) =>
+            (mergedSupReg && s.registrationNumber === mergedSupReg) ||
+            (mergedSupCorp && s.corporateNumber === mergedSupCorp) ||
+            (mergedSupName && normKey(s.organizationName) === normKey(mergedSupName))
+        );
+        const hasAnyDefault = supportOrgs.some((s) => Boolean(s.isDefault));
+        autoSetDefault = !hasAnyDefault || Boolean(existingSup?.isDefault);
+        const nowIso = new Date().toISOString();
+        savedSupportRecord = {
+          id:
+            existingSup?.id ||
+            `nyukan_sup_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          registrationNumber: mergedSupReg || existingSup?.registrationNumber || '',
+          corporateNumber: mergedSupCorp || existingSup?.corporateNumber || '',
+          organizationName:
+            mergedSupName || existingSup?.organizationName || mergedSupReg || '登録支援機関',
+          postalCode: mergedSupPostal || existingSup?.postalCode || '',
+          address: mergedSupAddr || existingSup?.address || '',
+          phone: mergedSupPhone || existingSup?.phone || '',
+          isDefault: autoSetDefault,
+          sourceFileName: file.name,
+          updatedAt: nowIso,
+        };
+        const baseSupport = existingSup
+          ? supportOrgs.map((s) => (s.id === existingSup.id ? savedSupportRecord! : s))
+          : [savedSupportRecord, ...supportOrgs];
+        const nextSupportOrgs = autoSetDefault
+          ? baseSupport.map((s) => ({ ...s, isDefault: s.id === savedSupportRecord!.id }))
+          : baseSupport;
+        onSaveSupportOrgs(nextSupportOrgs);
+
         setSupportForm({
-          registrationNumber: mergedSupReg,
-          corporateNumber: mergedSupCorp,
-          organizationName: mergedSupName,
-          postalCode: mergedSupPostal,
-          address: mergedSupAddr,
-          phone: mergedSupPhone,
-          isDefault: supportOrgs.length === 0,
+          registrationNumber: savedSupportRecord.registrationNumber,
+          corporateNumber: savedSupportRecord.corporateNumber,
+          organizationName: savedSupportRecord.organizationName,
+          postalCode: savedSupportRecord.postalCode || '',
+          address: savedSupportRecord.address,
+          phone: savedSupportRecord.phone || '',
+          isDefault: savedSupportRecord.isDefault,
           sourceFileName: file.name,
         });
-        setEditingSupportId(null);
+        setEditingSupportId(savedSupportRecord.id);
       }
 
-      if (!mergedCompName && !mergedSupName) {
+      if (!savedCompanyRecord && !savedSupportRecord) {
         onNotify(
           isJp
             ? '⚠️ ファイルから企業・支援機関情報を抽出できませんでした。手入力でご登録ください。'
@@ -327,10 +430,26 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
           'error'
         );
       } else {
+        if (!savedCompanyRecord && savedSupportRecord) {
+          setActiveSection('support');
+        }
+        const summaryParts: string[] = [];
+        if (savedCompanyRecord?.companyName) {
+          summaryParts.push(`③ ${savedCompanyRecord.companyName}`);
+        }
+        if (savedSupportRecord) {
+          summaryParts.push(
+            `c ${savedSupportRecord.organizationName}${
+              savedSupportRecord.registrationNumber
+                ? ` (${savedSupportRecord.registrationNumber})`
+                : ''
+            }${autoSetDefault ? (isJp ? '・デフォルト設定済' : ' · Đã đặt mặc định') : ''}`
+          );
+        }
         onNotify(
           isJp
-            ? `✅ 「${file.name}」から情報を自動抽出しました。内容を確認して保存を押してください。`
-            : `✅ Đã bóc tách thông tin từ "${file.name}"! Kiểm tra lại và bấm Lưu bên dưới.`,
+            ? `✅ 「${file.name}」から自動抽出＆保存しました: ${summaryParts.join(' ／ ')}`
+            : `✅ Đã đọc & tự động lưu từ "${file.name}": ${summaryParts.join(' | ')}`,
           'success'
         );
       }

@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ClipboardPaste,
   Copy,
+  CreditCard,
   ExternalLink,
   FileText,
   Image as ImageIcon,
@@ -111,6 +112,7 @@ import {
   extractNormalizedKyujinConditions,
   extractNormalizedMendanInfo,
   extractPlainTextFromLocalDocumentFile,
+  extractResidenceCardAndDesignationViaServer,
   extractRirekishoTextFromLocalFile,
   extractRirekishoViaServer,
   findDuplicateCandidate,
@@ -450,6 +452,7 @@ export default function App() {
   } | null>(null);
   const [editChatSnippet, setEditChatSnippet] = useState('');
   const [isExtractingCandidateAi, setIsExtractingCandidateAi] = useState(false);
+  const [isReadingResidenceCard, setIsReadingResidenceCard] = useState(false);
   const [currentImageBase64, setCurrentImageBase64] = useState<{
     mimeType: string;
     base64Data: string;
@@ -2524,6 +2527,204 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       showToast(fallbackMsg);
     } finally {
       setIsParsingRirekisho(false);
+    }
+  };
+
+  const handleResidenceCardFillCandidateEdit = async (files: File[]) => {
+    if (!editingPerson || files.length === 0) return;
+    setIsReadingResidenceCard(true);
+    setCandidateExtractBanner({
+      type: 'loading',
+      text:
+        uiLang === 'jp'
+          ? '🪪 在留カード（旧・新様式）・指定書を解析中...'
+          : '🪪 Đang đọc Thẻ ngoại kiều (mẫu cũ & mới) và 指定書...',
+    });
+    try {
+      const card = await extractResidenceCardAndDesignationViaServer(
+        files,
+        getFirebaseIdToken,
+        uiLang
+      );
+      const normNat = card.nationality ? normalizeCandidateNationality(card.nationality) : '';
+      const computedAge = card.birthDate ? calcJapaneseAgeFromBirthDate(card.birthDate) : '';
+
+      setEditingPerson((prev) =>
+        prev
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                name: card.fullName || prev.data.name,
+                birthDate: card.birthDate || prev.data.birthDate,
+                age: computedAge || prev.data.age,
+                gender: card.gender || prev.data.gender,
+                nationality: normNat || prev.data.nationality,
+                address: card.address || prev.data.address,
+                postalCode: card.postalCode || prev.data.postalCode,
+                residenceCardNumber: card.residenceCardNumber || prev.data.residenceCardNumber,
+                visaStatus: card.visaStatus || prev.data.visaStatus,
+                visaExpiry: card.visaExpiry || prev.data.visaExpiry,
+                previousCompany: card.previousCompany || prev.data.previousCompany,
+                desiredIndustry: card.industry || prev.data.desiredIndustry,
+              },
+            }
+          : prev
+      );
+
+      const summary = [
+        card.fullName,
+        card.residenceCardNumber ? `#${card.residenceCardNumber}` : '',
+        card.visaExpiry ? `期限:${card.visaExpiry}` : '',
+        card.previousCompany ? `前職:${card.previousCompany}` : '',
+        card.industry ? `分野:${card.industry}` : '',
+      ]
+        .filter(Boolean)
+        .join(' / ');
+      const msg =
+        uiLang === 'jp'
+          ? `🪪 在留カード・指定書から自動入力しました${summary ? `: ${summary}` : ''}`
+          : `🪪 Đã tự động điền từ Thẻ ngoại kiều / 指定書${summary ? `: ${summary}` : ''}`;
+      setCandidateExtractBanner({ type: 'success', text: msg });
+      showToast(msg);
+    } catch (err) {
+      const friendly = formatFriendlyAiError(err, uiLang);
+      setCandidateExtractBanner({ type: 'warning', text: `⚠️ ${friendly}` });
+      showToast(`⚠️ ${friendly}`);
+    } finally {
+      setIsReadingResidenceCard(false);
+    }
+  };
+
+  const handleResidenceCardFillRirekisho = async (files: File[]) => {
+    if (!rirekishoModal || files.length === 0) return;
+    setIsReadingResidenceCard(true);
+    setRirekishoStatusBanner({
+      type: 'loading',
+      text:
+        uiLang === 'jp'
+          ? '🪪 在留カード（旧・新様式）・指定書を解析中...'
+          : '🪪 Đang đọc Thẻ ngoại kiều (mẫu cũ & mới) và 指定書...',
+    });
+    try {
+      const card = await extractResidenceCardAndDesignationViaServer(
+        files,
+        getFirebaseIdToken,
+        uiLang
+      );
+      const normNat = card.nationality ? normalizeCandidateNationality(card.nationality) : '';
+      const computedAge = card.birthDate ? calcJapaneseAgeFromBirthDate(card.birthDate) : '';
+      const rirekishoGender =
+        card.gender === '男' ? '男性' : card.gender === '女' ? '女性' : '';
+      const inferredNativeLang =
+        normNat === 'ベトナム'
+          ? 'ベトナム語'
+          : normNat === 'ミャンマー'
+          ? 'ミャンマー語'
+          : normNat === 'インドネシア'
+          ? 'インドネシア語'
+          : normNat === 'フィリピン'
+          ? 'タガログ語・英語'
+          : normNat === 'ネパール'
+          ? 'ネパール語'
+          : normNat === '中国'
+          ? '中国語'
+          : normNat === 'カンボジア'
+          ? 'クメール語'
+          : '';
+
+      const p = rirekishoModal.person;
+      const isSchool = Boolean(p._isSchool || p.channel === 'school');
+      const nextDraft: RirekishoDraft = {
+        ...rirekishoModal.draft,
+        fullName: card.fullName || rirekishoModal.draft.fullName,
+        birthDate: card.birthDate || rirekishoModal.draft.birthDate,
+        age: computedAge || rirekishoModal.draft.age,
+        gender: rirekishoGender || rirekishoModal.draft.gender,
+        nationality: normNat || rirekishoModal.draft.nationality,
+        postalCode: card.postalCode || rirekishoModal.draft.postalCode,
+        address: card.address || rirekishoModal.draft.address,
+        visaStatus: card.visaStatus || rirekishoModal.draft.visaStatus,
+        visaExpiry: card.visaExpiry || rirekishoModal.draft.visaExpiry,
+        nativeLanguage:
+          (!rirekishoModal.draft.nativeLanguage ||
+            rirekishoModal.draft.nativeLanguage === '母国語') &&
+          inferredNativeLang
+            ? inferredNativeLang
+            : rirekishoModal.draft.nativeLanguage,
+      };
+
+      const syncCandidateCardFields = (list: Candidate[]) =>
+        list.map((c) => {
+          if (c.id !== p.id) return c;
+          return {
+            ...c,
+            name: c.name || card.fullName || c.name,
+            birthDate: card.birthDate || c.birthDate,
+            age: computedAge || c.age,
+            gender: card.gender || c.gender,
+            nationality: normNat || c.nationality,
+            postalCode: card.postalCode || c.postalCode,
+            address: card.address || c.address,
+            residenceCardNumber: card.residenceCardNumber || c.residenceCardNumber,
+            visaStatus: card.visaStatus || c.visaStatus,
+            visaExpiry: card.visaExpiry || c.visaExpiry,
+            previousCompany: card.previousCompany || c.previousCompany,
+            desiredIndustry: card.industry || c.desiredIndustry,
+          };
+        });
+      if (isSchool) {
+        setSchoolStudents(syncCandidateCardFields);
+      } else {
+        setCandidates(syncCandidateCardFields);
+      }
+
+      setRirekishoModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              draft: nextDraft,
+              person: {
+                ...prev.person,
+                name: prev.person.name || card.fullName || prev.person.name,
+                birthDate: card.birthDate || prev.person.birthDate,
+                age: computedAge || prev.person.age,
+                gender: card.gender || prev.person.gender,
+                nationality: normNat || prev.person.nationality,
+                postalCode: card.postalCode || prev.person.postalCode,
+                address: card.address || prev.person.address,
+                residenceCardNumber:
+                  card.residenceCardNumber || prev.person.residenceCardNumber,
+                visaStatus: card.visaStatus || prev.person.visaStatus,
+                visaExpiry: card.visaExpiry || prev.person.visaExpiry,
+                previousCompany: card.previousCompany || prev.person.previousCompany,
+                desiredIndustry: card.industry || prev.person.desiredIndustry,
+              },
+            }
+          : prev
+      );
+
+      const summary = [
+        card.fullName,
+        card.residenceCardNumber ? `#${card.residenceCardNumber}` : '',
+        card.visaExpiry ? `期限:${card.visaExpiry}` : '',
+        card.previousCompany ? `前職:${card.previousCompany}` : '',
+        card.industry ? `分野:${card.industry}` : '',
+      ]
+        .filter(Boolean)
+        .join(' / ');
+      const okMsg =
+        uiLang === 'jp'
+          ? `🪪 在留カード・指定書を履歴書へ自動反映しました${summary ? `: ${summary}` : ''}`
+          : `🪪 Đã tự động điền từ Thẻ ngoại kiều / 指定書 vào Rirekisho${summary ? `: ${summary}` : ''}`;
+      setRirekishoStatusBanner({ type: 'success', text: okMsg });
+      showToast(okMsg);
+    } catch (err) {
+      const friendly = formatFriendlyAiError(err, uiLang);
+      setRirekishoStatusBanner({ type: 'error', text: `⚠️ ${friendly}` });
+      showToast(`⚠️ ${friendly}`);
+    } finally {
+      setIsReadingResidenceCard(false);
     }
   };
 
@@ -10036,6 +10237,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       }}
                     />
                   </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-50">
+                    <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isReadingResidenceCard
+                      ? uiLang === 'jp'
+                        ? '読取中...'
+                        : 'Đang đọc thẻ...'
+                      : '🪪 在留カード・指定書から自動入力'}
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*,.pdf"
+                      disabled={isReadingResidenceCard}
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files || []);
+                        e.target.value = '';
+                        if (files.length > 0) void handleResidenceCardFillCandidateEdit(files);
+                      }}
+                    />
+                  </label>
                   <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-50">
                     <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
                     {uiLang === 'jp' ? '画像をアップロード' : 'Tải ảnh chụp'}
@@ -10518,6 +10739,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5"
                   />
                 </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block font-semibold">
+                  {uiLang === 'jp' ? '現住所（住居地）' : 'Địa chỉ hiện tại (住居地 trên Thẻ ngoại kiều)'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="東京都新宿区..."
+                  value={editingPerson.data.address || ''}
+                  onChange={(e) =>
+                    setEditingPerson({
+                      ...editingPerson,
+                      data: { ...editingPerson.data, address: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
               </div>
               <div>
                 <label className="mb-1 block font-semibold">
@@ -11149,6 +11387,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     ? '既存履歴書ファイル読込'
                     : 'Tải file Rirekisho có sẵn'}
                 </button>
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap">
+                  <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isReadingResidenceCard
+                    ? uiLang === 'jp'
+                      ? 'カード読取中...'
+                      : 'Đang đọc thẻ...'
+                    : '🪪 在留カード・指定書から自動入力'}
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,.pdf"
+                    disabled={isReadingResidenceCard}
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      e.target.value = '';
+                      if (files.length > 0) void handleResidenceCardFillRirekisho(files);
+                    }}
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={handleExportRirekishoExcel}

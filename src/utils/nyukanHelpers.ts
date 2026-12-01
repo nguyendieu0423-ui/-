@@ -734,6 +734,252 @@ export function workbookBufferToPlainText(buffer: ArrayBuffer): string {
   return sections.join('\n\n');
 }
 
+function toHalfWidthAlnumAndHyphens(input: string): string {
+  return String(input || '')
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[‐‑–—−ー－]/g, '-')
+    .trim();
+}
+
+function normalizePdfBrokenLabels(rawText: string): string {
+  let s = String(rawText || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[‐‑–—−ー－]/g, '-');
+
+  // Rejoin Japanese field labels split by whitespace/newlines during PDF text extraction
+  const brokenLabels: Array<[RegExp, string]> = [
+    [/委\s*託\s*契\s*約\s*を\s*締\s*結\s*し\s*て\s*い\s*た\s*登\s*録\s*支\s*援\s*機\s*関/g, '委託契約を締結していた登録支援機関'],
+    [/登\s*録\s*支\s*援\s*機\s*関/g, '登録支援機関'],
+    [/特\s*定\s*技\s*能\s*所\s*属\s*機\s*関/g, '特定技能所属機関'],
+    [/届\s*出\s*機\s*関/g, '届出機関'],
+    [/機\s*関\s*の\s*氏\s*名\s*又\s*は\s*名\s*称/g, '機関の氏名又は名称'],
+    [/氏\s*名\s*又\s*は\s*名\s*称/g, '氏名又は名称'],
+    [/機\s*関\s*の\s*住\s*所/g, '機関の住所'],
+    [/本\s*店\s*所\s*在\s*地/g, '本店所在地'],
+    [/登\s*録\s*番\s*号/g, '登録番号'],
+    [/法\s*人\s*番\s*号/g, '法人番号'],
+    [/郵\s*便\s*番\s*号/g, '郵便番号'],
+    [/電\s*話\s*番\s*号/g, '電話番号'],
+    [/〒\s*\n+\s*(\d{3})\s*[-\s]?\s*(\d{4})/g, '〒$1-$2'],
+    [/(\d{2})\s*登\s*[-]?\s*(\d{4,7})/g, '$1登-$2'],
+  ];
+  for (const [rx, rep] of brokenLabels) {
+    s = s.replace(rx, rep);
+  }
+  return s;
+}
+
+function extractEntityFieldsFromBlockText(blockText: string): {
+  registrationNumber: string;
+  corporateNumber: string;
+  name: string;
+  postalCode: string;
+  address: string;
+  contactPerson: string;
+  phone: string;
+} {
+  const lines = blockText
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  let registrationNumber = '';
+  let corporateNumber = '';
+  let name = '';
+  let postalCode = '';
+  let address = '';
+  let contactPerson = '';
+  let phone = '';
+
+  const stopLabelRx =
+    /^(?:登録番号|法人番号|機関の氏名又は名称|氏名又は名称|郵便番号|機関の住所|所在地|住所|電話番号|担当者|個人・法人の別|代表者|備考|③|c\s|b\s|d\s)/;
+
+  const isBoilerplateValue = (v: string) =>
+    /^(?:登録番号|法人番号|機関の氏名又は名称|氏名又は名称|郵便番号|機関の住所|所在地|住所|電話番号|担当者|個人[・/]法人の別|法人|個人|（該当するもの.*）|\(該当.*\)|〒)$/i.test(
+      v.trim()
+    );
+
+  // Registration number e.g. 24登-010987
+  const regMatch = blockText.match(/(\d{2}登-\d{4,7})/);
+  if (regMatch) {
+    registrationNumber = regMatch[1];
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    // 法人番号 (13 digits, possibly separated by spaces)
+    if (!corporateNumber && /法人番号/.test(line)) {
+      const candidateWindow = [line, lines[i + 1] || '', lines[i + 2] || ''].join(' ');
+      const afterLabel = candidateWindow.replace(/.*?法人番号[^0-9]*/, '');
+      const digitRuns = afterLabel.match(/(?:\d[\s‐-]*){13}/);
+      if (digitRuns) {
+        const d13 = digitRuns[0].replace(/\D/g, '');
+        if (d13.length === 13) corporateNumber = d13;
+      }
+    }
+
+    // 機関の氏名又は名称 / 氏名又は名称
+    if (!name && /機関の氏名又は名称|氏名又は名称|登録支援機関名|受入企業名/.test(line)) {
+      let val = line
+        .replace(/^.*?(?:機関の氏名又は名称|氏名又は名称|登録支援機関名|受入企業名)\s*[:：]?\s*/, '')
+        .replace(/^(?:（[^）]*）|\([^)]*\))\s*/g, '')
+        .trim();
+      if (!val || isBoilerplateValue(val)) {
+        for (let k = i + 1; k <= Math.min(lines.length - 1, i + 3); k += 1) {
+          const cand = lines[k].trim();
+          if (cand && !isBoilerplateValue(cand) && !stopLabelRx.test(cand) && !/^\d{13}$/.test(cand)) {
+            val = cand;
+            break;
+          }
+        }
+      }
+      if (val && !isBoilerplateValue(val)) {
+        name = val.replace(/\s*\(法人番号.*\)$/g, '').trim();
+      }
+    }
+
+    // Postal code
+    if (!postalCode) {
+      const zm = line.match(/〒\s*(\d{3})\s*[-\s]?\s*(\d{4})/);
+      if (zm) {
+        postalCode = `${zm[1]}-${zm[2]}`;
+      } else if (/郵便番号/.test(line)) {
+        const nextZ = `${line} ${lines[i + 1] || ''}`.match(/(\d{3})\s*[-]\s*(\d{4})/);
+        if (nextZ) postalCode = `${nextZ[1]}-${nextZ[2]}`;
+      }
+    }
+
+    // Address (機関の住所 / 本店所在地 / 所在地 / 住所)
+    if (!address && (/機関の住所|本店所在地|所在地|住所/.test(line) || /〒\s*\d{3}-\d{4}/.test(line))) {
+      let addrVal = line
+        .replace(/^.*?(?:機関の住所|本店所在地|所在地|住所)\s*[:：]?\s*/, '')
+        .replace(/〒\s*\d{3}[-\s]?\d{4}\s*/, '')
+        .replace(/^〒\s*/, '')
+        .trim();
+      if (!addrVal || isBoilerplateValue(addrVal) || /^\d{3}-\d{4}$/.test(addrVal)) {
+        const collected: string[] = [];
+        for (let k = i + 1; k <= Math.min(lines.length - 1, i + 3); k += 1) {
+          const cand = lines[k].replace(/〒\s*\d{3}[-\s]?\d{4}\s*/, '').trim();
+          if (!cand || stopLabelRx.test(cand) || isBoilerplateValue(cand)) break;
+          if (/^0\d{1,4}-\d{1,4}-\d{3,4}$/.test(cand)) break;
+          collected.push(cand);
+          if (collected.join('').length >= 8 && !/[都道府県市区町村]$/.test(cand)) break;
+        }
+        addrVal = collected.join('');
+      }
+      if (addrVal && !isBoilerplateValue(addrVal)) {
+        address = addrVal.replace(/^〒\s*\d{3}-\d{4}\s*/, '').trim();
+      }
+    }
+
+    // Contact person
+    if (!contactPerson && /担当者(?:氏名)?/.test(line)) {
+      let cVal = line.replace(/^.*?担当者(?:氏名)?\s*[:：]?\s*/, '').trim();
+      if (!cVal && lines[i + 1] && !stopLabelRx.test(lines[i + 1])) {
+        cVal = lines[i + 1].trim();
+      }
+      if (cVal && !isBoilerplateValue(cVal)) {
+        contactPerson = cVal;
+      }
+    }
+
+    // Phone
+    if (!phone && /電話番号|TEL/i.test(line)) {
+      const pm = `${line} ${lines[i + 1] || ''}`.match(/(0\d{1,4}-\d{1,4}-\d{3,4})/);
+      if (pm) phone = pm[1];
+    }
+  }
+
+  // Fallback phone inside block
+  if (!phone) {
+    const pm = blockText.match(/\b(0\d{1,4}-\d{1,4}-\d{3,4})\b/);
+    if (pm) phone = pm[1];
+  }
+
+  // Fallback organization/company name if label wasn't adjacent
+  if (!name) {
+    const compLine = lines.find(
+      (l) =>
+        /(?:株式会社|有限会社|合同会社|社会福祉法人|医療法人|協同組合|一般社団法人|NPO法人)/.test(
+          l
+        ) && !/登録支援機関|届出機関|受入機関/.test(l)
+    );
+    if (compLine) name = compLine.trim();
+  }
+
+  return { registrationNumber, corporateNumber, name, postalCode, address, contactPerson, phone };
+}
+
+export function extractCompanyAndSupportFromTextLocal(
+  rawText: string,
+  fileName = ''
+): {
+  company: Partial<NyukanCompanyMaster>;
+  supportOrg: Partial<RegisteredSupportOrgMaster>;
+} {
+  const norm = normalizePdfBrokenLabels(rawText);
+  const company: Partial<NyukanCompanyMaster> = { aliases: [], sourceFileName: fileName };
+  const supportOrg: Partial<RegisteredSupportOrgMaster> = { sourceFileName: fileName };
+
+  // Locate block boundaries
+  const supportStartRx =
+    /(?:c\s*委託契約を締結していた登録支援機関|委託契約を締結していた登録支援機関|委託契約を締結した登録支援機関|c\s*登録支援機関|登録支援機関（.*委託)/i;
+  const companyStartRx =
+    /(?:③\s*届出機関|特定技能所属機関（受入機関）|特定技能所属機関|届出機関（受入機関）|^届出機関\b)/im;
+
+  const supMatch = norm.match(supportStartRx);
+  const compMatch = norm.match(companyStartRx);
+
+  let supportBlock = '';
+  let companyBlock = '';
+
+  const supIdx = supMatch?.index ?? -1;
+  const compIdx = compMatch?.index ?? -1;
+
+  if (supIdx >= 0) {
+    const endIdx = compIdx > supIdx ? compIdx : Math.min(norm.length, supIdx + 1600);
+    supportBlock = norm.slice(supIdx, endIdx);
+  } else {
+    // Fallback: look for registration number e.g. 24登-010987 (common in 3-1-2 / 3-3-2 / 支援計画書)
+    const regLoc = norm.match(/(\d{2}登-\d{4,7})/);
+    if (regLoc?.index !== undefined) {
+      const start = Math.max(0, regLoc.index - 250);
+      const end =
+        compIdx > regLoc.index ? compIdx : Math.min(norm.length, regLoc.index + 900);
+      supportBlock = norm.slice(start, end);
+    }
+  }
+
+  if (compIdx >= 0) {
+    const endIdx = supIdx > compIdx ? supIdx : Math.min(norm.length, compIdx + 1800);
+    companyBlock = norm.slice(compIdx, endIdx);
+  }
+
+  if (supportBlock) {
+    const parsedSup = extractEntityFieldsFromBlockText(supportBlock);
+    if (parsedSup.registrationNumber) supportOrg.registrationNumber = parsedSup.registrationNumber;
+    if (parsedSup.corporateNumber) supportOrg.corporateNumber = parsedSup.corporateNumber;
+    if (parsedSup.name) supportOrg.organizationName = parsedSup.name;
+    if (parsedSup.postalCode) supportOrg.postalCode = parsedSup.postalCode;
+    if (parsedSup.address) supportOrg.address = parsedSup.address;
+    if (parsedSup.phone) supportOrg.phone = parsedSup.phone;
+  }
+
+  if (companyBlock) {
+    const parsedComp = extractEntityFieldsFromBlockText(companyBlock);
+    if (parsedComp.corporateNumber) company.corporateNumber = parsedComp.corporateNumber;
+    if (parsedComp.name) company.companyName = parsedComp.name;
+    if (parsedComp.postalCode) company.postalCode = parsedComp.postalCode;
+    if (parsedComp.address) company.address = parsedComp.address;
+    if (parsedComp.contactPerson) company.contactPerson = parsedComp.contactPerson;
+    if (parsedComp.phone) company.phone = parsedComp.phone;
+  }
+
+  return { company, supportOrg };
+}
+
 export function extractCompanyMasterFromWorkbookLocal(
   buffer: ArrayBuffer,
   fileName = ''
@@ -746,9 +992,7 @@ export function extractCompanyMasterFromWorkbookLocal(
   const supportOrg: Partial<RegisteredSupportOrgMaster> = { sourceFileName: fileName };
 
   const digits13 = (v: string) => {
-    const d = v
-      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-      .replace(/\D/g, '');
+    const d = toHalfWidthAlnumAndHyphens(v).replace(/\D/g, '');
     return d.length === 13 ? d : '';
   };
 
@@ -759,12 +1003,21 @@ export function extractCompanyMasterFromWorkbookLocal(
     let section: 'person' | 'support' | 'company' = 'person';
 
     for (let r = 0; r < rows.length; r += 1) {
-      const cells = (rows[r] || []).map((c) => String(c ?? '').replace(/\s+/g, ' ').trim());
+      const cells = (rows[r] || []).map((c) =>
+        normalizePdfBrokenLabels(String(c ?? '').replace(/\s+/g, ' ').trim())
+      );
       const joined = cells.join(' ');
-      if (/登録支援機関|c\s*登録支援/i.test(joined)) {
+      if (/登録支援機関|c\s*登録支援|委託契約を締結していた登録支援機関/i.test(joined)) {
         section = 'support';
       } else if (/届出機関|③\s*届出|受入機関|特定技能所属機関/i.test(joined)) {
         section = 'company';
+      }
+
+      // Row-level registration number detection even when label is on previous row
+      const rowRegMatch = toHalfWidthAlnumAndHyphens(joined).match(/(\d{2}登-\d{4,7})/);
+      if (rowRegMatch && !supportOrg.registrationNumber) {
+        supportOrg.registrationNumber = rowRegMatch[0];
+        if (section === 'person') section = 'support';
       }
 
       for (let c = 0; c < cells.length; c += 1) {
@@ -772,18 +1025,23 @@ export function extractCompanyMasterFromWorkbookLocal(
         if (!label) continue;
         const rightVal =
           cells
-            .slice(c + 1, Math.min(cells.length, c + 8))
-            .find((v) => v && !/^(?:法人番号|郵便番号|住所|電話番号|担当者|登録番号|氏名)$/.test(v)) || '';
+            .slice(c + 1, Math.min(cells.length, c + 15))
+            .find((v) => v && !/^(?:法人番号|郵便番号|住所|電話番号|担当者|登録番号|氏名|〒)$/.test(v)) ||
+          '';
 
-        if (/登録番号/.test(label) && /\d{2}登/.test(rightVal || joined)) {
-          const m = (rightVal || joined).match(/\d{2}登[-‐‑–—]?\d{4,7}/);
+        if (/登録番号/.test(label)) {
+          const m = toHalfWidthAlnumAndHyphens(rightVal || joined).match(/\d{2}登-?\d{4,7}/);
           if (m && !supportOrg.registrationNumber) {
             supportOrg.registrationNumber = m[0];
           }
         }
 
         if (/法人番号/.test(label)) {
-          const d = digits13(rightVal || joined);
+          const rowDigits = cells
+            .slice(c + 1)
+            .map((v) => toHalfWidthAlnumAndHyphens(v).replace(/\D/g, ''))
+            .join('');
+          const d = digits13(rightVal || joined) || (rowDigits.length === 13 ? rowDigits : '');
           if (d) {
             if (section === 'support' && !supportOrg.corporateNumber) {
               supportOrg.corporateNumber = d;
@@ -793,28 +1051,35 @@ export function extractCompanyMasterFromWorkbookLocal(
           }
         }
 
-        if (/機関の氏名又は名称|企業名|受入企業名/.test(label) && rightVal) {
+        if (/機関の氏名又は名称|氏名又は名称|企業名|受入企業名/.test(label) && rightVal) {
           if (section === 'support' && !supportOrg.organizationName) {
             supportOrg.organizationName = rightVal;
-          } else if (!company.companyName) {
+          } else if (section !== 'support' && !company.companyName) {
             company.companyName = rightVal;
           }
         }
 
-        if (/郵便番号/.test(label) && rightVal) {
-          const z = rightVal.match(/\d{3}[-‐]?\d{4}/)?.[0] || rightVal;
-          if (section === 'support' && !supportOrg.postalCode) {
-            supportOrg.postalCode = z;
-          } else if (!company.postalCode) {
-            company.postalCode = z;
+        if ((/郵便番号/.test(label) || /^〒$/.test(label)) && (rightVal || joined)) {
+          const zipSrc = toHalfWidthAlnumAndHyphens(rightVal || joined);
+          const z = zipSrc.match(/\d{3}-?\d{4}/)?.[0] || '';
+          const fmtZ = z.replace(/^(\d{3})(\d{4})$/, '$1-$2');
+          if (fmtZ) {
+            if (section === 'support' && !supportOrg.postalCode) {
+              supportOrg.postalCode = fmtZ;
+            } else if (section !== 'support' && !company.postalCode) {
+              company.postalCode = fmtZ;
+            }
           }
         }
 
         if (/機関の住所|所在地|住所（本店）|^住所/.test(label) && rightVal) {
-          if (section === 'support' && !supportOrg.address) {
-            supportOrg.address = rightVal;
-          } else if (!company.address) {
-            company.address = rightVal;
+          const cleanAddr = rightVal.replace(/^〒\s*\d{3}-?\d{4}\s*/, '').trim();
+          if (cleanAddr) {
+            if (section === 'support' && !supportOrg.address) {
+              supportOrg.address = cleanAddr;
+            } else if (section !== 'support' && !company.address) {
+              company.address = cleanAddr;
+            }
           }
         }
 
@@ -823,13 +1088,50 @@ export function extractCompanyMasterFromWorkbookLocal(
         }
 
         if (/電話番号/.test(label) && rightVal) {
+          const cleanPhone = toHalfWidthAlnumAndHyphens(rightVal);
           if (section === 'support' && !supportOrg.phone) {
-            supportOrg.phone = rightVal;
-          } else if (!company.phone) {
-            company.phone = rightVal;
+            supportOrg.phone = cleanPhone;
+          } else if (section !== 'support' && !company.phone) {
+            company.phone = cleanPhone;
           }
         }
       }
+    }
+  }
+
+  // Fallback to text parser over flattened workbook text if support org wasn't caught
+  if (!supportOrg.organizationName || !supportOrg.registrationNumber) {
+    const plain = workbookBufferToPlainText(buffer);
+    const textFallback = extractCompanyAndSupportFromTextLocal(plain, fileName);
+    if (!supportOrg.registrationNumber && textFallback.supportOrg.registrationNumber) {
+      supportOrg.registrationNumber = textFallback.supportOrg.registrationNumber;
+    }
+    if (!supportOrg.corporateNumber && textFallback.supportOrg.corporateNumber) {
+      supportOrg.corporateNumber = textFallback.supportOrg.corporateNumber;
+    }
+    if (!supportOrg.organizationName && textFallback.supportOrg.organizationName) {
+      supportOrg.organizationName = textFallback.supportOrg.organizationName;
+    }
+    if (!supportOrg.postalCode && textFallback.supportOrg.postalCode) {
+      supportOrg.postalCode = textFallback.supportOrg.postalCode;
+    }
+    if (!supportOrg.address && textFallback.supportOrg.address) {
+      supportOrg.address = textFallback.supportOrg.address;
+    }
+    if (!supportOrg.phone && textFallback.supportOrg.phone) {
+      supportOrg.phone = textFallback.supportOrg.phone;
+    }
+    if (!company.corporateNumber && textFallback.company.corporateNumber) {
+      company.corporateNumber = textFallback.company.corporateNumber;
+    }
+    if (!company.companyName && textFallback.company.companyName) {
+      company.companyName = textFallback.company.companyName;
+    }
+    if (!company.postalCode && textFallback.company.postalCode) {
+      company.postalCode = textFallback.company.postalCode;
+    }
+    if (!company.address && textFallback.company.address) {
+      company.address = textFallback.company.address;
     }
   }
 

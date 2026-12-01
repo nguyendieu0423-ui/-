@@ -7995,6 +7995,124 @@ export const extractCandidateViaServer = async (
   };
 };
 
+export interface ExtractedResidenceCardAndDesignation {
+  fullName: string;
+  gender: string;
+  birthDate: string;
+  nationality: string;
+  residenceCardNumber: string;
+  address: string;
+  postalCode: string;
+  visaExpiry: string;
+  visaStatus: string;
+  previousCompany: string;
+  industry: string;
+  jobCategory: string;
+}
+
+export const extractResidenceCardAndDesignationViaServer = async (
+  files: File[],
+  getIdToken?: () => Promise<string | null>,
+  lang: 'vi' | 'jp' = 'vi'
+): Promise<ExtractedResidenceCardAndDesignation> => {
+  const fileList = (files || []).filter(Boolean);
+  if (fileList.length === 0) {
+    throw new Error(
+      lang === 'jp'
+        ? '在留カード・指定書の画像（JPG/PNG）またはPDFを選択してください。'
+        : 'Vui lòng chọn ít nhất 1 ảnh (JPG/PNG) hoặc PDF của Thẻ ngoại kiều / 指定書.'
+    );
+  }
+
+  const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+  for (const file of fileList) {
+    const lower = file.name.toLowerCase();
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lower)) {
+      const compressed = await compressImageFileToBase64(file, 1600, 0.85);
+      parts.push({
+        inlineData: {
+          mimeType: compressed.mimeType,
+          data: compressed.base64Data,
+        },
+      });
+    } else if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+      if (file.size > 15 * 1024 * 1024) {
+        throw new Error(
+          lang === 'jp'
+            ? `PDF「${file.name}」のサイズが15MBを超えています。圧縮して再試行してください。`
+            : `File PDF "${file.name}" vượt quá 15MB. Vui lòng nén nhỏ lại trước khi tải lên.`
+        );
+      }
+      const base64Data = await fileToBase64Raw(file);
+      parts.push({
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: base64Data,
+        },
+      });
+    } else {
+      const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
+      const txt = typeof localDoc === 'string' ? localDoc : localDoc?.text || '';
+      if (txt.trim()) {
+        parts.push({ text: txt });
+      }
+    }
+  }
+
+  if (parts.length === 0) {
+    throw new Error(
+      lang === 'jp'
+        ? '在留カード・指定書の画像（JPG/PNG）またはPDFを選択してください。'
+        : 'Vui lòng chọn ảnh (JPG/PNG) hoặc file PDF của Thẻ ngoại kiều (在留カード) / 指定書.'
+    );
+  }
+
+  const token = getIdToken ? await getIdToken() : null;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const response = await fetch('/api/gemini/extract-residence-card', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ parts }),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    code?: string;
+    card?: Partial<ExtractedResidenceCardAndDesignation>;
+  };
+  if (!response.ok || !data.card) {
+    const err = new Error(data?.error || `HTTP ${response.status}`) as Error & {
+      code?: string;
+      status?: number;
+    };
+    err.code = data?.code;
+    err.status = response.status;
+    throw err;
+  }
+
+  const c = data.card;
+  return {
+    fullName: String(c.fullName || '').trim(),
+    gender: String(c.gender || '').trim(),
+    birthDate: c.birthDate ? normalizeExtractedDateYmd(String(c.birthDate)) : '',
+    nationality: String(c.nationality || '').trim(),
+    residenceCardNumber: String(c.residenceCardNumber || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 12),
+    address: String(c.address || '').trim(),
+    postalCode: String(c.postalCode || '').trim(),
+    visaExpiry: c.visaExpiry ? normalizeExtractedDateYmd(String(c.visaExpiry)) : '',
+    visaStatus: String(c.visaStatus || '').trim(),
+    previousCompany: String(c.previousCompany || '').trim(),
+    industry: String(c.industry || '').trim(),
+    jobCategory: String(c.jobCategory || '').trim(),
+  };
+};
+
 export const recognizeCandidateImageWithTesseract = async (
   imageSource: string | Blob,
   onProgress?: (progressText: string) => void
