@@ -6,6 +6,7 @@ export const STORAGE_KEYS = {
   KYUJINS: 'tokutei_kyujins_v2',
   PT_PARTNERS: 'tokutei_pt_partners_v2',
   RESIGNATIONS: 'tokutei_resignations_v1',
+  CONTRACT_CHANGES: 'tokutei_contract_changes_v1',
   DAILY_FOCUS: 'tokutei_daily_focus_v1',
   GAS_URL: 'tokutei_gas_webapp_url_v2',
   UI_LANG: 'tokutei_crm_ui_lang_v1',

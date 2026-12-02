@@ -1,11 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Bell,
   Building2,
   Calendar,
   CalendarCheck,
   CheckCircle2,
+  ChevronDown,
   ClipboardPaste,
   Copy,
   CreditCard,
@@ -108,6 +110,7 @@ interface ResignationTabProps {
   onSyncCalendarSingle: (record: ResignationRecord) => Promise<void> | void;
   onSyncCalendarBulk: () => Promise<void> | void;
   onConvertToCandidate: (record: ResignationRecord) => void;
+  onTransferToContractChange?: (record: ResignationRecord) => void;
   syncingCalendarIds: Record<string, boolean>;
   isBulkCalendarSyncing: boolean;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -404,6 +407,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   onSyncCalendarSingle,
   onSyncCalendarBulk,
   onConvertToCandidate,
+  onTransferToContractChange,
   syncingCalendarIds,
   isBulkCalendarSyncing,
   onNotify,
@@ -414,11 +418,29 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const residenceCardInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [nationalityFilter, setNationalityFilter] = useState('all');
   const [unconfirmedOnly, setUnconfirmedOnly] = useState(false);
   const [resigMonthFilter, setResigMonthFilter] = useState('all');
   const [resigIndustryFilter, setResigIndustryFilter] = useState('all');
+  const [visibleLimit, setVisibleLimit] = useState(20);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setVisibleLimit(20);
+  }, [
+    debouncedSearchQuery,
+    statusFilter,
+    nationalityFilter,
+    unconfirmedOnly,
+    resigMonthFilter,
+    resigIndustryFilter,
+  ]);
 
   const [editingRecord, setEditingRecord] = useState<ResignationRecord | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -587,7 +609,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   }, [records, lang, c.unassignedIndustry]);
 
   const filteredRecords = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     return [...records]
       .filter((r) => {
         if (unconfirmedOnly && !hasUnconfirmedResignationDate(r)) return false;
@@ -645,7 +667,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       });
   }, [
     records,
-    searchQuery,
+    debouncedSearchQuery,
     statusFilter,
     nationalityFilter,
     unconfirmedOnly,
@@ -653,6 +675,11 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
     resigIndustryFilter,
     lang,
   ]);
+
+  const displayedRecords = useMemo(
+    () => filteredRecords.slice(0, visibleLimit),
+    [filteredRecords, visibleLimit]
+  );
 
   const openAddModal = () => {
     setEditingRecord(null);
@@ -1054,20 +1081,6 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           </button>
           <button
             type="button"
-            onClick={() =>
-              setNyukanModalState({
-                isOpen: true,
-                mode: '3-1-1-and-1-6',
-                resignations: [],
-              })
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            📝 契約変更届 (3-1-1号) &amp; 1-6別紙作成
-          </button>
-          <button
-            type="button"
             onClick={() => setIsPasteSheetModalOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -1362,7 +1375,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
         </div>
       ) : (
         <div className="print:hidden space-y-3">
-          {filteredRecords.map((rec) => {
+          {displayedRecords.map((rec) => {
             const displayName = getResignationDisplayName(rec, lang);
             const deadlineInfo = assessResignationDeadline(
               rec.paperworkDeadline,
@@ -1777,6 +1790,17 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                       {rec.convertedCandidateId ? c.convertedBtn : c.convertBtn}
                     </button>
 
+                    {onTransferToContractChange && (
+                      <button
+                        type="button"
+                        onClick={() => onTransferToContractChange(rec)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                      >
+                        <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                        🔄 契約変更管理へ移動
+                      </button>
+                    )}
+
                     <div className="flex items-center justify-end gap-1.5 pt-1">
                       <button
                         type="button"
@@ -1800,6 +1824,21 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
               </div>
             );
           })}
+
+          {filteredRecords.length > displayedRecords.length && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + 20)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+              >
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                {lang === 'jp'
+                  ? `もっと見る (+${Math.min(20, filteredRecords.length - displayedRecords.length)}件 / 残り${filteredRecords.length - displayedRecords.length}件)`
+                  : `Xem thêm (+${Math.min(20, filteredRecords.length - displayedRecords.length)} / còn ${filteredRecords.length - displayedRecords.length})`}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

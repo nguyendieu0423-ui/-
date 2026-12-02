@@ -1,9 +1,14 @@
-import type { Candidate, ResignationRecord } from '../types/crm';
+import type { Candidate, ContractChangeRecord, ResignationRecord } from '../types/crm';
 import {
   extractNormalizedMendanInfo,
   getEffectiveProposedCompany,
 } from './crmHelpers';
-import { normalizeAndAutoComputeResignationDates } from './resignationHelpers';
+import {
+  addDaysToYmd,
+  normalizeAndAutoComputeResignationDates,
+  subtractDaysFromYmd,
+} from './resignationHelpers';
+import { getContractChangeProcedureLabel } from './contractChangeHelpers';
 
 export interface ParsedScheduleJst {
   dateIso: string;
@@ -17,7 +22,7 @@ export interface ParsedScheduleJst {
 
 export interface CalendarEventDraft {
   candidateId: string;
-  entityType?: 'candidate' | 'resignation';
+  entityType?: 'candidate' | 'resignation' | 'contract_change';
   candidateName: string;
   eventTitle: string;
   description: string;
@@ -26,7 +31,7 @@ export interface CalendarEventDraft {
   endIso: string;
   displayDateTime: string;
   existingEventId?: string;
-  appointmentType: 'interview' | 'mendan' | 'resignation_deadline';
+  appointmentType: 'interview' | 'mendan' | 'resignation_deadline' | 'contract_change_deadline';
   reminderMinutes?: number[];
 }
 
@@ -270,6 +275,57 @@ export function buildResignationCalendarEventDraft(
     existingEventId: normalized.googleCalendarEventId,
     appointmentType: 'resignation_deadline',
     reminderMinutes: [1440, 120], // Nhắc nhở trước 1 ngày (24h) và trước 2 giờ
+  };
+}
+
+export function buildContractChangeCalendarEventDraft(
+  record: ContractChangeRecord
+): CalendarEventDraft | null {
+  const effectiveDeadline =
+    record.paperworkDeadline ||
+    (record.changeDate ? subtractDaysFromYmd(record.changeDate, 3) : '');
+  const effectiveLegal =
+    record.legalDeadline || (record.changeDate ? addDaysToYmd(record.changeDate, 14) : '');
+  const parsedTarget =
+    parseScheduleDateTimeJst(effectiveDeadline, 9) ||
+    parseScheduleDateTimeJst(record.changeDate, 9);
+  if (!parsedTarget) {
+    return null;
+  }
+
+  const procLabel = getContractChangeProcedureLabel(record.procedureType, 'jp');
+  const changeDateDisplay = record.changeDate || record.changeDateRaw || '未確定';
+  const eventTitle = `[3-1-1 / 1-6別紙 書類期限] ${record.fullName || '対象者'} - ${record.companyName || '企業'} (${changeDateDisplay})`;
+
+  const descriptionLines = [
+    `氏名: ${record.fullName || '未設定'}`,
+    `国籍: ${record.nationality || '未設定'}`,
+    `在留カード番号: ${record.residenceCardNumber || '未設定'}`,
+    `受入企業: ${record.companyName || '未設定'}`,
+    `手続区分: ${procLabel}`,
+    `変更年月日: ${changeDateDisplay}`,
+    `社内準備期限 (変更日-3日): ${effectiveDeadline || '未設定'}`,
+    `入管法定提出期限 (変更日+14日): ${effectiveLegal || '未設定'}`,
+    `ステータス: ${record.paperworkStatus || 'Chưa làm'}`,
+    record.changeDetails ? `変更内容: ${record.changeDetails}` : '',
+    record.handoverNotes ? `メモ: ${record.handoverNotes}` : '',
+    '',
+    '⏰ リマインド推奨：前日（24時間前）および2時間前',
+  ].filter(Boolean);
+
+  return {
+    candidateId: record.id,
+    entityType: 'contract_change',
+    candidateName: record.fullName,
+    eventTitle,
+    description: descriptionLines.join('\n'),
+    dateIso: parsedTarget.dateIso,
+    startIso: parsedTarget.startIso,
+    endIso: parsedTarget.endIso,
+    displayDateTime: parsedTarget.displayDateTime,
+    existingEventId: record.googleCalendarEventId,
+    appointmentType: 'contract_change_deadline',
+    reminderMinutes: [1440, 120],
   };
 }
 

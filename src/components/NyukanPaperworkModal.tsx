@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Building2,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import type {
   Candidate,
+  ContractChangeRecord,
   NyukanBilingualLang,
   NyukanCompanyMaster,
   NyukanTemplateMeta,
@@ -46,12 +48,14 @@ import {
   exportNyukan312And34Bundle,
   exportNyukan312Excel,
   exportNyukan34Excel,
+  extractUnified16BesshiPreviewModel,
   ISA_OFFICIAL_FORM_URL,
   loadNyukanTemplateMetaMap,
   NYUKAN_TEMPLATE_LABELS,
   removeOfficialNyukanTemplate,
   saveOfficialNyukanTemplate,
   type NyukanPersonData,
+  type Unified16BesshiPreviewModel,
 } from '../utils/nyukanTemplateStorage';
 import {
   buildEigyoResignationShareMessage,
@@ -68,6 +72,7 @@ import {
   sanitizeResidenceCardNumber,
   type NyukanEigyoPresetId,
 } from '../utils/resignationHelpers';
+import { buildContractChangeEigyoMessage } from '../utils/contractChangeHelpers';
 import {
   extractPlainTextFromLocalDocumentFile,
   formatFriendlyAiError,
@@ -77,19 +82,33 @@ import type { UiLang } from '../i18n/crmTranslations';
 
 export type NyukanModalMode = '3-1-2' | '3-1-1-and-1-6';
 
+const PCT_WIDTH_CLASS: Record<number, string> = {
+  1: 'w-[1%]', 2: 'w-[2%]', 3: 'w-[3%]', 4: 'w-[4%]', 5: 'w-[5%]',
+  6: 'w-[6%]', 7: 'w-[7%]', 8: 'w-[8%]', 9: 'w-[9%]', 10: 'w-[10%]',
+  11: 'w-[11%]', 12: 'w-[12%]', 13: 'w-[13%]', 14: 'w-[14%]', 15: 'w-[15%]',
+  16: 'w-[16%]', 17: 'w-[17%]', 18: 'w-[18%]', 19: 'w-[19%]', 20: 'w-[20%]',
+  21: 'w-[21%]', 22: 'w-[22%]', 23: 'w-[23%]', 24: 'w-[24%]', 25: 'w-[25%]',
+  26: 'w-[26%]', 27: 'w-[27%]', 28: 'w-[28%]', 29: 'w-[29%]', 30: 'w-[30%]',
+  31: 'w-[31%]', 32: 'w-[32%]', 33: 'w-[33%]', 34: 'w-[34%]', 35: 'w-[35%]',
+  36: 'w-[36%]', 37: 'w-[37%]', 38: 'w-[38%]', 39: 'w-[39%]', 40: 'w-[40%]',
+};
+
 export interface NyukanPaperworkModalProps {
   isOpen: boolean;
   onClose: () => void;
   lang: UiLang;
   initialMode: NyukanModalMode;
   initialResignations?: ResignationRecord[];
+  initialContractChanges?: ContractChangeRecord[];
   initialCandidate?: Candidate | null;
   resignations?: ResignationRecord[];
+  contractChanges?: ContractChangeRecord[];
   candidates: Candidate[];
   companies: NyukanCompanyMaster[];
   supportOrgs: RegisteredSupportOrgMaster[];
   onOpenCompanyMasterModal: () => void;
   onMarkResignationComplete?: (resignationIds: string[]) => Promise<void> | void;
+  onMarkContractChangeComplete?: (contractChangeIds: string[]) => Promise<void> | void;
   getIdToken?: () => Promise<string | null>;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -157,19 +176,48 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
   };
 }
 
+function buildPersonDataFromContractChange(
+  cc: ContractChangeRecord,
+  cand?: Candidate
+): NyukanPersonData {
+  const draft = cand?.savedRirekisho?.draft;
+  const fullName = stripPlaceholderExampleValue(cc.fullName || draft?.fullName || cand?.name || '');
+  const nationality = normalizeResignationNationality(
+    cc.nationality || draft?.nationality || cand?.nationality || ''
+  );
+  const industry = stripPlaceholderExampleValue(cc.industry || cand?.desiredIndustry || '');
+  const rawCard = stripPlaceholderExampleValue(cc.residenceCardNumber || cand?.residenceCardNumber || '');
+  return {
+    fullName,
+    gender: cc.gender || draft?.gender || cand?.gender || '男',
+    birthDate: cc.birthDate || draft?.birthDate || cand?.birthDate || '',
+    nationality: nationality === '国籍不明' ? '' : nationality,
+    residenceCardNumber: sanitizeResidenceCardNumber(rawCard) || '',
+    visaExpiry: cc.visaExpiry || draft?.visaExpiry || cand?.visaExpiry || '',
+    address: stripPlaceholderExampleValue(cc.address || draft?.address || cand?.address || ''),
+    visaStatus: stripPlaceholderExampleValue(cc.visaStatus) || '特定技能1号',
+    visaPeriod: stripPlaceholderExampleValue(cc.visaPeriod) || '',
+    industry,
+    jobCategory: stripPlaceholderExampleValue(cc.jobCategory) || mapIndustryToDefaultJobCategory(industry),
+  };
+}
+
 export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   isOpen,
   onClose,
   lang,
   initialMode,
   initialResignations = [],
+  initialContractChanges = [],
   initialCandidate = null,
   resignations = [],
+  contractChanges = [],
   candidates,
   companies,
   supportOrgs,
   onOpenCompanyMasterModal,
   onMarkResignationComplete,
+  onMarkContractChangeComplete,
   getIdToken,
   onNotify,
 }) => {
@@ -187,6 +235,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   // Person & Batch state
   const [selectedPersonSelectValue, setSelectedPersonSelectValue] = useState<string>('');
   const [selectedResigIds, setSelectedResigIds] = useState<string[]>([]);
+  const [selectedCcIds, setSelectedCcIds] = useState<string[]>([]);
   const [markCompleteOnExport, setMarkCompleteOnExport] = useState<boolean>(false);
   const [completedStatusNotice, setCompletedStatusNotice] = useState<string>('');
   const [eigyoShareText, setEigyoShareText] = useState<string>('');
@@ -257,8 +306,18 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   const [printPreviewMode, setPrintPreviewMode] = useState<
     'none' | '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6'
   >('none');
+  const [unified16Preview, setUnified16Preview] = useState<Unified16BesshiPreviewModel | null>(null);
   const licenseInputRef = useRef<HTMLInputElement | null>(null);
   const prevInitKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.body.classList.remove('nyukan-printing');
+        document.getElementById('nyukan-dynamic-page-style')?.remove();
+      }
+    };
+  }, []);
 
   // Sync defaults ONLY when modal opens or target subject changes (never reset on master edits)
   useEffect(() => {
@@ -266,7 +325,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       prevInitKeyRef.current = '';
       return;
     }
-    const initKey = `${initialMode}::${initialResignations.map((r) => r.id).join(',')}::${initialCandidate?.id || ''}`;
+    const initKey = `${initialMode}::${initialResignations.map((r) => r.id).join(',')}::${initialContractChanges.map((cc) => cc.id).join(',')}::${initialCandidate?.id || ''}`;
     if (prevInitKeyRef.current === initKey) return;
     prevInitKeyRef.current = initKey;
 
@@ -294,7 +353,52 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       setSelectedSupportId('');
     }
 
-    if (initialMode === '3-1-2' && initialResignations.length > 0) {
+    if (initialMode === '3-1-1-and-1-6' && initialContractChanges.length > 0) {
+      const primaryCc = initialContractChanges[0];
+      const matchedCand = findMatchingCandidateForResignation(
+        { fullName: primaryCc.fullName } as ResignationRecord,
+        candidates
+      );
+      setSelectedPersonSelectValue(`cc:${primaryCc.id}`);
+      setSelectedResigIds([]);
+      setSelectedCcIds(initialContractChanges.map((cItem) => cItem.id));
+      const pData = buildPersonDataFromContractChange(primaryCc, matchedCand);
+      setPerson(pData);
+      setBilingualLang(getBilingualLangForNationality(pData.nationality));
+      if (initialContractChanges.length > 1) {
+        setBatchPeople(
+          initialContractChanges.map((cItem) => {
+            const mc = findMatchingCandidateForResignation(
+              { fullName: cItem.fullName } as ResignationRecord,
+              candidates
+            );
+            return buildPersonDataFromContractChange(cItem, mc);
+          })
+        );
+      } else {
+        setBatchPeople([]);
+      }
+      setChangeDate(primaryCc.changeDate || getJstTodayYmd());
+      setChangeSummary(
+        primaryCc.changeDetails || '就業場所の追加・変更（参考様式第1-6号別紙のとおり）'
+      );
+      const matchedComp = findMatchingCompanyMaster(primaryCc.companyName, companies);
+      if (matchedComp) {
+        setSelectedCompanyId(matchedComp.id);
+        setCompanyFields({ ...matchedComp });
+      } else {
+        setSelectedCompanyId('');
+        setCompanyFields({
+          corporateNumber: '',
+          companyName: primaryCc.companyName || '',
+          postalCode: '',
+          address: '',
+          contactPerson: '',
+          phone: '',
+        });
+      }
+    } else if (initialMode === '3-1-2' && initialResignations.length > 0) {
+      setSelectedCcIds([]);
       const primary = initialResignations[0];
       const matchedCand = findMatchingCandidateForResignation(primary, candidates);
       setSelectedPersonSelectValue(`resig:${primary.id}`);
@@ -344,6 +448,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         });
       }
     } else {
+      setSelectedCcIds([]);
       const cand = initialCandidate || candidates[0];
       const fallbackResig = !initialCandidate && resignations.length > 0 && initialMode === '3-1-2'
         ? resignations[0]
@@ -409,7 +514,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         }
       }
     }
-  }, [isOpen, initialMode, initialResignations, initialCandidate, resignations, candidates, companies, supportOrgs]);
+  }, [isOpen, initialMode, initialResignations, initialContractChanges, initialCandidate, resignations, contractChanges, candidates, companies, supportOrgs]);
 
   // Lightweight live sync when user edits Company Master inside CompanyMasterModal (never resets Support Org or other form state)
   useEffect(() => {
@@ -444,6 +549,21 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     });
   }, [resignations, companyFields.companyName, companies]);
 
+  const sameCompanyContractChanges = useMemo(() => {
+    const targetComp = String(companyFields.companyName || '').trim();
+    if (!targetComp || contractChanges.length === 0) return [];
+    const targetNorm = normalizeCompanyMatchKey(targetComp);
+    return contractChanges.filter((cc) => {
+      if (!cc.companyName) return false;
+      const rNorm = normalizeCompanyMatchKey(cc.companyName);
+      if (rNorm && targetNorm && (rNorm === targetNorm || rNorm.includes(targetNorm) || targetNorm.includes(rNorm))) {
+        return true;
+      }
+      const matched = findMatchingCompanyMaster(cc.companyName, companies);
+      return Boolean(matched && normalizeCompanyMatchKey(matched.companyName) === targetNorm);
+    });
+  }, [contractChanges, companyFields.companyName, companies]);
+
   const targetNamesList = useMemo(
     () =>
       batchPeople.length > 1
@@ -460,15 +580,31 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
 
   const defaultEigyoShareText = useMemo(
     () =>
-      buildEigyoResignationShareMessage({
-        companyName: companyFields.companyName,
-        peopleNames: targetNamesList,
-        resignationDate: mode === '3-1-2' ? terminationDate : changeDate,
-        isChangeNotice: mode === '3-1-1-and-1-6',
-        formTypeLabel:
-          mode === '3-1-2' ? '参考様式第3-1-2号' : '参考様式第3-1-1号・1-6別紙',
-      }),
-    [companyFields.companyName, targetNamesList, mode, terminationDate, changeDate]
+      mode === '3-1-1-and-1-6' && selectedCcIds.length > 0
+        ? buildContractChangeEigyoMessage({
+            companyName: companyFields.companyName,
+            peopleNames: targetNamesList,
+            changeDate,
+            procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
+            mode: targetNamesList.length > 1 ? 'cc_batch' : 'cc_std',
+          })
+        : buildEigyoResignationShareMessage({
+            companyName: companyFields.companyName,
+            peopleNames: targetNamesList,
+            resignationDate: mode === '3-1-2' ? terminationDate : changeDate,
+            isChangeNotice: mode === '3-1-1-and-1-6',
+            formTypeLabel:
+              mode === '3-1-2' ? '参考様式第3-1-2号' : '参考様式第3-1-1号・1-6別紙',
+          }),
+    [
+      companyFields.companyName,
+      targetNamesList,
+      mode,
+      terminationDate,
+      changeDate,
+      selectedCcIds.length,
+      initialContractChanges,
+    ]
   );
 
   useEffect(() => {
@@ -510,9 +646,45 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setCompletedStatusNotice('');
   };
 
+  const applyContractChangeSelection = (cc: ContractChangeRecord) => {
+    const matchedCand = findMatchingCandidateForResignation(
+      { fullName: cc.fullName } as ResignationRecord,
+      candidates
+    );
+    setSelectedPersonSelectValue(`cc:${cc.id}`);
+    setSelectedResigIds([]);
+    setSelectedCcIds([cc.id]);
+    setBatchPeople([]);
+    const pData = buildPersonDataFromContractChange(cc, matchedCand);
+    setPerson(pData);
+    setBilingualLang(getBilingualLangForNationality(pData.nationality));
+    setChangeDate(cc.changeDate || getJstTodayYmd());
+    if (cc.changeDetails) setChangeSummary(cc.changeDetails);
+    const matchedComp = findMatchingCompanyMaster(cc.companyName, companies);
+    if (matchedComp) {
+      setSelectedCompanyId(matchedComp.id);
+      setCompanyFields({ ...matchedComp });
+    } else if (cc.companyName) {
+      setSelectedCompanyId('');
+      setCompanyFields((prev) => ({
+        ...prev,
+        companyName: cc.companyName,
+      }));
+    }
+    setCompletedStatusNotice('');
+  };
+
   const handleSelectCandidateChange = (val: string) => {
     setSelectedPersonSelectValue(val);
     if (!val) return;
+    if (val.startsWith('cc:')) {
+      const cId = val.slice(3);
+      const found =
+        contractChanges.find((r) => r.id === cId) ||
+        initialContractChanges.find((r) => r.id === cId);
+      if (found) applyContractChangeSelection(found);
+      return;
+    }
     if (val.startsWith('resig:')) {
       const rId = val.slice(6);
       const resig = resignations.find((r) => r.id === rId) || initialResignations.find((r) => r.id === rId);
@@ -523,6 +695,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     const cand = candidates.find((c) => c.id === candId);
     if (!cand) return;
     setSelectedResigIds([]);
+    setSelectedCcIds([]);
     setBatchPeople([]);
     const pData = buildPersonDataFromCandidate(cand);
     setPerson(pData);
@@ -541,6 +714,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       ? Array.from(new Set([...selectedResigIds, rec.id]))
       : selectedResigIds.filter((id) => id !== rec.id);
     setSelectedResigIds(nextIds);
+    setSelectedCcIds([]);
     if (nextIds.length === 0) {
       setBatchPeople([]);
       return;
@@ -559,6 +733,47 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         chosenRecords.map((r) => {
           const mc = findMatchingCandidateForResignation(r, candidates);
           return buildPersonDataFromCandidate(mc, r);
+        })
+      );
+    } else {
+      setBatchPeople([]);
+    }
+  };
+
+  const handleToggleBatchContractChange = (rec: ContractChangeRecord, checked: boolean) => {
+    const nextIds = checked
+      ? Array.from(new Set([...selectedCcIds, rec.id]))
+      : selectedCcIds.filter((id) => id !== rec.id);
+    setSelectedCcIds(nextIds);
+    setSelectedResigIds([]);
+    if (nextIds.length === 0) {
+      setBatchPeople([]);
+      return;
+    }
+    const chosenRecords = nextIds
+      .map(
+        (id) =>
+          contractChanges.find((r) => r.id === id) ||
+          initialContractChanges.find((r) => r.id === id)
+      )
+      .filter((r): r is ContractChangeRecord => Boolean(r));
+    if (chosenRecords.length > 0) {
+      const primary = chosenRecords[0];
+      setSelectedPersonSelectValue(`cc:${primary.id}`);
+      const mc0 = findMatchingCandidateForResignation(
+        { fullName: primary.fullName } as ResignationRecord,
+        candidates
+      );
+      setPerson(buildPersonDataFromContractChange(primary, mc0));
+    }
+    if (chosenRecords.length > 1) {
+      setBatchPeople(
+        chosenRecords.map((r) => {
+          const mc = findMatchingCandidateForResignation(
+            { fullName: r.fullName } as ResignationRecord,
+            candidates
+          );
+          return buildPersonDataFromContractChange(r, mc);
         })
       );
     } else {
@@ -831,12 +1046,16 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   };
 
   const handleMarkSelectedComplete = async () => {
-    if (selectedResigIds.length === 0 || !onMarkResignationComplete) return;
-    await onMarkResignationComplete(selectedResigIds);
+    if (selectedResigIds.length > 0 && onMarkResignationComplete) {
+      await onMarkResignationComplete(selectedResigIds);
+    } else if (selectedCcIds.length > 0 && onMarkContractChangeComplete) {
+      await onMarkContractChangeComplete(selectedCcIds);
+    } else {
+      return;
+    }
+    const count = Math.max(selectedResigIds.length, selectedCcIds.length);
     const namesLabel =
-      batchPeople.length > 1
-        ? `${batchPeople.length}名`
-        : person.fullName || `${selectedResigIds.length}名`;
+      batchPeople.length > 1 ? `${batchPeople.length}名` : person.fullName || `${count}名`;
     const msg = isJp
       ? `✅ ${namesLabel}の書類ステータスを『手続完了』に更新しました`
       : `✅ Đã chuyển trạng thái của ${namesLabel} sang "Hoàn tất thủ tục"`;
@@ -851,25 +1070,41 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         : [person.fullName].filter(Boolean);
     if (!eigyoShareEdited) {
       const isChange = /3-1-1|変更|1-6|就業場所/.test(formTypeLabel);
-      const shareMsg = buildEigyoResignationShareMessage({
-        companyName: companyFields.companyName,
-        peopleNames: names,
-        resignationDate: refDate || terminationDate || changeDate,
-        formTypeLabel,
-        isChangeNotice: isChange,
-      });
+      const shareMsg =
+        isChange && selectedCcIds.length > 0
+          ? buildContractChangeEigyoMessage({
+              companyName: companyFields.companyName,
+              peopleNames: names,
+              changeDate: refDate || changeDate,
+              procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
+              mode: names.length > 1 ? 'cc_batch' : 'cc_std',
+            })
+          : buildEigyoResignationShareMessage({
+              companyName: companyFields.companyName,
+              peopleNames: names,
+              resignationDate: refDate || terminationDate || changeDate,
+              formTypeLabel,
+              isChangeNotice: isChange,
+            });
       setEigyoShareText(shareMsg);
       setActiveEigyoPreset(
         isChange ? 'nyukan_change' : names.length > 1 ? 'nyukan_batch' : 'nyukan_single'
       );
     }
 
-    if (markCompleteOnExport && selectedResigIds.length > 0 && onMarkResignationComplete) {
-      await onMarkResignationComplete(selectedResigIds);
-      const msg = isJp
-        ? '✅ Excel出力と同時に『手続完了』へ更新しました'
-        : '✅ Đã tự động chuyển sang "Hoàn tất" cùng lúc xuất Excel';
-      setCompletedStatusNotice(msg);
+    if (markCompleteOnExport) {
+      if (selectedResigIds.length > 0 && onMarkResignationComplete) {
+        await onMarkResignationComplete(selectedResigIds);
+      }
+      if (selectedCcIds.length > 0 && onMarkContractChangeComplete) {
+        await onMarkContractChangeComplete(selectedCcIds);
+      }
+      if (selectedResigIds.length > 0 || selectedCcIds.length > 0) {
+        const msg = isJp
+          ? '✅ Excel出力と同時に『手続完了』へ更新しました'
+          : '✅ Đã tự động chuyển sang "Hoàn tất" cùng lúc xuất Excel';
+        setCompletedStatusNotice(msg);
+      }
     }
   };
 
@@ -990,17 +1225,28 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setIsExporting(true);
     try {
       const effectiveSupport = getEffectiveSupportOrg();
-      const file = await exportNyukan311Excel({
-        person,
-        changeDate,
-        changeSummary,
-        company: companyFields,
-        supportOrg: effectiveSupport,
-        submissionDate: selectedSubmissionDate,
-      });
+      const targetPeople = batchPeople.length > 1 ? batchPeople : [person];
+      const files: string[] = [];
+      for (const p of targetPeople) {
+        const file = await exportNyukan311Excel({
+          person: p,
+          changeDate,
+          changeSummary,
+          company: companyFields,
+          supportOrg: effectiveSupport,
+          submissionDate: selectedSubmissionDate,
+        });
+        files.push(file);
+      }
       await finalizePostExportActions('参考様式第3-1-1号（雇用契約変更届）', changeDate);
       onNotify(
-        isJp ? `📊 「${file}」を出力しました` : `📊 Đã xuất file "${file}"`,
+        files.length > 1
+          ? isJp
+            ? `📊 ${files.length}名分の 3-1-1号 を一括出力しました`
+            : `📊 Đã xuất ${files.length} file 3-1-1号`
+          : isJp
+          ? `📊 「${files[0]}」を出力しました`
+          : `📊 Đã xuất file "${files[0]}"`,
         'success'
       );
     } catch (err) {
@@ -1033,11 +1279,45 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     }
   };
 
-  const triggerSafePrint = (target: '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6') => {
+  const triggerSafePrint = async (target: '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6') => {
+    if (target === '1-6') {
+      try {
+        const model = await extractUnified16BesshiPreviewModel({
+          personName: person.fullName,
+          nationality: person.nationality,
+          bilingualLang,
+          companyName: companyFields.companyName || '',
+          workplaces,
+          submissionDate: selectedSubmissionDate,
+        });
+        setUnified16Preview(model);
+      } catch {
+        setUnified16Preview(null);
+      }
+    }
     setPrintPreviewMode(target);
+    document.body.classList.add('nyukan-printing');
+    const existingStyle = document.getElementById('nyukan-dynamic-page-style');
+    if (existingStyle) existingStyle.remove();
+    const pageStyle = document.createElement('style');
+    pageStyle.id = 'nyukan-dynamic-page-style';
+    pageStyle.textContent =
+      target === '1-6'
+        ? '@page { size: A4 landscape; margin: 7mm 9mm; }'
+        : '@page { size: A4 portrait; margin: 10mm 12mm; }';
+    document.head.appendChild(pageStyle);
+
+    const cleanup = () => {
+      document.body.classList.remove('nyukan-printing');
+      document.getElementById('nyukan-dynamic-page-style')?.remove();
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup, { once: true });
+
     setTimeout(() => {
       window.print();
-    }, 120);
+      setTimeout(cleanup, 2000);
+    }, 160);
   };
 
   const needsForm34 = requiresForm34ForReason(reasonCode);
@@ -1251,9 +1531,18 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 >
                   <option value="">
                     {isJp
-                      ? '-- 退職者管理・求職者一覧から選択して補完 --'
-                      : '-- Chọn từ Người nghỉ việc hoặc 求職者一覧 để tự điền --'}
+                      ? '-- 契約変更・退職者・求職者から選択して補完 --'
+                      : '-- Chọn từ Đổi HĐ / Nghỉ việc / Ứng viên để tự điền --'}
                   </option>
+                  {contractChanges.length > 0 && (
+                    <optgroup label={`【契約変更・転籍管理】 (${contractChanges.length})`}>
+                      {contractChanges.map((cc) => (
+                        <option key={`cc:${cc.id}`} value={`cc:${cc.id}`}>
+                          {cc.fullName}（{cc.companyName || '企業未設定'} / {cc.changeDate || '変更日未定'}）
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {resignations.length > 0 && (
                     <optgroup label={`【退職者管理】 (${resignations.length})`}>
                       {resignations.map((rec) => (
@@ -1272,6 +1561,48 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   </optgroup>
                 </select>
               </div>
+
+              {mode === '3-1-1-and-1-6' && sameCompanyContractChanges.length >= 2 && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/80 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-sky-900">
+                    <span className="inline-flex items-center gap-1">
+                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                      {isJp
+                        ? `同一企業（${companyFields.companyName}）の契約変更対象者を複数選択（3-1-1号一括作成）`
+                        : `Chọn nhiều nhân sự cùng công ty (${companyFields.companyName}) để xuất gộp 3-1-1`}
+                    </span>
+                    <span className="text-[10px] font-semibold text-sky-700">
+                      {selectedCcIds.length}名選択中
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {sameCompanyContractChanges.map((cc) => {
+                      const checked = selectedCcIds.includes(cc.id);
+                      return (
+                        <label
+                          key={cc.id}
+                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] cursor-pointer ${
+                            checked
+                              ? 'border-emerald-400 bg-emerald-50 font-semibold text-emerald-900'
+                              : 'border-slate-300 bg-white text-[#334155]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => handleToggleBatchContractChange(cc, e.target.checked)}
+                            className="accent-[#16A34A]"
+                          />
+                          <span>{cc.fullName}</span>
+                          {cc.changeDate && (
+                            <span className="text-[10px] text-[#64748B]">({cc.changeDate})</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {mode === '3-1-2' && sameCompanyResignations.length >= 2 && (
                 <div className="rounded-lg border border-sky-200 bg-sky-50/80 p-2.5 space-y-1.5">
@@ -1866,6 +2197,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                               addressJa: '',
                               storeNameTranslated: '',
                               addressTranslated: '',
+                              phone: '',
                             },
                           ])
                         }
@@ -1893,6 +2225,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                             <th className="border-b px-2 py-1.5">事業所の名称（母国語対訳）</th>
                             <th className="border-b px-2 py-1.5">所在地（日本語）</th>
                             <th className="border-b px-2 py-1.5">所在地（母国語対訳）</th>
+                            <th className="border-b px-2 py-1.5 w-32">連絡先（電話番号）</th>
                             <th className="border-b px-2 py-1.5 w-8"></th>
                           </tr>
                         </thead>
@@ -1962,6 +2295,23 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                     )
                                   }
                                   className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                                />
+                              </td>
+                              <td className="px-1.5 py-1">
+                                <input
+                                  type="text"
+                                  value={wp.phone || ''}
+                                  placeholder={isJp ? '空欄可（手書き用）' : 'Để trống / tự điền'}
+                                  onChange={(e) =>
+                                    setWorkplaces((prev) =>
+                                      prev.map((row) =>
+                                        row.id === wp.id
+                                          ? { ...row, phone: e.target.value }
+                                          : row
+                                      )
+                                    )
+                                  }
+                                  className="w-full rounded border border-[#CBD5E1] px-2 py-1 font-mono text-[10px]"
                                 />
                               </td>
                               <td className="px-1.5 py-1 text-center">
@@ -2258,7 +2608,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     ? '届出日・作成日を今日の日付で自動入力'
                     : 'Điền sẵn ngày lập đơn (mặc định để trống)'}
                 </label>
-                {selectedResigIds.length > 0 && onMarkResignationComplete && (
+                {((selectedResigIds.length > 0 && onMarkResignationComplete) ||
+                  (selectedCcIds.length > 0 && onMarkContractChangeComplete)) && (
                   <label className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 cursor-pointer">
                     <input
                       type="checkbox"
@@ -2272,15 +2623,16 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {selectedResigIds.length > 0 && onMarkResignationComplete && (
+                {((selectedResigIds.length > 0 && onMarkResignationComplete) ||
+                  (selectedCcIds.length > 0 && onMarkContractChangeComplete)) && (
                   <button
                     type="button"
                     onClick={() => void handleMarkSelectedComplete()}
                     className="inline-flex items-center gap-1 rounded-lg border border-emerald-500 bg-emerald-100 px-3 py-2 text-[11px] font-bold text-emerald-900 hover:bg-emerald-200 cursor-pointer"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    {selectedResigIds.length > 1
-                      ? `✅ ${selectedResigIds.length}名の書類を『手続完了』にする`
+                    {Math.max(selectedResigIds.length, selectedCcIds.length) > 1
+                      ? `✅ ${Math.max(selectedResigIds.length, selectedCcIds.length)}名の書類を『手続完了』にする`
                       : '✅ この人の書類を『手続完了』にする'}
                   </button>
                 )}
@@ -2291,7 +2643,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => triggerSafePrint('3-1-2')}
+                  onClick={() => void triggerSafePrint('3-1-2')}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2310,7 +2662,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => triggerSafePrint('3-1-2-and-3-4')}
+                      onClick={() => void triggerSafePrint('3-1-2-and-3-4')}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
                     >
                       <Printer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2345,7 +2697,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => triggerSafePrint('3-1-1')}
+                  onClick={() => void triggerSafePrint('3-1-1')}
                   className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2362,7 +2714,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => triggerSafePrint('1-6')}
+                  onClick={() => void triggerSafePrint('1-6')}
                   className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2383,271 +2735,333 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         </div>
       </div>
 
-      {/* Dedicated Clean Print-Only Sheet (safe React JSX, no window.open) */}
-      {printPreviewMode !== 'none' && (
-        <div className="hidden print:block fixed inset-0 z-[99999] bg-white p-6 text-[11px] text-black">
-          {(printPreviewMode === '3-1-2' || printPreviewMode === '3-1-2-and-3-4') && (
-            <div className="space-y-4">
-              <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
-                <span className="font-bold">参考様式第３－１－２号</span>
-                <h1 className="text-base font-bold">特定技能雇用契約の終了に係る届出書</h1>
-                <span>
-                  届出方法：{submissionMethod} ／ 届出日：
-                  {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
-                </span>
-              </div>
-              <table className="w-full border-collapse border border-black">
-                <tbody>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold w-40">氏名（ローマ字）</td>
-                    <td className="border border-black p-1.5">{person.fullName}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">性別</td>
-                    <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
-                    <td className="border border-black p-1.5">{person.birthDate || '-'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">国籍・地域</td>
-                    <td className="border border-black p-1.5">{person.nationality}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">在留カード番号</td>
-                    <td className="border border-black p-1.5 font-mono">{person.residenceCardNumber || '-'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">在留期限</td>
-                    <td className="border border-black p-1.5">{person.visaExpiry || '-'}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">特定産業分野</td>
-                    <td className="border border-black p-1.5">{person.industry || '-'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">業務区分</td>
-                    <td className="border border-black p-1.5">{person.jobCategory || '-'}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">届出内容</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      ☑ 特定技能雇用契約の終了　／　☑ Ａ 契約の終了（終了日：{terminationDate || '未定'} ／ 支援委託終了日：{supportEndDate || terminationDate || '未定'}）
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">終了事由</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      {reasonCategory === 'employer' ? '☑ 受入機関の都合' : '☑ 外国人の都合による終了'}　→　☑ {reasonCode}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">ｃ 登録支援機関</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      登録番号：{supportFields.registrationNumber || '-'} ／ 法人番号：{supportFields.corporateNumber || '-'} ／ {supportFields.organizationName || '-'}（〒{supportFields.postalCode || ''} {supportFields.address || ''} · TEL: {supportFields.phone || ''}）
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">③ 届出機関</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      法人番号：{companyFields.corporateNumber || '-'} ／ {companyFields.companyName || '-'}（〒{companyFields.postalCode || ''} {companyFields.address || ''} · 担当: {companyFields.contactPerson || ''} · TEL: {companyFields.phone || ''}）
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              {batchPeople.length > 1 && (
-                <div>
-                  <h2 className="mb-1 font-bold">参考様式第３－１号（別紙）対象者一覧</h2>
-                  <table className="w-full border-collapse border border-black text-[10px]">
-                    <thead>
-                      <tr className="bg-slate-100">
-                        <th className="border border-black p-1">No</th>
-                        <th className="border border-black p-1">氏名</th>
-                        <th className="border border-black p-1">性別</th>
-                        <th className="border border-black p-1">生年月日</th>
-                        <th className="border border-black p-1">国籍</th>
-                        <th className="border border-black p-1">在留カード</th>
-                        <th className="border border-black p-1">分野</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {batchPeople.map((bp, i) => (
-                        <tr key={i}>
-                          <td className="border border-black p-1">{i + 1}</td>
-                          <td className="border border-black p-1">{bp.fullName}</td>
-                          <td className="border border-black p-1">{bp.gender}</td>
-                          <td className="border border-black p-1">{bp.birthDate}</td>
-                          <td className="border border-black p-1">{bp.nationality}</td>
-                          <td className="border border-black p-1">{bp.residenceCardNumber}</td>
-                          <td className="border border-black p-1">{bp.industry}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+      {/* Dedicated Clean Print-Only Sheet mounted on document.body (isolated from #root so CRM never prints behind it) */}
+      {printPreviewMode !== 'none' &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`nyukan-print-sheet hidden print:block bg-white text-black ${
+              printPreviewMode === '1-6' ? 'nyukan-print-1-6 p-1 text-[9.5px]' : 'nyukan-print-portrait p-4 text-[11px]'
+            }`}
+          >
+            {(printPreviewMode === '3-1-2' || printPreviewMode === '3-1-2-and-3-4') && (
+              <div className="space-y-4">
+                <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
+                  <span className="font-bold">参考様式第３－１－２号</span>
+                  <h1 className="text-base font-bold">特定技能雇用契約の終了に係る届出書</h1>
+                  <span>
+                    届出方法：{submissionMethod} ／ 届出日：
+                    {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
+                  </span>
                 </div>
-              )}
-              <div className="pt-8 flex justify-end">
-                <div className="w-64 border-b border-black pb-6 text-left">届出機関署名：</div>
-              </div>
-            </div>
-          )}
-
-          {printPreviewMode === '3-1-2-and-3-4' && (
-            <div className="break-before-page space-y-4 pt-4">
-              <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
-                <span className="font-bold">参考様式第３－４号</span>
-                <h1 className="text-base font-bold">受入れ困難に係る届出書</h1>
-                <span>
-                  届出方法：{submissionMethod} ／ 届出日：
-                  {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
-                </span>
-              </div>
-              <table className="w-full border-collapse border border-black">
-                <tbody>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold w-44">氏名（ローマ字）</td>
-                    <td className="border border-black p-1.5">{person.fullName}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">性別</td>
-                    <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
-                    <td className="border border-black p-1.5">{person.birthDate || '-'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">国籍・地域</td>
-                    <td className="border border-black p-1.5">{person.nationality}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">在留カード番号</td>
-                    <td className="border border-black p-1.5 font-mono">{person.residenceCardNumber || '-'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">在留期限</td>
-                    <td className="border border-black p-1.5">{person.visaExpiry || '-'}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">特定産業分野・業務区分</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      {person.industry || '-'} ／ {person.jobCategory || '-'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">受入れ困難事由発生年月日</td>
-                    <td className="border border-black p-1.5">{occurrenceDate34 || terminationDate || '未定'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">事由区分</td>
-                    <td className="border border-black p-1.5">{reasonCode}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">受入れが困難となった理由</td>
-                    <td className="border border-black p-1.5" colSpan={3}>{reason34Detail}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">転職支援・講じた措置</td>
-                    <td className="border border-black p-1.5" colSpan={3}>{transferSupportMeasures}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">ｃ 登録支援機関</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      登録番号：{supportFields.registrationNumber || '-'} ／ 法人番号：{supportFields.corporateNumber || '-'} ／ {supportFields.organizationName || '-'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">③ 届出機関</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      法人番号：{companyFields.corporateNumber || '-'} ／ {companyFields.companyName || '-'}（〒{companyFields.postalCode || ''} {companyFields.address || ''} · 担当: {companyFields.contactPerson || ''} · TEL: {companyFields.phone || ''}）
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              <div className="pt-8 flex justify-end">
-                <div className="w-64 border-b border-black pb-6 text-left">届出機関署名：</div>
-              </div>
-            </div>
-          )}
-
-          {printPreviewMode === '3-1-1' && (
-            <div className="space-y-4">
-              <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
-                <span className="font-bold">参考様式第３－１－１号</span>
-                <h1 className="text-base font-bold">特定技能雇用契約の変更に係る届出書</h1>
-                <span>
-                  届出日：
-                  {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
-                </span>
-              </div>
-              <table className="w-full border-collapse border border-black">
-                <tbody>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold w-40">氏名（ローマ字）</td>
-                    <td className="border border-black p-1.5">{person.fullName}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">国籍・地域</td>
-                    <td className="border border-black p-1.5">{person.nationality}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
-                    <td className="border border-black p-1.5">{person.birthDate || '-'}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">在留カード番号</td>
-                    <td className="border border-black p-1.5 font-mono">{person.residenceCardNumber || '-'}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">変更年月日</td>
-                    <td className="border border-black p-1.5">{changeDate}</td>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">変更箇所</td>
-                    <td className="border border-black p-1.5">☑ II. 就業の場所</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">変更内容</td>
-                    <td className="border border-black p-1.5" colSpan={3}>{changeSummary}</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">ｃ 登録支援機関</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      登録番号：{supportFields.registrationNumber || '-'} ／ 法人番号：{supportFields.corporateNumber || '-'} ／ {supportFields.organizationName || '-'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black bg-slate-100 p-1.5 font-bold">③ 届出機関</td>
-                    <td className="border border-black p-1.5" colSpan={3}>
-                      法人番号：{companyFields.corporateNumber || '-'} ／ {companyFields.companyName || '-'}（〒{companyFields.postalCode || ''} {companyFields.address || ''} · 担当: {companyFields.contactPerson || ''} · TEL: {companyFields.phone || ''}）
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              <div className="pt-8 flex justify-end">
-                <div className="w-64 border-b border-black pb-6 text-left">届出機関署名：</div>
-              </div>
-            </div>
-          )}
-
-          {printPreviewMode === '1-6' && (
-            <div className="space-y-3">
-              <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
-                <span className="font-bold">参考様式第１－６号（別紙）</span>
-                <h1 className="text-base font-bold">Ⅱ．就業の場所の一覧</h1>
-                <span>{companyFields.companyName || ''} / {person.fullName}</span>
-              </div>
-              <table className="w-full border-collapse border border-black text-[10px]">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="border border-black p-1.5 w-8">No</th>
-                    <th className="border border-black p-1.5">事業所の名称（日本語 / 母国語対訳）</th>
-                    <th className="border border-black p-1.5">所在地（日本語 / 母国語対訳）</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {workplaces.map((wp, i) => (
-                    <tr key={wp.id}>
-                      <td className="border border-black p-1.5 text-center">{i + 1}</td>
-                      <td className="border border-black p-1.5">
-                        <div className="font-bold">{wp.storeNameJa}</div>
-                        {wp.storeNameTranslated && (
-                          <div className="text-slate-700">{wp.storeNameTranslated}</div>
-                        )}
-                      </td>
-                      <td className="border border-black p-1.5">
-                        <div>{wp.addressJa}</div>
-                        {wp.addressTranslated && (
-                          <div className="text-slate-700">{wp.addressTranslated}</div>
-                        )}
+                <table className="w-full border-collapse border border-black">
+                  <tbody>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold w-40">氏名（ローマ字）</td>
+                      <td className="border border-black p-1.5">{person.fullName}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">性別</td>
+                      <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
+                      <td className="border border-black p-1.5">{person.birthDate || '-'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">国籍・地域</td>
+                      <td className="border border-black p-1.5">{person.nationality}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">在留カード番号</td>
+                      <td className="border border-black p-1.5 font-mono">{person.residenceCardNumber || '-'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">在留期限</td>
+                      <td className="border border-black p-1.5">{person.visaExpiry || '-'}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">特定産業分野</td>
+                      <td className="border border-black p-1.5">{person.industry || '-'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">業務区分</td>
+                      <td className="border border-black p-1.5">{person.jobCategory || '-'}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">届出内容</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        ☑ 特定技能雇用契約の終了　／　☑ Ａ 契約の終了（終了日：{terminationDate || '未定'} ／ 支援委託終了日：{supportEndDate || terminationDate || '未定'}）
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">終了事由</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        {reasonCategory === 'employer' ? '☑ 受入機関の都合' : '☑ 外国人の都合による終了'}　→　☑ {reasonCode}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">ｃ 登録支援機関</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        登録番号：{supportFields.registrationNumber || '-'} ／ 法人番号：{supportFields.corporateNumber || '-'} ／ {supportFields.organizationName || '-'}（〒{supportFields.postalCode || ''} {supportFields.address || ''} · TEL: {supportFields.phone || ''}）
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">③ 届出機関</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        法人番号：{companyFields.corporateNumber || '-'} ／ {companyFields.companyName || '-'}（〒{companyFields.postalCode || ''} {companyFields.address || ''} · 担当: {companyFields.contactPerson || ''} · TEL: {companyFields.phone || ''}）
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                {batchPeople.length > 1 && (
+                  <div>
+                    <h2 className="mb-1 font-bold">参考様式第３－１号（別紙）対象者一覧</h2>
+                    <table className="w-full border-collapse border border-black text-[10px]">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-black p-1">No</th>
+                          <th className="border border-black p-1">氏名</th>
+                          <th className="border border-black p-1">性別</th>
+                          <th className="border border-black p-1">生年月日</th>
+                          <th className="border border-black p-1">国籍</th>
+                          <th className="border border-black p-1">在留カード</th>
+                          <th className="border border-black p-1">分野</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {batchPeople.map((bp, i) => (
+                          <tr key={i}>
+                            <td className="border border-black p-1">{i + 1}</td>
+                            <td className="border border-black p-1">{bp.fullName}</td>
+                            <td className="border border-black p-1">{bp.gender}</td>
+                            <td className="border border-black p-1">{bp.birthDate}</td>
+                            <td className="border border-black p-1">{bp.nationality}</td>
+                            <td className="border border-black p-1">{bp.residenceCardNumber}</td>
+                            <td className="border border-black p-1">{bp.industry}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="pt-8 flex justify-end">
+                  <div className="w-64 border-b border-black pb-6 text-left">届出機関署名：</div>
+                </div>
+              </div>
+            )}
+
+            {printPreviewMode === '3-1-2-and-3-4' && (
+              <div className="break-before-page space-y-4 pt-4">
+                <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
+                  <span className="font-bold">参考様式第３－４号</span>
+                  <h1 className="text-base font-bold">受入れ困難に係る届出書</h1>
+                  <span>
+                    届出方法：{submissionMethod} ／ 届出日：
+                    {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
+                  </span>
+                </div>
+                <table className="w-full border-collapse border border-black">
+                  <tbody>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold w-44">氏名（ローマ字）</td>
+                      <td className="border border-black p-1.5">{person.fullName}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">性別</td>
+                      <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
+                      <td className="border border-black p-1.5">{person.birthDate || '-'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">国籍・地域</td>
+                      <td className="border border-black p-1.5">{person.nationality}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">在留カード番号</td>
+                      <td className="border border-black p-1.5 font-mono">{person.residenceCardNumber || '-'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">在留期限</td>
+                      <td className="border border-black p-1.5">{person.visaExpiry || '-'}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">特定産業分野・業務区分</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        {person.industry || '-'} ／ {person.jobCategory || '-'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">受入れ困難事由発生年月日</td>
+                      <td className="border border-black p-1.5">{occurrenceDate34 || terminationDate || '未定'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">事由区分</td>
+                      <td className="border border-black p-1.5">{reasonCode}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">受入れが困難となった理由</td>
+                      <td className="border border-black p-1.5" colSpan={3}>{reason34Detail}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">転職支援・講じた措置</td>
+                      <td className="border border-black p-1.5" colSpan={3}>{transferSupportMeasures}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">ｃ 登録支援機関</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        登録番号：{supportFields.registrationNumber || '-'} ／ 法人番号：{supportFields.corporateNumber || '-'} ／ {supportFields.organizationName || '-'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">③ 届出機関</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        法人番号：{companyFields.corporateNumber || '-'} ／ {companyFields.companyName || '-'}（〒{companyFields.postalCode || ''} {companyFields.address || ''} · 担当: {companyFields.contactPerson || ''} · TEL: {companyFields.phone || ''}）
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div className="pt-8 flex justify-end">
+                  <div className="w-64 border-b border-black pb-6 text-left">届出機関署名：</div>
+                </div>
+              </div>
+            )}
+
+            {printPreviewMode === '3-1-1' && (
+              <div className="space-y-4">
+                <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
+                  <span className="font-bold">参考様式第３－１－１号</span>
+                  <h1 className="text-base font-bold">特定技能雇用契約の変更に係る届出書</h1>
+                  <span>
+                    届出日：
+                    {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
+                  </span>
+                </div>
+                <table className="w-full border-collapse border border-black">
+                  <tbody>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold w-40">氏名（ローマ字）</td>
+                      <td className="border border-black p-1.5">{person.fullName}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">国籍・地域</td>
+                      <td className="border border-black p-1.5">{person.nationality}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
+                      <td className="border border-black p-1.5">{person.birthDate || '-'}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">在留カード番号</td>
+                      <td className="border border-black p-1.5 font-mono">{person.residenceCardNumber || '-'}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">変更年月日</td>
+                      <td className="border border-black p-1.5">{changeDate}</td>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">変更箇所</td>
+                      <td className="border border-black p-1.5">☑ II. 就業の場所</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">変更内容</td>
+                      <td className="border border-black p-1.5" colSpan={3}>{changeSummary}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">ｃ 登録支援機関</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        登録番号：{supportFields.registrationNumber || '-'} ／ 法人番号：{supportFields.corporateNumber || '-'} ／ {supportFields.organizationName || '-'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">③ 届出機関</td>
+                      <td className="border border-black p-1.5" colSpan={3}>
+                        法人番号：{companyFields.corporateNumber || '-'} ／ {companyFields.companyName || '-'}（〒{companyFields.postalCode || ''} {companyFields.address || ''} · 担当: {companyFields.contactPerson || ''} · TEL: {companyFields.phone || ''}）
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div className="pt-8 flex justify-end">
+                  <div className="w-64 border-b border-black pb-6 text-left">届出機関署名：</div>
+                </div>
+              </div>
+            )}
+
+            {printPreviewMode === '1-6' && unified16Preview && (
+              <div
+                className={`w-full ${
+                  workplaces.length > 16
+                    ? 'text-[7.5px] leading-tight'
+                    : workplaces.length > 9
+                    ? 'text-[8.5px] leading-snug'
+                    : 'text-[9.5px] leading-snug'
+                }`}
+              >
+                <table className="w-full table-fixed border-collapse text-black">
+                  <colgroup>
+                    {unified16Preview.colWidthsPct.map((pct, cIdx) => (
+                      <col key={cIdx} className={PCT_WIDTH_CLASS[Math.min(40, Math.max(1, pct))] || 'w-auto'} />
+                    ))}
+                  </colgroup>
+                  <tbody>
+                    {unified16Preview.rows.map((row) => {
+                      if (row.kind === 'spacer') {
+                        return (
+                          <tr key={row.rowIndex}>
+                            <td colSpan={unified16Preview.totalCols} className="h-2 border-0 p-0" />
+                          </tr>
+                        );
+                      }
+                      const cellPad = workplaces.length > 15 ? 'px-1 py-0.5' : 'px-1.5 py-1';
+                      return (
+                        <tr key={row.rowIndex} className={row.kind === 'tableHeader' ? 'bg-slate-200 font-bold' : ''}>
+                          {row.cells.map((cell, ci) => {
+                            if (cell.isTitle) {
+                              return (
+                                <td
+                                  key={ci}
+                                  colSpan={cell.colSpan}
+                                  rowSpan={cell.rowSpan}
+                                  className={`border-0 ${cellPad} font-bold ${
+                                    cell.align === 'center' ? 'text-center text-[12px]' : 'text-left text-[10px]'
+                                  }`}
+                                >
+                                  {cell.text}
+                                </td>
+                              );
+                            }
+                            if (cell.isSectionTitle) {
+                              return (
+                                <td
+                                  key={ci}
+                                  colSpan={cell.colSpan}
+                                  rowSpan={cell.rowSpan}
+                                  className="border-0 px-0.5 pt-1.5 pb-1 text-left font-bold text-[10px]"
+                                >
+                                  {cell.text}
+                                </td>
+                              );
+                            }
+                            if (cell.isConfirmation) {
+                              return (
+                                <td
+                                  key={ci}
+                                  colSpan={cell.colSpan}
+                                  rowSpan={cell.rowSpan}
+                                  className="border-0 px-1 pt-2 pb-1 text-left font-semibold whitespace-pre-wrap"
+                                >
+                                  {cell.text}
+                                </td>
+                              );
+                            }
+                            const Tag = cell.isHeader ? 'th' : 'td';
+                            return (
+                              <Tag
+                                key={ci}
+                                colSpan={cell.colSpan}
+                                rowSpan={cell.rowSpan}
+                                className={`border border-black ${cellPad} break-words whitespace-pre-wrap align-middle ${
+                                  cell.isHeader || cell.isMetaLabel
+                                    ? 'bg-slate-100 font-bold text-center'
+                                    : cell.align === 'center'
+                                    ? 'text-center'
+                                    : 'text-left'
+                                }`}
+                              >
+                                {cell.text || '\u00A0'}
+                              </Tag>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </>
   );
 };

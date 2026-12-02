@@ -11,6 +11,7 @@ export type MainTabId =
   | 'mendan'
   | 'proposed'
   | 'resignation'
+  | 'contract_change'
   | 'pt'
   | 'kyujin'
   | 'report';
@@ -240,6 +241,58 @@ export interface ResignationRecord {
   updatedAt?: string;
 }
 
+export type ContractChangeProcedureType =
+  | 'contract_change'
+  | 'contract_termination'
+  | 'contract_new';
+
+export type ContractChangeProtectedField =
+  | 'nationality'
+  | 'changeDate'
+  | 'paperworkDeadline'
+  | 'legalDeadline'
+  | 'paperworkStatus'
+  | 'procedureType';
+
+export interface ContractChangeRecord {
+  id: string;
+  managementCode?: string;
+  fullName: string;
+  nationality?: string;
+  gender?: string;
+  birthDate?: string;
+  address?: string;
+  residenceCardNumber?: string;
+  visaStatus?: string;
+  visaPeriod?: string;
+  visaExpiry?: string;
+  companyName: string;
+  procedureType: ContractChangeProcedureType;
+  changeDate: string; // YYYY-MM-DD (変更年月日)
+  changeDateRaw?: string;
+  paperworkDeadline: string; // YYYY-MM-DD (変更年月日 - 3日)
+  legalDeadline: string; // YYYY-MM-DD (変更年月日 + 14日: 入管法定2週間)
+  paperworkStatus: ResignationPaperworkStatus | string;
+  industry?: string;
+  jobCategory?: string;
+  jlpt?: string;
+  changeDetails?: string;
+  handoverNotes?: string;
+  phone?: string;
+  fbName?: string;
+  submissionMethod?: string;
+  hasFrontCardImage?: boolean;
+  hasBackCardImage?: boolean;
+  linkedCandidateId?: string;
+  sourceResignationId?: string;
+  googleCalendarEventId?: string;
+  googleCalendarEventLink?: string;
+  manualProtectedFields?: ContractChangeProtectedField[];
+  gasProtected?: boolean;
+  completedAt?: string;
+  updatedAt?: string;
+}
+
 export interface NyukanCompanyMaster {
   id: string;
   corporateNumber: string; // 法人番号 (13桁)
@@ -284,6 +337,7 @@ export interface WorkplaceLocationEntry {
   addressJa: string; // 所在地 (日本語)
   storeNameTranslated: string; // 翻訳後事業所名
   addressTranslated: string; // 翻訳後所在地
+  phone?: string; // 連絡先（電話番号）
 }
 
 export type DailyFocusCompletionMap = Record<string, boolean>;
@@ -297,6 +351,8 @@ export interface DailyFocusItem {
     | 'visa_expiry'
     | 'resignation'
     | 'resignation_unconfirmed'
+    | 'contract_change'
+    | 'contract_change_unconfirmed'
     | 'visa_submission'
     | 'stale_proposed';
   urgency: 'critical' | 'warning';

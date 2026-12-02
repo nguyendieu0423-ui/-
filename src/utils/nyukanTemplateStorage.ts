@@ -425,6 +425,70 @@ function findValueTargetAnchor(
   return null;
 }
 
+export interface OfficialTemplateApplyOptions {
+  hideRows1BasedBySheet?: Record<string, number[]>;
+  landscapeFitOnePage?: boolean;
+  fitToHeight?: number;
+}
+
+export interface Unified16PreviewRowCell {
+  text: string;
+  colSpan: number;
+  rowSpan: number;
+  align?: 'left' | 'center' | 'right';
+  isHeader?: boolean;
+  isMetaLabel?: boolean;
+  isTitle?: boolean;
+  isSectionTitle?: boolean;
+  isConfirmation?: boolean;
+  isEmptyBordered?: boolean;
+}
+
+export interface Unified16PreviewRow {
+  rowIndex: number;
+  kind: 'header' | 'tableHeader' | 'tableData' | 'confirmation' | 'spacer';
+  cells: Unified16PreviewRowCell[];
+}
+
+export interface Unified16BesshiPreviewModel {
+  source: 'uploaded-template' | 'builtin-standard';
+  colWidthsPct: number[];
+  totalCols: number;
+  rows: Unified16PreviewRow[];
+  bilingualLabel: string;
+}
+
+export interface PatchInputData {
+  person?: NyukanPersonData;
+  batchPeople?: NyukanPersonData[];
+  terminationDate?: string;
+  supportEndDate?: string;
+  occurrenceDate?: string;
+  changeDate?: string;
+  submissionDate?: string;
+  reasonCode?: string;
+  reasonCategory?: 'foreigner' | 'employer';
+  reasonDetailNote?: string;
+  transferSupportMeasures?: string;
+  company?: Partial<NyukanCompanyMaster>;
+  supportOrg?: Partial<RegisteredSupportOrgMaster>;
+  workplaces?: WorkplaceLocationEntry[];
+}
+
+interface InternalPatchResult {
+  patches: ExcelCellPatch[];
+  hideRows1BasedBySheet: Record<string, number[]>;
+  besshiMetaBySheet: Record<
+    string,
+    {
+      headerRow: number;
+      tableEnd: number;
+      hasSubheader: boolean;
+      hasPhoneCol: boolean;
+    }
+  >;
+}
+
 /**
  * Label-based scanner: finds cells matching Nyukan labels regardless of exact row/col numbers
  * and maps values into adjacent boxes. Distinguishes ③ 届出機関 vs c 登録支援機関 sections.
@@ -432,26 +496,21 @@ function findValueTargetAnchor(
 export function computeLabelBasedPatches(
   templateBuffer: ArrayBuffer,
   formType: NyukanTemplateType,
-  data: {
-    person?: NyukanPersonData;
-    batchPeople?: NyukanPersonData[];
-    terminationDate?: string;
-    supportEndDate?: string;
-    occurrenceDate?: string;
-    changeDate?: string;
-    submissionDate?: string;
-    reasonCode?: string;
-    reasonCategory?: 'foreigner' | 'employer';
-    reasonDetailNote?: string;
-    transferSupportMeasures?: string;
-    company?: Partial<NyukanCompanyMaster>;
-    supportOrg?: Partial<RegisteredSupportOrgMaster>;
-    workplaces?: WorkplaceLocationEntry[];
-  }
+  data: PatchInputData
 ): ExcelCellPatch[] {
+  return computeLabelBasedPatchesWithPlan(templateBuffer, formType, data).patches;
+}
+
+function computeLabelBasedPatchesWithPlan(
+  templateBuffer: ArrayBuffer,
+  formType: NyukanTemplateType,
+  data: PatchInputData
+): InternalPatchResult {
   const wb = XLSX.read(templateBuffer, { type: 'array', cellDates: false });
   const patches: ExcelCellPatch[] = [];
   const usedTargets = new Set<string>();
+  const hideRows1BasedBySheet: Record<string, number[]> = {};
+  const besshiMetaBySheet: InternalPatchResult['besshiMetaBySheet'] = {};
 
   const pushPatch = (sheetName: string, r: number, c: number, value: string) => {
     if (!value) return;
@@ -639,6 +698,7 @@ export function computeLabelBasedPatches(
     let besshiStoreTrCol = -1;
     let besshiAddrJaCol = -1;
     let besshiAddrTrCol = -1;
+    let besshiPhoneCol = -1;
 
     if (formType === '1-6-besshi') {
       for (let r = range.s.r; r <= range.e.r; r += 1) {
@@ -677,8 +737,10 @@ export function computeLabelBasedPatches(
           const combinedTxt = `${hTxt} ${subTxt}`.trim();
           if (!combinedTxt) continue;
 
-          // Intentionally skip 連絡先（電話番号） column to keep it blank as required
-          if (/連絡先|電話番号|TEL/i.test(combinedTxt)) continue;
+          if (/連絡先|電話番号|TEL/i.test(combinedTxt)) {
+            if (besshiPhoneCol < 0) besshiPhoneCol = c;
+            continue;
+          }
 
           if (/^(?:No\.?|番号|#)$/i.test(hTxt) && besshiNoCol < 0) {
             besshiNoCol = c;
@@ -711,6 +773,13 @@ export function computeLabelBasedPatches(
             break;
           }
         }
+
+        besshiMetaBySheet[sheetName] = {
+          headerRow: besshiHeaderRow,
+          tableEnd: besshiTableEnd,
+          hasSubheader: besshiHasSubheader,
+          hasPhoneCol: besshiPhoneCol >= 0,
+        };
       }
     }
 
@@ -1151,7 +1220,7 @@ export function computeLabelBasedPatches(
     }
 
     // Table fill: 1-6号別紙 (Ⅱ. 就業の場所の一覧) — preserves custom 1－6別紙.xlsx layout & confirmation block
-    if (formType === '1-6-besshi' && data.workplaces && data.workplaces.length > 0 && besshiHeaderRow >= 0) {
+    if (formType === '1-6-besshi' && besshiHeaderRow >= 0) {
       const dataStart = besshiHasSubheader ? besshiHeaderRow + 2 : besshiHeaderRow + 1;
       const availableRows: number[] = [];
       const seenAnchors = new Set<number>();
@@ -1176,13 +1245,15 @@ export function computeLabelBasedPatches(
         availableRows.push(anchor.r);
       }
 
-      data.workplaces.forEach((wp, idx) => {
+      const wpList = data.workplaces || [];
+      wpList.forEach((wp, idx) => {
         if (idx >= availableRows.length) return;
         const rowIdx = availableRows[idx];
         const cleanStoreJa = stripForeignAnnotationsFromJaText(wp.storeNameJa);
         const cleanAddrJa = stripForeignAnnotationsFromJaText(wp.addressJa);
         const storeTr = String(wp.storeNameTranslated || '').trim();
         const addrTr = String(wp.addressTranslated || '').trim();
+        const cleanPhone = String(wp.phone || '').trim();
 
         if (besshiNoCol >= 0) {
           const noAnchor = resolveAnchor(rowIdx, besshiNoCol);
@@ -1212,11 +1283,29 @@ export function computeLabelBasedPatches(
           const combinedAddr = addrTr ? `${cleanAddrJa}\n(${addrTr})` : cleanAddrJa;
           if (combinedAddr) pushPatch(sheetName, aAnchor.r, aAnchor.c, combinedAddr);
         }
+
+        if (besshiPhoneCol >= 0 && cleanPhone) {
+          const pAnchor = resolveAnchor(rowIdx, besshiPhoneCol);
+          pushPatch(sheetName, pAnchor.r, pAnchor.c, cleanPhone);
+        }
       });
+
+      // Hide excess empty trailing template rows below actual workplaces so confirmation block sits right beneath
+      const keepSlots = Math.max(1, wpList.length);
+      if (availableRows.length > keepSlots) {
+        const firstHiddenRow0 = availableRows[keepSlots];
+        const rowsToHide: number[] = [];
+        for (let rHide = firstHiddenRow0; rHide <= besshiTableEnd; rHide += 1) {
+          rowsToHide.push(rHide + 1); // 1-based for OOXML <row r="N">
+        }
+        if (rowsToHide.length > 0) {
+          hideRows1BasedBySheet[sheetName] = rowsToHide;
+        }
+      }
     }
   }
 
-  return patches;
+  return { patches, hideRows1BasedBySheet, besshiMetaBySheet };
 }
 
 function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: number, value: string): string {
@@ -1267,9 +1356,106 @@ function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: 
   return xml;
 }
 
+function hideRowInWorksheetXml(xml: string, rowNumber1Based: number): string {
+  const rowOpenRx = new RegExp(`<row\\b([^>]*\\br="${rowNumber1Based}"[^>]*)>`);
+  return xml.replace(rowOpenRx, (_m, attrs: string) => {
+    const cleaned = attrs.replace(/\s*\bhidden="[^"]*"/g, '');
+    return `<row${cleaned} hidden="1">`;
+  });
+}
+
+function insertBeforeWorksheetTags(xml: string, elementXml: string, candidateNextTags: string[]): string {
+  let insertIdx = -1;
+  for (const tag of candidateNextTags) {
+    const i = xml.indexOf(tag);
+    if (i >= 0 && (insertIdx < 0 || i < insertIdx)) {
+      insertIdx = i;
+    }
+  }
+  if (insertIdx < 0) insertIdx = xml.length;
+  return xml.slice(0, insertIdx) + elementXml + xml.slice(insertIdx);
+}
+
+function enforceLandscapeFitOnePageInWorksheetXml(xml: string, fitToHeight = 1): string {
+  let out = xml;
+
+  // 1. Remove manual page breaks so template authors' forced breaks cannot split output into 2-3 pages
+  out = out
+    .replace(/<rowBreaks\b[\s\S]*?<\/rowBreaks>/g, '')
+    .replace(/<rowBreaks\b[^>]*\/>/g, '')
+    .replace(/<colBreaks\b[\s\S]*?<\/colBreaks>/g, '')
+    .replace(/<colBreaks\b[^>]*\/>/g, '');
+
+  // 2. Ensure <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+  if (/<sheetPr\b[^>]*\/>/.test(out)) {
+    out = out.replace(/<sheetPr\b([^>]*)\/>/, (_m, attrs: string) => `<sheetPr${attrs}><pageSetUpPr fitToPage="1"/></sheetPr>`);
+  } else if (/<sheetPr\b[^>]*>[\s\S]*?<\/sheetPr>/.test(out)) {
+    out = out.replace(/<sheetPr\b([^>]*)>([\s\S]*?)<\/sheetPr>/, (_m, attrs: string, inner: string) => {
+      const updatedInner = /<pageSetUpPr\b/.test(inner)
+        ? inner.replace(/<pageSetUpPr\b([^>]*)\/?>/, '<pageSetUpPr fitToPage="1"/>')
+        : `${inner}<pageSetUpPr fitToPage="1"/>`;
+      return `<sheetPr${attrs}>${updatedInner}</sheetPr>`;
+    });
+  } else {
+    out = out.replace(/<worksheet\b([^>]*)>/, '<worksheet$1><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+  }
+
+  // 3. Ensure <printOptions horizontalCentered="1"/>
+  const printOptsRx = /<printOptions\b[^>]*\/>/;
+  if (printOptsRx.test(out)) {
+    out = out.replace(printOptsRx, (tag) =>
+      /\bhorizontalCentered=/.test(tag)
+        ? tag.replace(/\bhorizontalCentered="[^"]*"/, 'horizontalCentered="1"')
+        : tag.replace(/\/>$/, ' horizontalCentered="1"/>')
+    );
+  } else {
+    out = insertBeforeWorksheetTags(out, '<printOptions horizontalCentered="1"/>', [
+      '<pageMargins',
+      '<pageSetup',
+      '<headerFooter',
+      '<drawing',
+      '<legacyDrawing',
+      '<extLst',
+      '</worksheet>',
+    ]);
+  }
+
+  // 4. Compact A4 landscape margins (0.3 - 0.35 in)
+  const newMargins = '<pageMargins left="0.3" right="0.3" top="0.35" bottom="0.35" header="0.2" footer="0.2"/>';
+  if (/<pageMargins\b[^>]*\/>/.test(out)) {
+    out = out.replace(/<pageMargins\b[^>]*\/>/, newMargins);
+  } else {
+    out = insertBeforeWorksheetTags(out, newMargins, [
+      '<pageSetup',
+      '<headerFooter',
+      '<drawing',
+      '<legacyDrawing',
+      '<extLst',
+      '</worksheet>',
+    ]);
+  }
+
+  // 5. A4 (paperSize="9"), Landscape, fitToWidth="1", fitToHeight
+  const newPageSetup = `<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="${fitToHeight}" horizontalDpi="300" verticalDpi="300"/>`;
+  if (/<pageSetup\b[^>]*\/>/.test(out)) {
+    out = out.replace(/<pageSetup\b[^>]*\/>/, newPageSetup);
+  } else {
+    out = insertBeforeWorksheetTags(out, newPageSetup, [
+      '<headerFooter',
+      '<drawing',
+      '<legacyDrawing',
+      '<extLst',
+      '</worksheet>',
+    ]);
+  }
+
+  return out;
+}
+
 export async function applyPatchesToOfficialExcelTemplate(
   templateBuffer: ArrayBuffer,
-  patches: ExcelCellPatch[]
+  patches: ExcelCellPatch[],
+  options?: OfficialTemplateApplyOptions
 ): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(templateBuffer);
   const workbookXmlFile = zip.file('xl/workbook.xml');
@@ -1319,13 +1505,39 @@ export async function applyPatchesToOfficialExcelTemplate(
     patchesByPath.set(sheetPath, arr);
   });
 
-  for (const [sheetPath, sheetPatches] of patchesByPath.entries()) {
+  // Collect all worksheet paths that need patches, hidden rows, or landscape pageSetup
+  const targetSheetPaths = new Set<string>(patchesByPath.keys());
+  const hideRowsByPath = new Map<string, number[]>();
+  if (options?.hideRows1BasedBySheet) {
+    for (const [sName, rows] of Object.entries(options.hideRows1BasedBySheet)) {
+      const sp = sheetPathMap.get(sName);
+      if (sp && rows.length > 0) {
+        hideRowsByPath.set(sp, rows);
+        targetSheetPaths.add(sp);
+      }
+    }
+  }
+  if (options?.landscapeFitOnePage) {
+    for (const sp of sheetPathMap.values()) {
+      targetSheetPaths.add(sp);
+    }
+  }
+
+  for (const sheetPath of targetSheetPaths) {
     const sheetFile = zip.file(sheetPath);
     if (!sheetFile) continue;
     let xml = await sheetFile.async('string');
+    const sheetPatches = patchesByPath.get(sheetPath) || [];
     for (const p of sheetPatches) {
       const cellRef = `${colIndexToLetters(p.c)}${p.r + 1}`;
       xml = patchCellInWorksheetXml(xml, cellRef, p.r + 1, p.value);
+    }
+    const rowsToHide = hideRowsByPath.get(sheetPath) || [];
+    for (const row1Based of rowsToHide) {
+      xml = hideRowInWorksheetXml(xml, row1Based);
+    }
+    if (options?.landscapeFitOnePage) {
+      xml = enforceLandscapeFitOnePageInWorksheetXml(xml, options.fitToHeight ?? 1);
     }
     zip.file(sheetPath, xml);
   }
@@ -1502,17 +1714,40 @@ export function buildBuiltin311Workbook(form: Nyukan311FormData): XLSX.WorkBook 
   return wb;
 }
 
-export function buildBuiltin16BesshiWorkbook(form: Nyukan16BesshiFormData): XLSX.WorkBook {
-  const wb = XLSX.utils.book_new();
+interface Builtin16RowModel {
+  rows: string[][];
+  dataStartIdx: number;
+  dataEndIdx: number;
+  confirmRowStartIdx: number;
+  subDateStr: string;
+  langLabel: string;
+  translatedHeader: string;
+}
+
+function buildCanonical16BesshiGrid(form: Nyukan16BesshiFormData): Builtin16RowModel {
   const langMeta = BILINGUAL_LANG_OPTIONS.find((o) => o.code === form.bilingualLang);
   const translatedHeader = langMeta?.nativeTitle || 'List of Workplaces';
+  const langLabel = langMeta?.label || form.bilingualLang;
   const subDateStr = form.submissionDate ? formatJpDateFields(form.submissionDate) : '　　　年　　月　　日';
 
-  const rows: unknown[][] = [
-    ['参考様式第１－６号（別紙）', '', '', `雇用条件書（別紙） / ${translatedHeader}`, '', ''],
-    ['受入機関（企業名）', form.companyName, '特定技能外国人氏名', form.personName, '', ''],
-    ['国籍・地域', form.nationality, '対訳言語', langMeta?.label || form.bilingualLang, '', ''],
-    [''],
+  const effectiveWorkplaces: WorkplaceLocationEntry[] =
+    form.workplaces.length > 0
+      ? form.workplaces
+      : [
+          {
+            id: 'empty_row',
+            storeNameJa: '',
+            storeNameTranslated: '',
+            addressJa: '',
+            addressTranslated: '',
+            phone: '',
+          },
+        ];
+
+  const rows: string[][] = [
+    ['参考様式第１－６号（別紙）', '', `雇用条件書（別紙） / ${translatedHeader}`, '', '', ''],
+    ['受入機関（企業名）', form.companyName || '', '', '特定技能外国人氏名', form.personName || '', ''],
+    ['国籍・地域', form.nationality || '', '', '対訳言語', langLabel, ''],
     ['Ⅱ．就業の場所の一覧', '', '', '', '', ''],
     [
       'No.',
@@ -1522,30 +1757,223 @@ export function buildBuiltin16BesshiWorkbook(form: Nyukan16BesshiFormData): XLSX
       '所在地（母国語対訳）',
       '連絡先（電話番号）',
     ],
-    ...form.workplaces.map((wp, idx) => [
-      idx + 1,
+    ...effectiveWorkplaces.map((wp, idx) => [
+      String(idx + 1),
       stripForeignAnnotationsFromJaText(wp.storeNameJa),
-      wp.storeNameTranslated,
+      String(wp.storeNameTranslated || '').trim(),
       stripForeignAnnotationsFromJaText(wp.addressJa),
-      wp.addressTranslated,
-      '',
+      String(wp.addressTranslated || '').trim(),
+      String(wp.phone || '').trim(),
     ]),
-    [''],
+    ['', '', '', '', '', ''],
     ['上記就業の場所について説明を受け、十分に理解しました。', '', '', '', '', ''],
-    [`確認年月日：${subDateStr}`, '', '特定技能外国人署名：', '', '', ''],
+    [`確認年月日：${subDateStr}`, '', '', '特定技能外国人署名：', '', ''],
   ];
 
+  const dataStartIdx = 5;
+  const dataEndIdx = 5 + effectiveWorkplaces.length - 1;
+  const confirmRowStartIdx = dataEndIdx + 2;
+
+  return {
+    rows,
+    dataStartIdx,
+    dataEndIdx,
+    confirmRowStartIdx,
+    subDateStr,
+    langLabel,
+    translatedHeader,
+  };
+}
+
+export function buildBuiltin16BesshiWorkbook(form: Nyukan16BesshiFormData): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  const { rows } = buildCanonical16BesshiGrid(form);
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws['!cols'] = [
     { wch: 6 },
-    { wch: 30 },
-    { wch: 34 },
-    { wch: 38 },
-    { wch: 42 },
-    { wch: 20 },
+    { wch: 24 },
+    { wch: 27 },
+    { wch: 32 },
+    { wch: 35 },
+    { wch: 19 },
+  ];
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 1 } },
+    { s: { r: 0, c: 2 }, e: { r: 0, c: 5 } },
+    { s: { r: 1, c: 1 }, e: { r: 1, c: 2 } },
+    { s: { r: 1, c: 4 }, e: { r: 1, c: 5 } },
+    { s: { r: 2, c: 1 }, e: { r: 2, c: 2 } },
+    { s: { r: 2, c: 4 }, e: { r: 2, c: 5 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: 5 } },
   ];
   XLSX.utils.book_append_sheet(wb, ws, '1-6別紙_就業の場所');
   return wb;
+}
+
+export async function buildBuiltin16BesshiOoxmlBytes(form: Nyukan16BesshiFormData): Promise<Uint8Array> {
+  const grid = buildCanonical16BesshiGrid(form);
+  const { rows, dataStartIdx, dataEndIdx, confirmRowStartIdx } = grid;
+  const colWidths = [5.5, 24, 27, 32, 35, 19];
+
+  const estimateRowHeight = (cells: string[], minH: number) => {
+    let maxLines = 1;
+    cells.forEach((txt, ci) => {
+      if (!txt) return;
+      const w = Math.max(8, colWidths[ci] || 20);
+      const explicitLines = txt.split('\n');
+      let lines = 0;
+      explicitLines.forEach((ln) => {
+        lines += Math.max(1, Math.ceil(ln.length / Math.max(6, w * 0.72)));
+      });
+      if (lines > maxLines) maxLines = lines;
+    });
+    return Math.max(minH, maxLines * 14 + 6);
+  };
+
+  const sheetRowsXml = rows
+    .map((cells, rIdx) => {
+      const r1 = rIdx + 1;
+      let ht = 20;
+      if (rIdx === 0) ht = 24;
+      else if (rIdx === 3) ht = 22;
+      else if (rIdx === 4) ht = 26;
+      else if (rIdx >= dataStartIdx && rIdx <= dataEndIdx) ht = estimateRowHeight(cells, 22);
+      else if (rIdx === dataEndIdx + 1) ht = 10;
+      else if (rIdx >= confirmRowStartIdx) ht = 24;
+
+      const cellsXml = cells
+        .map((val, cIdx) => {
+          const ref = `${colIndexToLetters(cIdx)}${r1}`;
+          let styleId = 0;
+          if (rIdx === 0) styleId = cIdx <= 1 ? 1 : 2;
+          else if (rIdx === 1 || rIdx === 2) styleId = cIdx === 0 || cIdx === 3 ? 3 : 4;
+          else if (rIdx === 3) styleId = 5;
+          else if (rIdx === 4) styleId = 6;
+          else if (rIdx >= dataStartIdx && rIdx <= dataEndIdx) styleId = cIdx === 0 || cIdx === 5 ? 7 : 8;
+          else if (rIdx === confirmRowStartIdx) styleId = 9;
+          else if (rIdx === confirmRowStartIdx + 1) styleId = 10;
+
+          if (!val && !(rIdx === 1 || rIdx === 2 || (rIdx >= dataStartIdx && rIdx <= dataEndIdx))) {
+            if ((rIdx === 0 && (cIdx === 1 || cIdx >= 3)) || rIdx === 3 || rIdx >= confirmRowStartIdx) {
+              return `<c r="${ref}" s="${styleId}"/>`;
+            }
+            return '';
+          }
+          return `<c r="${ref}" s="${styleId}" t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(val)}</t></is></c>`;
+        })
+        .filter(Boolean)
+        .join('');
+
+      return `<row r="${r1}" ht="${ht}" customHeight="1">${cellsXml}</row>`;
+    })
+    .join('');
+
+  const c1 = confirmRowStartIdx + 1;
+  const c2 = confirmRowStartIdx + 2;
+  const merges = [
+    'A1:B1',
+    'C1:F1',
+    'B2:C2',
+    'E2:F2',
+    'B3:C3',
+    'E3:F3',
+    'A4:F4',
+    `A${c1}:F${c1}`,
+    `A${c2}:C${c2}`,
+    `D${c2}:F${c2}`,
+  ];
+  const fitToHeight = form.workplaces.length > 22 ? 0 : 1;
+
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+  <dimension ref="A1:F${c2}"/>
+  <sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>
+  <sheetFormatPr defaultRowHeight="18"/>
+  <cols>
+    ${colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}
+  </cols>
+  <sheetData>${sheetRowsXml}</sheetData>
+  <mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>
+  <printOptions horizontalCentered="1"/>
+  <pageMargins left="0.3" right="0.3" top="0.35" bottom="0.35" header="0.2" footer="0.2"/>
+  <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="${fitToHeight}" horizontalDpi="300" verticalDpi="300"/>
+</worksheet>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="4">
+    <font><sz val="10"/><name val="Yu Gothic"/></font>
+    <font><b/><sz val="10"/><name val="Yu Gothic"/></font>
+    <font><b/><sz val="12"/><name val="Yu Gothic"/></font>
+    <font><sz val="9.5"/><name val="Yu Gothic"/></font>
+  </fonts>
+  <fills count="4">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FF000000"/></left>
+      <right style="thin"><color rgb="FF000000"/></right>
+      <top style="thin"><color rgb="FF000000"/></top>
+      <bottom style="thin"><color rgb="FF000000"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="11">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="bottom"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="1-6別紙_就業の場所" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`;
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/relationships/2006">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/relationships/2006">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', contentTypesXml);
+  zip.file('_rels/.rels', rootRelsXml);
+  zip.file('xl/workbook.xml', workbookXml);
+  zip.file('xl/_rels/workbook.xml.rels', workbookRelsXml);
+  zip.file('xl/styles.xml', stylesXml);
+  zip.file('xl/worksheets/sheet1.xml', sheetXml);
+
+  return await zip.generateAsync({ type: 'uint8array' });
 }
 
 export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<string> {
@@ -1713,13 +2141,271 @@ export async function exportNyukan311Excel(form: Nyukan311FormData): Promise<str
   return fileName;
 }
 
+function buildUnified16PreviewFromCanonical(form: Nyukan16BesshiFormData): Unified16BesshiPreviewModel {
+  const { rows, dataStartIdx, dataEndIdx, confirmRowStartIdx, langLabel } = buildCanonical16BesshiGrid(form);
+  const colWidthsPct = [5, 17, 19, 22, 24, 13];
+
+  const previewRows: Unified16PreviewRow[] = rows.map((rowVals, rIdx) => {
+    if (rIdx === 0) {
+      return {
+        rowIndex: rIdx,
+        kind: 'header',
+        cells: [
+          { text: rowVals[0], colSpan: 2, rowSpan: 1, align: 'left', isTitle: true },
+          { text: rowVals[2], colSpan: 4, rowSpan: 1, align: 'center', isTitle: true },
+        ],
+      };
+    }
+    if (rIdx === 1 || rIdx === 2) {
+      return {
+        rowIndex: rIdx,
+        kind: 'header',
+        cells: [
+          { text: rowVals[0], colSpan: 1, rowSpan: 1, align: 'center', isMetaLabel: true },
+          { text: rowVals[1], colSpan: 2, rowSpan: 1, align: 'left', isEmptyBordered: true },
+          { text: rowVals[3], colSpan: 1, rowSpan: 1, align: 'center', isMetaLabel: true },
+          { text: rowVals[4], colSpan: 2, rowSpan: 1, align: 'left', isEmptyBordered: true },
+        ],
+      };
+    }
+    if (rIdx === 3) {
+      return {
+        rowIndex: rIdx,
+        kind: 'header',
+        cells: [{ text: rowVals[0], colSpan: 6, rowSpan: 1, align: 'left', isSectionTitle: true }],
+      };
+    }
+    if (rIdx === 4) {
+      return {
+        rowIndex: rIdx,
+        kind: 'tableHeader',
+        cells: rowVals.map((t) => ({ text: t, colSpan: 1, rowSpan: 1, align: 'center', isHeader: true })),
+      };
+    }
+    if (rIdx >= dataStartIdx && rIdx <= dataEndIdx) {
+      return {
+        rowIndex: rIdx,
+        kind: 'tableData',
+        cells: rowVals.map((t, ci) => ({
+          text: t,
+          colSpan: 1,
+          rowSpan: 1,
+          align: ci === 0 || ci === 5 ? 'center' : 'left',
+          isEmptyBordered: true,
+        })),
+      };
+    }
+    if (rIdx === dataEndIdx + 1) {
+      return { rowIndex: rIdx, kind: 'spacer', cells: [] };
+    }
+    if (rIdx === confirmRowStartIdx) {
+      return {
+        rowIndex: rIdx,
+        kind: 'confirmation',
+        cells: [{ text: rowVals[0], colSpan: 6, rowSpan: 1, align: 'left', isConfirmation: true }],
+      };
+    }
+    return {
+      rowIndex: rIdx,
+      kind: 'confirmation',
+      cells: [
+        { text: rowVals[0], colSpan: 3, rowSpan: 1, align: 'left', isConfirmation: true },
+        { text: rowVals[3], colSpan: 3, rowSpan: 1, align: 'left', isConfirmation: true },
+      ],
+    };
+  });
+
+  return {
+    source: 'builtin-standard',
+    colWidthsPct,
+    totalCols: 6,
+    rows: previewRows,
+    bilingualLabel: langLabel,
+  };
+}
+
+export async function extractUnified16BesshiPreviewModel(
+  form: Nyukan16BesshiFormData
+): Promise<Unified16BesshiPreviewModel> {
+  const customTpl = await getOfficialNyukanTemplateBuffer('1-6-besshi');
+  if (!customTpl) {
+    return buildUnified16PreviewFromCanonical(form);
+  }
+
+  const plan = computeLabelBasedPatchesWithPlan(customTpl, '1-6-besshi', {
+    person: {
+      fullName: form.personName,
+      gender: '',
+      birthDate: '',
+      nationality: form.nationality,
+      residenceCardNumber: '',
+      industry: '',
+      jobCategory: '',
+    },
+    workplaces: form.workplaces,
+    company: { companyName: form.companyName },
+    submissionDate: form.submissionDate,
+  });
+
+  const fitToHeight = form.workplaces.length > 22 ? 0 : 1;
+  const patchedBytes = await applyPatchesToOfficialExcelTemplate(customTpl, plan.patches, {
+    hideRows1BasedBySheet: plan.hideRows1BasedBySheet,
+    landscapeFitOnePage: true,
+    fitToHeight,
+  });
+
+  const wb = XLSX.read(patchedBytes, { type: 'array', cellDates: false });
+  const sheetName = wb.SheetNames[0];
+  const ws = sheetName ? wb.Sheets[sheetName] : undefined;
+  if (!ws || !ws['!ref']) {
+    return buildUnified16PreviewFromCanonical(form);
+  }
+
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  const merges = Array.isArray(ws['!merges']) ? ws['!merges'] : [];
+  const meta = plan.besshiMetaBySheet[sheetName];
+  const hiddenSet = new Set<number>((plan.hideRows1BasedBySheet[sheetName] || []).map((r1) => r1 - 1));
+  const langMeta = BILINGUAL_LANG_OPTIONS.find((o) => o.code === form.bilingualLang);
+
+  // Compute effective max column that actually contains text or merges on visible rows
+  let maxCol = range.s.c;
+  for (let r = range.s.r; r <= range.e.r; r += 1) {
+    if (hiddenSet.has(r)) continue;
+    for (let c = range.s.c; c <= range.e.c; c += 1) {
+      if (readCellText(ws, r, c)) {
+        if (c > maxCol) maxCol = c;
+        const m = merges.find((mg) => r >= mg.s.r && r <= mg.e.r && c >= mg.s.c && c <= mg.e.c);
+        if (m && m.e.c > maxCol) maxCol = m.e.c;
+      }
+    }
+  }
+  const totalCols = Math.max(1, maxCol - range.s.c + 1);
+  const rawCols = Array.isArray(ws['!cols']) ? ws['!cols'] : [];
+  const rawWidths = Array.from({ length: totalCols }, (_, i) => {
+    const info = rawCols[range.s.c + i] as { wch?: number; wpx?: number } | undefined;
+    if (info?.wch && info.wch > 0) return info.wch;
+    if (info?.wpx && info.wpx > 0) return info.wpx / 7;
+    return 12;
+  });
+  const widthSum = rawWidths.reduce((s, v) => s + v, 0) || totalCols * 12;
+  const colWidthsPct = rawWidths.map((w) => Math.max(2, Math.round((w / widthSum) * 100)));
+  const pctDiff = 100 - colWidthsPct.reduce((s, v) => s + v, 0);
+  if (pctDiff !== 0 && colWidthsPct.length > 0) {
+    let maxIdx = 0;
+    for (let i = 1; i < colWidthsPct.length; i += 1) {
+      if (colWidthsPct[i] > colWidthsPct[maxIdx]) maxIdx = i;
+    }
+    colWidthsPct[maxIdx] = Math.max(4, colWidthsPct[maxIdx] + pctDiff);
+  }
+
+  const visibleRowIndices: number[] = [];
+  for (let r = range.s.r; r <= range.e.r; r += 1) {
+    if (hiddenSet.has(r)) continue;
+    let rowJoined = '';
+    for (let c = range.s.c; c <= maxCol; c += 1) {
+      const t = readCellText(ws, r, c);
+      if (t) rowJoined += ` ${t}`;
+    }
+    if ((/記載要領/.test(rowJoined) || /（注）本書中/.test(rowJoined)) && r > (meta?.headerRow ?? 5)) {
+      break;
+    }
+    visibleRowIndices.push(r);
+  }
+
+  const visibleRowSet = new Set(visibleRowIndices);
+  const covered = new Set<string>();
+  const rows: Unified16PreviewRow[] = [];
+
+  for (const r of visibleRowIndices) {
+    const headerStart = meta?.headerRow ?? -1;
+    const headerEnd = meta ? (meta.hasSubheader ? meta.headerRow + 1 : meta.headerRow) : -1;
+    const tableEnd = meta?.tableEnd ?? -1;
+
+    let kind: Unified16PreviewRow['kind'] = 'header';
+    if (headerStart >= 0 && r >= headerStart && r <= headerEnd) kind = 'tableHeader';
+    else if (headerStart >= 0 && r > headerEnd && r <= tableEnd) kind = 'tableData';
+    else if (tableEnd >= 0 && r > tableEnd) kind = 'confirmation';
+
+    const rowCells: Unified16PreviewRowCell[] = [];
+    let hasAnyTextInRow = false;
+
+    for (let c = range.s.c; c <= maxCol; c += 1) {
+      const key = `${r}:${c}`;
+      if (covered.has(key)) continue;
+
+      const m = merges.find((mg) => r >= mg.s.r && r <= mg.e.r && c >= mg.s.c && c <= mg.e.c);
+      const anchorR = m ? m.s.r : r;
+      const anchorC = m ? m.s.c : c;
+      const colSpan = m ? Math.min(maxCol, m.e.c) - c + 1 : 1;
+
+      let rowSpan = 1;
+      if (m && m.e.r > r) {
+        for (let rr = r + 1; rr <= m.e.r; rr += 1) {
+          if (visibleRowSet.has(rr)) rowSpan += 1;
+        }
+      }
+
+      if (m) {
+        for (let rr = r; rr <= m.e.r; rr += 1) {
+          for (let cc = c; cc <= Math.min(maxCol, m.e.c); cc += 1) {
+            covered.add(`${rr}:${cc}`);
+          }
+        }
+      } else {
+        covered.add(key);
+      }
+
+      const addr = XLSX.utils.encode_cell({ r: anchorR, c: anchorC });
+      const cellObj = ws[addr] as XLSX.CellObject | undefined;
+      const rawTxt = cellObj ? String(cellObj.w ?? cellObj.v ?? '').trim() : '';
+      if (rawTxt) hasAnyTextInRow = true;
+
+      const isTitle = kind === 'header' && /参考様式|雇用条件書|就業の場所の一覧/.test(rawTxt);
+      const isMetaLabel =
+        kind === 'header' && /^(?:受入機関|企業名|氏名|特定技能外国人|国籍|対訳言語)/.test(rawTxt);
+      const isTableCell = kind === 'tableHeader' || kind === 'tableData';
+
+      rowCells.push({
+        text: rawTxt,
+        colSpan,
+        rowSpan,
+        align:
+          kind === 'tableHeader' || (kind === 'tableData' && c === range.s.c) || isMetaLabel
+            ? 'center'
+            : 'left',
+        isHeader: kind === 'tableHeader',
+        isMetaLabel,
+        isTitle,
+        isSectionTitle: kind === 'header' && /Ⅱ\s*[\.．]/.test(rawTxt),
+        isConfirmation: kind === 'confirmation',
+        isEmptyBordered: isTableCell || (kind === 'header' && !isTitle && colWidthsPct.length > 0),
+      });
+    }
+
+    if (!hasAnyTextInRow && kind !== 'tableData') {
+      rows.push({ rowIndex: r, kind: 'spacer', cells: [] });
+    } else if (rowCells.length > 0) {
+      rows.push({ rowIndex: r, kind, cells: rowCells });
+    }
+  }
+
+  return {
+    source: 'uploaded-template',
+    colWidthsPct,
+    totalCols,
+    rows,
+    bilingualLabel: langMeta?.label || form.bilingualLang,
+  };
+}
+
 export async function exportNyukan16BesshiExcel(form: Nyukan16BesshiFormData): Promise<string> {
   const safeName = (form.personName || form.companyName || 'Workplace').replace(/[\\/:*?"<>|\s]+/g, '_');
   const fileName = `参考様式第1-6号別紙_${safeName}.xlsx`;
+  const fitToHeight = form.workplaces.length > 22 ? 0 : 1;
 
   const customTpl = await getOfficialNyukanTemplateBuffer('1-6-besshi');
   if (customTpl) {
-    const patches = computeLabelBasedPatches(customTpl, '1-6-besshi', {
+    const plan = computeLabelBasedPatchesWithPlan(customTpl, '1-6-besshi', {
       person: {
         fullName: form.personName,
         gender: '',
@@ -1733,12 +2419,16 @@ export async function exportNyukan16BesshiExcel(form: Nyukan16BesshiFormData): P
       company: { companyName: form.companyName },
       submissionDate: form.submissionDate,
     });
-    const outBytes = await applyPatchesToOfficialExcelTemplate(customTpl, patches);
+    const outBytes = await applyPatchesToOfficialExcelTemplate(customTpl, plan.patches, {
+      hideRows1BasedBySheet: plan.hideRows1BasedBySheet,
+      landscapeFitOnePage: true,
+      fitToHeight,
+    });
     triggerUint8ArrayExcelDownload(outBytes, fileName);
     return fileName;
   }
 
-  const wb = buildBuiltin16BesshiWorkbook(form);
-  XLSX.writeFile(wb, fileName);
+  const outBytes = await buildBuiltin16BesshiOoxmlBytes(form);
+  triggerUint8ArrayExcelDownload(outBytes, fileName);
   return fileName;
 }

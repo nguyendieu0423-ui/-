@@ -1540,6 +1540,7 @@ export function extractWorkplaceListFromExcelLocal(
 
     let nameCol = -1;
     let addrCol = -1;
+    let phoneCol = -1;
     let headerRow = -1;
 
     for (let r = 0; r < rows.length; r += 1) {
@@ -1550,10 +1551,12 @@ export function extractWorkplaceListFromExcelLocal(
       const foundAddrCol = cells.findIndex(
         (c) => (/所在地|住所/.test(c) || /^住所/.test(c)) && !/母国語|対訳|翻訳|本店/.test(c)
       );
+      const foundPhoneCol = cells.findIndex((c) => /連絡先|電話番号|TEL/i.test(c));
       if (foundNameCol >= 0 && foundAddrCol >= 0 && foundAddrCol !== foundNameCol) {
         headerRow = r;
         nameCol = foundNameCol;
         addrCol = foundAddrCol;
+        phoneCol = foundPhoneCol;
         break;
       }
     }
@@ -1565,6 +1568,7 @@ export function extractWorkplaceListFromExcelLocal(
         if (/上記.*確認|本人署名|特定技能外国人署名|記載要領/.test(joined)) break;
         const rawStore = String(row[nameCol] ?? '').trim();
         const rawAddr = String(row[addrCol] ?? '').trim();
+        const rawPhone = phoneCol >= 0 ? String(row[phoneCol] ?? '').trim() : '';
         if (!rawStore && !rawAddr) continue;
         if (/^(?:氏名|No\.?|番号|備考|日本語|母国語対訳|対訳)$/i.test(rawStore)) continue;
         if (/^(?:日本語|母国語対訳|対訳)$/i.test(rawAddr)) continue;
@@ -1578,6 +1582,7 @@ export function extractWorkplaceListFromExcelLocal(
           addressJa,
           storeNameTranslated: translated.storeNameTranslated,
           addressTranslated: translated.addressTranslated,
+          phone: /^(?:電話番号|連絡先|TEL)$/i.test(rawPhone) ? '' : rawPhone,
         });
       }
     }

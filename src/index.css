@@ -45,3 +45,64 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94A3B8;
 }
+
+/* Nyukan Paperwork & 1-6別紙 Print Styling (strict 1-page A4 Landscape for 1-6別紙) */
+@page nyukan-landscape {
+  size: A4 landscape;
+  margin: 7mm 9mm;
+}
+
+@page nyukan-portrait {
+  size: A4 portrait;
+  margin: 10mm 12mm;
+}
+
+@media print {
+  body.nyukan-printing {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.nyukan-printing #root {
+    display: none !important;
+  }
+
+  body.nyukan-printing .nyukan-print-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: "Noto Sans JP", "Yu Gothic", "Hiragino Kaku Gothic ProN", sans-serif;
+  }
+
+  .nyukan-print-1-6 {
+    page: nyukan-landscape;
+    width: 100% !important;
+    max-width: 100% !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .nyukan-print-portrait {
+    page: nyukan-portrait;
+  }
+
+  .nyukan-print-1-6 table {
+    width: 100% !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+  }
+
+  .nyukan-print-1-6 tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

@@ -2330,6 +2330,7 @@ ${instruction}`;
         kyujins: [],
         ptPartners: [],
         resignations: [],
+        contractChanges: [],
         pendingWebhookCandidates: bufferedCandidates,
         hasExistingData: false,
         storageMode: 'local_fallback',
@@ -2361,6 +2362,7 @@ ${instruction}`;
         kyujins: [],
         ptPartners: [],
         resignations: [],
+        contractChanges: [],
         pendingWebhookCandidates: bufferedCandidates,
         hasExistingData: false,
         storageMode: 'local_fallback',
@@ -2376,6 +2378,7 @@ ${instruction}`;
         kyujins,
         ptPartners,
         resignations,
+        contractChanges,
         nyukanCompanyMasters,
         nyukanSupportOrgs,
       } = req.body ?? {};
@@ -2401,6 +2404,9 @@ ${instruction}`;
         ptPartners,
         resignations: Array.isArray(resignations)
           ? (resignations as ResignationRecord[])
+          : undefined,
+        contractChanges: Array.isArray(contractChanges)
+          ? contractChanges
           : undefined,
         nyukanCompanyMasters: Array.isArray(nyukanCompanyMasters)
           ? nyukanCompanyMasters

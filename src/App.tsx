@@ -33,6 +33,7 @@ import {
 import { HomePage } from './components/HomePage';
 import { GeminiChatbotDrawer } from './components/GeminiChatbotDrawer';
 import { ResignationTab } from './components/ResignationTab';
+import { ContractChangeTab } from './components/ContractChangeTab';
 import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
@@ -73,6 +74,7 @@ import type {
   CandidateViewMode,
   CareFilterType,
   ChannelType,
+  ContractChangeRecord,
   DailyFocusCompletionMap,
   DailyFocusItem,
   JitaiSubFilter,
@@ -170,6 +172,7 @@ import {
 } from './utils/cvStorage';
 import {
   buildCandidateCalendarEventDraft,
+  buildContractChangeCalendarEventDraft,
   buildGoogleCalendarTemplateUrl,
   buildResignationCalendarEventDraft,
   GAS_CALENDAR_APP_SNIPPET,
@@ -195,6 +198,14 @@ import {
   normalizeAndAutoComputeResignationDates,
   normalizeResignationNationality,
 } from './utils/resignationHelpers';
+import {
+  applyManualProtectionOnContractChangeSave,
+  assessContractChangeDeadline,
+  convertResignationToContractChangeRecord,
+  getContractChangeProcedureLabel,
+  hasUnconfirmedContractChangeDate,
+  normalizeAndAutoComputeContractChangeDates,
+} from './utils/contractChangeHelpers';
 import {
   extractKyujinSalaryInfo,
   getKyujinSlotSalaryDisplayMeta,
@@ -284,6 +295,21 @@ function readFallbackResignations(): ResignationRecord[] {
   return INITIAL_RESIGNATIONS.map((item) => normalizeAndAutoComputeResignationDates(item));
 }
 
+function readFallbackContractChanges(): ContractChangeRecord[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.CONTRACT_CHANGES);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => normalizeAndAutoComputeContractChangeDates(item));
+      }
+    }
+  } catch {
+    // ignore storage parse errors
+  }
+  return [];
+}
+
 function readFallbackDailyFocus(): DailyFocusCompletionMap {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.DAILY_FOCUS);
@@ -332,6 +358,9 @@ export default function App() {
   const [ptPartners, setPtPartners] = useState<PtPartner[]>(() => readFallbackPtPartners());
   const [resignations, setResignations] = useState<ResignationRecord[]>(() =>
     readFallbackResignations()
+  );
+  const [contractChanges, setContractChanges] = useState<ContractChangeRecord[]>(() =>
+    readFallbackContractChanges()
   );
   const [nyukanCompanyMasters, setNyukanCompanyMasters] = useState<NyukanCompanyMaster[]>(() =>
     readFallbackNyukanCompanies()
@@ -413,6 +442,8 @@ export default function App() {
   } | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const [candidateVisibleLimit, setCandidateVisibleLimit] = useState(20);
   const [careFilter, setCareFilter] = useState<CareFilterType>('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [industryFilter, setIndustryFilter] = useState('all');
@@ -423,6 +454,29 @@ export default function App() {
   const [proposedStageFilter, setProposedStageFilter] = useState<ProposedGroupFilter>('in_progress');
   const [jitaiSubFilter, setJitaiSubFilter] = useState<JitaiSubFilter>('all');
   const [declineReasonQuery, setDeclineReasonQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setCandidateVisibleLimit(20);
+  }, [
+    activeTab,
+    debouncedSearchQuery,
+    statusFilter,
+    industryFilter,
+    nationalityFilter,
+    proposedCompanyFilter,
+    proposedMonthFilter,
+    proposedStageFilter,
+    jitaiSubFilter,
+    careFilter,
+    declineReasonQuery,
+  ]);
   const [kyujinSearch, setKyujinSearch] = useState('');
   const [kyujinStatusFilter, setKyujinStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
   const [kyujinBonusOnly, setKyujinBonusOnly] = useState(false);
@@ -496,7 +550,7 @@ export default function App() {
     mode: 'single' | 'bulk';
     gasAttempted: boolean;
     items: Array<{
-      record: ResignationRecord;
+      record: ResignationRecord | ContractChangeRecord;
       draft: CalendarEventDraft;
       templateUrl: string;
     }>;
@@ -508,12 +562,17 @@ export default function App() {
     return window.Notification.permission;
   });
   const [dismissedUrgentBannerSig, setDismissedUrgentBannerSig] = useState('');
+  const [isUrgentBannerCollapsed, setIsUrgentBannerCollapsed] = useState(false);
   const [periodicScanTick, setPeriodicScanTick] = useState(0);
   const notifiedResignationSigRef = useRef('');
   const [syncingResignationCalIds, setSyncingResignationCalIds] = useState<
     Record<string, boolean>
   >({});
   const [isBulkSyncingResignationsCal, setIsBulkSyncingResignationsCal] = useState(false);
+  const [syncingContractChangeCalIds, setSyncingContractChangeCalIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [isBulkSyncingContractChangesCal, setIsBulkSyncingContractChangesCal] = useState(false);
 
   const [rirekishoModal, setRirekishoModal] = useState<{
     person: Candidate;
@@ -685,10 +744,24 @@ export default function App() {
       entityId: string,
       eventId: string | undefined,
       htmlLink: string | undefined,
-      entityType: 'candidate' | 'resignation' = 'candidate'
+      entityType: 'candidate' | 'resignation' | 'contract_change' = 'candidate'
     ) => {
       if (entityType === 'resignation') {
         setResignations((prev) =>
+          prev.map((item) =>
+            item.id === entityId
+              ? {
+                  ...item,
+                  googleCalendarEventId: eventId,
+                  googleCalendarEventLink: htmlLink,
+                }
+              : item
+          )
+        );
+        return;
+      }
+      if (entityType === 'contract_change') {
+        setContractChanges((prev) =>
           prev.map((item) =>
             item.id === entityId
               ? {
@@ -722,6 +795,8 @@ export default function App() {
       const entityType = draft.entityType || 'candidate';
       if (entityType === 'resignation') {
         setSyncingResignationCalIds((prev) => ({ ...prev, [draft.candidateId]: true }));
+      } else if (entityType === 'contract_change') {
+        setSyncingContractChangeCalIds((prev) => ({ ...prev, [draft.candidateId]: true }));
       } else {
         setSyncingCalendarId(draft.candidateId);
       }
@@ -794,6 +869,8 @@ export default function App() {
       } finally {
         if (entityType === 'resignation') {
           setSyncingResignationCalIds((prev) => ({ ...prev, [draft.candidateId]: false }));
+        } else if (entityType === 'contract_change') {
+          setSyncingContractChangeCalIds((prev) => ({ ...prev, [draft.candidateId]: false }));
         } else {
           setSyncingCalendarId(null);
         }
@@ -1506,6 +1583,330 @@ export default function App() {
     [candidates, schoolStudents, showToast, uiLang]
   );
 
+  // ==========================================================================
+  // CONTRACT CHANGE (契約変更・転籍管理 3-1-1 / 1-6) HANDLERS
+  // ==========================================================================
+  const handleSyncContractChangeCalendarSingle = useCallback(
+    async (record: ContractChangeRecord) => {
+      if (record.paperworkStatus === 'Hoàn tất') {
+        showToast('ℹ️ Hồ sơ này đã hoàn tất giấy tờ nên không cần đồng bộ lịch nhắc.');
+        return;
+      }
+
+      const normalized = normalizeAndAutoComputeContractChangeDates(record);
+      const draft = buildContractChangeCalendarEventDraft(normalized);
+      if (!draft) {
+        showToast(
+          uiLang === 'jp'
+            ? '⚠️ 変更年月日または提出期限を入力してからカレンダー同期してください。'
+            : '⚠️ Vui lòng nhập Ngày thay đổi HĐ hoặc Hạn nộp giấy tờ trước khi đồng bộ lịch.'
+        );
+        return;
+      }
+
+      const templateUrl = buildGoogleCalendarTemplateUrl(draft);
+      const trimmedGasUrl = gasWebAppUrl.trim();
+      setSyncingContractChangeCalIds((prev) => ({ ...prev, [normalized.id]: true }));
+      try {
+        setContractChanges((prev) =>
+          prev.map((c) =>
+            c.id === normalized.id
+              ? {
+                  ...normalized,
+                  googleCalendarEventLink: templateUrl,
+                  updatedAt: new Date().toISOString(),
+                }
+              : c
+          )
+        );
+
+        if (trimmedGasUrl && isValidSafeGasUrl(trimmedGasUrl)) {
+          await fetch(trimmedGasUrl, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'createCalendarEvent',
+              useCalendarApp: true,
+              entityType: 'contract_change',
+              recordId: normalized.id,
+              title: draft.eventTitle,
+              eventTitle: draft.eventTitle,
+              date: draft.dateIso,
+              startIso: draft.startIso,
+              endIso: draft.endIso,
+              timeZone: 'Asia/Tokyo',
+              description: draft.description,
+              reminderMinutes: [1440, 120],
+            }),
+          });
+          showToast(
+            `✅ Đã đẩy lịch "${draft.eventTitle}" qua GAS CalendarApp (ngày ${draft.dateIso})`
+          );
+          return;
+        }
+
+        triggerSafeGoogleCalendarAnchor(templateUrl);
+        setResignationCalendarModal({
+          mode: 'single',
+          gasAttempted: false,
+          items: [{ record: normalized, draft, templateUrl }],
+        });
+        showToast(
+          `📅 Đã tạo sẵn lịch Google Calendar (${draft.dateIso}) — bấm "Lưu lên Google Calendar" để hoàn tất!`
+        );
+      } catch {
+        setResignationCalendarModal({
+          mode: 'single',
+          gasAttempted: Boolean(trimmedGasUrl),
+          items: [{ record: normalized, draft, templateUrl }],
+        });
+        showToast('📅 Đã chuẩn bị link tạo lịch Google Calendar 1-click.');
+      } finally {
+        setSyncingContractChangeCalIds((prev) => ({ ...prev, [normalized.id]: false }));
+      }
+    },
+    [gasWebAppUrl, showToast, uiLang]
+  );
+
+  const handleBulkSyncContractChangesCalendar = useCallback(async () => {
+    const activeRecords = contractChanges.filter((c) => c.paperworkStatus !== 'Hoàn tất');
+    if (activeRecords.length === 0) {
+      showToast(
+        uiLang === 'jp'
+          ? 'ℹ️ 未完了の契約変更・転籍案件がありません。'
+          : 'ℹ️ Không có hồ sơ đổi hợp đồng nào đang chờ hạn nộp giấy tờ.'
+      );
+      return;
+    }
+
+    const prepared = activeRecords
+      .map((rec) => {
+        const normalized = normalizeAndAutoComputeContractChangeDates(rec);
+        const draft = buildContractChangeCalendarEventDraft(normalized);
+        if (!draft) return null;
+        return {
+          record: normalized,
+          draft,
+          templateUrl: buildGoogleCalendarTemplateUrl(draft),
+        };
+      })
+      .filter(
+        (
+          item
+        ): item is {
+          record: ContractChangeRecord;
+          draft: CalendarEventDraft;
+          templateUrl: string;
+        } => Boolean(item)
+      );
+
+    if (prepared.length === 0) {
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ 変更年月日または提出期限を入力してから一括同期してください。'
+          : '⚠️ Vui lòng cập nhật Ngày thay đổi hoặc Hạn nộp giấy tờ trước khi đồng bộ lịch.'
+      );
+      return;
+    }
+
+    const trimmedGasUrl = gasWebAppUrl.trim();
+    setIsBulkSyncingContractChangesCal(true);
+    try {
+      const preparedById = new Map(prepared.map((p) => [p.record.id, p]));
+      setContractChanges((prev) =>
+        prev.map((c) => {
+          const hit = preparedById.get(c.id);
+          return hit
+            ? {
+                ...hit.record,
+                googleCalendarEventLink: hit.templateUrl,
+                updatedAt: new Date().toISOString(),
+              }
+            : c;
+        })
+      );
+
+      if (trimmedGasUrl && isValidSafeGasUrl(trimmedGasUrl)) {
+        await fetch(trimmedGasUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'createBulkCalendarEvents',
+            useCalendarApp: true,
+            timeZone: 'Asia/Tokyo',
+            reminderMinutes: [1440, 120],
+            items: prepared.map(({ record, draft }) => ({
+              entityType: 'contract_change',
+              recordId: record.id,
+              title: draft.eventTitle,
+              eventTitle: draft.eventTitle,
+              date: draft.dateIso,
+              startIso: draft.startIso,
+              endIso: draft.endIso,
+              description: draft.description,
+              reminderMinutes: [1440, 120],
+            })),
+          }),
+        });
+        showToast(
+          `✅ Đã đẩy toàn bộ ${prepared.length} lịch hạn đổi hợp đồng qua GAS CalendarApp!`
+        );
+        return;
+      }
+
+      setResignationCalendarModal({
+        mode: 'bulk',
+        gasAttempted: false,
+        items: prepared,
+      });
+      showToast(
+        `📅 Đã chuẩn bị ${prepared.length} link Google Calendar cho hồ sơ 3-1-1 / 1-6別紙!`
+      );
+    } catch {
+      setResignationCalendarModal({
+        mode: 'bulk',
+        gasAttempted: Boolean(trimmedGasUrl),
+        items: prepared,
+      });
+      showToast(`📅 Đã mở danh sách ${prepared.length} link Google Calendar 1-click.`);
+    } finally {
+      setIsBulkSyncingContractChangesCal(false);
+    }
+  }, [contractChanges, gasWebAppUrl, showToast, uiLang]);
+
+  const handleSaveContractChange = useCallback(
+    (record: ContractChangeRecord, isNew: boolean) => {
+      let protectedRec = normalizeAndAutoComputeContractChangeDates(record);
+      setContractChanges((prev) => {
+        const existing = prev.find((c) => c.id === record.id) || null;
+        protectedRec = applyManualProtectionOnContractChangeSave(
+          existing,
+          normalizeAndAutoComputeContractChangeDates({
+            ...record,
+            updatedAt: new Date().toISOString(),
+          })
+        );
+        return isNew
+          ? [protectedRec, ...prev]
+          : prev.map((c) => (c.id === protectedRec.id ? protectedRec : c));
+      });
+      const labelName = protectedRec.fullName || protectedRec.fbName || '';
+      showToast(
+        isNew
+          ? uiLang === 'jp'
+            ? `✅ 契約変更・転籍案件を追加しました: ${labelName}`
+            : `✅ Đã thêm hồ sơ chuyển đổi hợp đồng: ${labelName}`
+          : uiLang === 'jp'
+          ? `✅ 契約変更案件を更新しました（GAS上書き保護ON）: ${labelName}`
+          : `✅ Đã cập nhật hồ sơ đổi hợp đồng (GAS保護ON): ${labelName}`
+      );
+    },
+    [showToast, uiLang]
+  );
+
+  const handleBulkUpdateContractChanges = useCallback((updatedRecords: ContractChangeRecord[]) => {
+    setContractChanges(updatedRecords.map((r) => normalizeAndAutoComputeContractChangeDates(r)));
+  }, []);
+
+  const handleContractChangeStatusChange = useCallback(
+    (record: ContractChangeRecord, nextStatus: string) => {
+      const nowIso = new Date().toISOString();
+      const prevProtected = Array.isArray(record.manualProtectedFields)
+        ? record.manualProtectedFields
+        : [];
+      const updated: ContractChangeRecord = {
+        ...record,
+        paperworkStatus: nextStatus as ContractChangeRecord['paperworkStatus'],
+        completedAt: nextStatus === 'Hoàn tất' ? record.completedAt || nowIso : '',
+        updatedAt: nowIso,
+        gasProtected: true,
+        manualProtectedFields: Array.from(new Set([...prevProtected, 'paperworkStatus'])),
+      };
+      setContractChanges((prev) => prev.map((c) => (c.id === record.id ? updated : c)));
+      showToast(
+        uiLang === 'jp'
+          ? `✅ ステータスを「${nextStatus}」に更新しました`
+          : `✅ Đã chuyển trạng thái hồ sơ 3-1-1 sang "${nextStatus}"`
+      );
+    },
+    [showToast, uiLang]
+  );
+
+  const handleMarkContractChangesComplete = useCallback(
+    (ids: string[]) => {
+      if (!ids.length) return;
+      const targetSet = new Set(ids);
+      const nowIso = new Date().toISOString();
+      setContractChanges((prev) =>
+        prev.map((c) => {
+          if (!targetSet.has(c.id)) return c;
+          const prevProtected = Array.isArray(c.manualProtectedFields)
+            ? c.manualProtectedFields
+            : [];
+          return {
+            ...c,
+            paperworkStatus: 'Hoàn tất',
+            completedAt: c.completedAt || nowIso,
+            updatedAt: nowIso,
+            gasProtected: true,
+            manualProtectedFields: Array.from(new Set([...prevProtected, 'paperworkStatus'])),
+          };
+        })
+      );
+      showToast(
+        uiLang === 'jp'
+          ? `✅ ${ids.length}件の契約変更案件を『手続完了』に更新しました`
+          : `✅ Đã chuyển ${ids.length} hồ sơ đổi hợp đồng sang "Hoàn tất"`
+      );
+    },
+    [showToast, uiLang]
+  );
+
+  const handleDeleteContractChange = useCallback(
+    (record: ContractChangeRecord) => {
+      const labelName = record.fullName || record.fbName || '';
+      setContractChanges((prev) => prev.filter((c) => c.id !== record.id));
+      showToast(
+        uiLang === 'jp'
+          ? `🗑️ 契約変更案件を削除しました: ${labelName}`
+          : `🗑️ Đã xóa hồ sơ chuyển đổi hợp đồng: ${labelName}`
+      );
+    },
+    [showToast, uiLang]
+  );
+
+  const handleTransferResignationToContractChange = useCallback(
+    (record: ResignationRecord) => {
+      const converted = convertResignationToContractChangeRecord(record, 'contract_change');
+      const displayName = getResignationDisplayName(record, uiLang);
+      setContractChanges((prev) => {
+        const existsIdx = prev.findIndex(
+          (c) => c.id === converted.id || c.sourceResignationId === record.id
+        );
+        if (existsIdx >= 0) {
+          const next = [...prev];
+          next[existsIdx] = {
+            ...next[existsIdx],
+            ...converted,
+            id: next[existsIdx].id,
+            updatedAt: new Date().toISOString(),
+          };
+          return next;
+        }
+        return [converted, ...prev];
+      });
+      setActiveTab('contract_change');
+      showToast(
+        uiLang === 'jp'
+          ? `✅ 「${displayName}」さんを契約変更・転籍管理 (3-1-1 / 1-6) へコピー・移動しました（退職者データも保持）`
+          : `✅ Đã chuyển/sao chép "${displayName}" sang tab Chuyển đổi HĐ (3-1-1 / 1-6)`
+      );
+    },
+    [showToast, uiLang]
+  );
+
   const handleTestMessengerWebhook = useCallback(async () => {
     setIsTestingWebhook(true);
     try {
@@ -1646,6 +2047,7 @@ export default function App() {
           kyujins?: KyujinCompany[];
           ptPartners?: PtPartner[];
           resignations?: ResignationRecord[];
+          contractChanges?: ContractChangeRecord[];
           nyukanCompanyMasters?: NyukanCompanyMaster[];
           nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
           pendingWebhookCandidates?: Candidate[];
@@ -1760,6 +2162,36 @@ export default function App() {
 
         if (
           data.storageMode === 'cloudsql' &&
+          Array.isArray(data.contractChanges) &&
+          data.contractChanges.length > 0
+        ) {
+          setContractChanges((prev) => {
+            const prevMap = new Map(prev.map((item) => [item.id, item]));
+            const incomingIds = new Set<string>();
+            const merged = data.contractChanges!.map((incoming) => {
+              incomingIds.add(incoming.id);
+              const existing = prevMap.get(incoming.id);
+              if (
+                existing &&
+                (existing.gasProtected ||
+                  (existing.manualProtectedFields && existing.manualProtectedFields.length > 0))
+              ) {
+                const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+                const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+                if (existingTs > incomingTs) return existing;
+              }
+              return normalizeAndAutoComputeContractChangeDates(incoming);
+            });
+            const localOnly = prev.filter((item) => !incomingIds.has(item.id));
+            const combined = [...localOnly, ...merged];
+            if (JSON.stringify(prev) === JSON.stringify(combined)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return combined;
+          });
+        }
+
+        if (
+          data.storageMode === 'cloudsql' &&
           Array.isArray(data.nyukanCompanyMasters) &&
           data.nyukanCompanyMasters.length > 0
         ) {
@@ -1848,6 +2280,7 @@ export default function App() {
           kyujins?: KyujinCompany[];
           ptPartners?: PtPartner[];
           resignations?: ResignationRecord[];
+          contractChanges?: ContractChangeRecord[];
           nyukanCompanyMasters?: NyukanCompanyMaster[];
           nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
           pendingWebhookCandidates?: Candidate[];
@@ -1906,6 +2339,11 @@ export default function App() {
               )
             );
           }
+          if (Array.isArray(data.contractChanges) && data.contractChanges.length > 0) {
+            setContractChanges(
+              data.contractChanges.map((c) => normalizeAndAutoComputeContractChangeDates(c))
+            );
+          }
           if (Array.isArray(data.nyukanCompanyMasters) && data.nyukanCompanyMasters.length > 0) {
             setNyukanCompanyMasters(cleanCompanyMastersList(data.nyukanCompanyMasters));
           }
@@ -1921,6 +2359,7 @@ export default function App() {
           const seedKyujins = readFallbackKyujins();
           const seedPt = readFallbackPtPartners();
           const seedResignations = readFallbackResignations();
+          const seedContractChanges = readFallbackContractChanges();
           const seedNyukanCompanies = cleanCompanyMastersList(readFallbackNyukanCompanies());
           const seedNyukanSupportOrgs = readFallbackNyukanSupportOrgs();
 
@@ -1930,6 +2369,7 @@ export default function App() {
           setKyujins(seedKyujins);
           setPtPartners(seedPt);
           setResignations(seedResignations);
+          setContractChanges(seedContractChanges);
           setNyukanCompanyMasters(seedNyukanCompanies);
           setNyukanSupportOrgs(seedNyukanSupportOrgs);
 
@@ -1945,6 +2385,7 @@ export default function App() {
               kyujins: seedKyujins,
               ptPartners: seedPt,
               resignations: seedResignations,
+              contractChanges: seedContractChanges,
               nyukanCompanyMasters: seedNyukanCompanies,
               nyukanSupportOrgs: seedNyukanSupportOrgs,
             }),
@@ -2009,6 +2450,7 @@ export default function App() {
             kyujins,
             ptPartners,
             resignations,
+            contractChanges,
             nyukanCompanyMasters,
             nyukanSupportOrgs,
           }),
@@ -2032,6 +2474,7 @@ export default function App() {
     kyujins,
     ptPartners,
     resignations,
+    contractChanges,
     nyukanCompanyMasters,
     nyukanSupportOrgs,
   ]);
@@ -2118,6 +2561,10 @@ export default function App() {
   useEffect(() => {
     persistJsonWithQuotaCheck(STORAGE_KEYS.RESIGNATIONS, resignations);
   }, [resignations]);
+
+  useEffect(() => {
+    persistJsonWithQuotaCheck(STORAGE_KEYS.CONTRACT_CHANGES, contractChanges);
+  }, [contractChanges]);
 
   useEffect(() => {
     persistJsonWithQuotaCheck(STORAGE_KEYS.NYUKAN_COMPANIES, nyukanCompanyMasters);
@@ -3021,6 +3468,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             ...r,
             nationality: normalizeResignationNationality(r.nationality),
           })),
+          contractChanges,
           nyukanCompanyMasters,
           nyukanSupportOrgs,
         }),
@@ -3045,6 +3493,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         kyujins,
         ptPartners,
         resignations,
+        contractChanges,
         nyukanCompanyMasters,
         nyukanSupportOrgs,
       };
@@ -3208,6 +3657,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             )
           );
         });
+      }
+
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { contractChanges?: unknown[] }).contractChanges)
+      ) {
+        setContractChanges(
+          (parsed as { contractChanges: ContractChangeRecord[] }).contractChanges.map((item) =>
+            normalizeAndAutoComputeContractChangeDates(item)
+          )
+        );
       }
 
       if (
@@ -3464,6 +3925,72 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     [urgentResignationAlerts]
   );
 
+  const contractChangeAlerts = useMemo(() => {
+    void periodicScanTick;
+    return contractChanges
+      .map((rawRecord) => {
+        const record = normalizeAndAutoComputeContractChangeDates(rawRecord);
+        return {
+          record,
+          assessment: assessContractChangeDeadline(
+            record.paperworkDeadline,
+            record.legalDeadline,
+            record.paperworkStatus,
+            uiLang
+          ),
+        };
+      })
+      .filter(
+        ({ assessment }) =>
+          assessment.urgency === 'overdue' ||
+          assessment.urgency === 'urgent3' ||
+          assessment.urgency === 'warn7'
+      )
+      .sort(
+        (a, b) =>
+          (a.assessment.daysUntilInternal ?? 999) - (b.assessment.daysUntilInternal ?? 999)
+      );
+  }, [contractChanges, periodicScanTick, uiLang]);
+
+  const urgentContractChangeAlerts = useMemo(
+    () =>
+      contractChangeAlerts.filter(
+        ({ assessment }) =>
+          assessment.urgency === 'overdue' || assessment.urgency === 'urgent3'
+      ),
+    [contractChangeAlerts]
+  );
+
+  const urgentContractChangeSignature = useMemo(
+    () =>
+      urgentContractChangeAlerts
+        .map(
+          ({ record, assessment }) =>
+            `${record.id}:${record.paperworkDeadline}:${assessment.daysUntilInternal}`
+        )
+        .join('|'),
+    [urgentContractChangeAlerts]
+  );
+
+  const combinedUrgentBannerSig = useMemo(
+    () => [urgentResignationSignature, urgentContractChangeSignature].filter(Boolean).join('||'),
+    [urgentResignationSignature, urgentContractChangeSignature]
+  );
+
+  const totalUrgentCornerCount =
+    urgentResignationAlerts.length + urgentContractChangeAlerts.length;
+
+  useEffect(() => {
+    if (!combinedUrgentBannerSig || dismissedUrgentBannerSig === combinedUrgentBannerSig) {
+      return;
+    }
+    setIsUrgentBannerCollapsed(false);
+    const timer = setTimeout(() => {
+      setIsUrgentBannerCollapsed(true);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [combinedUrgentBannerSig, dismissedUrgentBannerSig]);
+
   // Periodic scan every 5 minutes + automatic browser notification for deadlines <= 3 days
   useEffect(() => {
     const timer = setInterval(() => {
@@ -3600,6 +4127,59 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
       });
 
+    // 0b-2. URGENT (<= 3 days or overdue) Contract Change (3-1-1 / 1-6) deadlines
+    urgentContractChangeAlerts.forEach(({ record, assessment }) => {
+      const displayName = record.fullName || record.fbName || (uiLang === 'jp' ? '名前未設定' : 'Chưa rõ tên');
+      const procLabel = getContractChangeProcedureLabel(record.procedureType, uiLang);
+      const compLabel = record.companyName || '-';
+      const dLeft = assessment.daysUntilInternal;
+      const urgentTitle =
+        dLeft !== null && dLeft < 0
+          ? uiLang === 'jp'
+            ? `⚠️ [3-1-1] 書類期限超過（${Math.abs(dLeft)}日）: ${displayName}`
+            : `⚠️ [3-1-1] Quá hạn ${Math.abs(dLeft)} ngày: ${displayName}`
+          : dLeft === 0
+          ? uiLang === 'jp'
+            ? `⚠️ [3-1-1] 書類提出期限 本日: ${displayName}`
+            : `⚠️ [3-1-1] Hạn giấy tờ HÔM NAY: ${displayName}`
+          : uiLang === 'jp'
+          ? `⚠️ [3-1-1] 書類提出期限まで残り${dLeft ?? 0}日: ${displayName}`
+          : `⚠️ [3-1-1] Còn ${dLeft ?? 0} ngày nộp giấy tờ: ${displayName}`;
+      items.push({
+        id: `focus_cc_${record.id}`,
+        category: 'contract_change',
+        title: urgentTitle,
+        subtitle: `${procLabel} · ${compLabel} · ${record.paperworkDeadline || '-'}`,
+        urgency: 'critical',
+        targetTab: 'contract_change',
+        entityId: record.id,
+      });
+    });
+
+    // 0b-3. Unconfirmed contract change dates
+    contractChanges
+      .map((c) => normalizeAndAutoComputeContractChangeDates(c))
+      .filter(hasUnconfirmedContractChangeDate)
+      .slice(0, 5)
+      .forEach((record) => {
+        const displayName = record.fullName || record.fbName || (uiLang === 'jp' ? '名前未設定' : 'Chưa rõ tên');
+        items.push({
+          id: `focus_cc_unconf_${record.id}`,
+          category: 'contract_change_unconfirmed',
+          title:
+            uiLang === 'jp'
+              ? `⚠️ [3-1-1] 変更年月日未確定・要確認: ${displayName}`
+              : `⚠️ [3-1-1] Chưa rõ ngày đổi HĐ: ${displayName}`,
+          subtitle:
+            uiLang === 'jp'
+              ? `${record.companyName || '-'} · 変更日を確認し3-1-1/1-6別紙を準備`
+              : `${record.companyName || '-'} · Xác nhận ngày đổi HĐ để làm 3-1-1 / 1-6`,
+          urgency: 'warning',
+          targetTab: 'contract_change',
+          entityId: record.id,
+        });
+      });
+
     // 0c. Stale proposed candidates (> 7 days in 企業提案中 / 面接待ち)
     const staleProposedIds = new Set<string>();
     allPeopleCombined
@@ -3685,6 +4265,25 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
       });
 
+    // 2b. Remaining Contract Change deadlines (4..7 days)
+    contractChangeAlerts
+      .filter(({ assessment }) => assessment.urgency === 'warn7')
+      .forEach(({ record, assessment }) => {
+        const displayName = record.fullName || record.fbName || (uiLang === 'jp' ? '名前未設定' : 'Chưa rõ tên');
+        items.push({
+          id: `focus_cc_${record.id}`,
+          category: 'contract_change',
+          title:
+            uiLang === 'jp'
+              ? `📄 契約変更届(3-1-1 / 1-6): ${displayName}`
+              : `📄 Hồ sơ đổi HĐ (3-1-1 / 1-6): ${displayName}`,
+          subtitle: `${assessment.label} · ${record.companyName || '-'}`,
+          urgency: 'warning',
+          targetTab: 'contract_change',
+          entityId: record.id,
+        });
+      });
+
     // 3. Uncontacted > 3 days
     urgentFollowUpList.slice(0, 5).forEach(({ person, reason }) => {
       const displayName = getCandidateDisplayName(person, uiLang);
@@ -3762,6 +4361,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     resignations,
     resignationAlerts,
     urgentResignationAlerts,
+    contractChanges,
+    contractChangeAlerts,
+    urgentContractChangeAlerts,
     urgentFollowUpList,
     t.dailyFocusLabels,
     t.visaSubLabels,
@@ -3830,7 +4432,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       baseList = allPeopleCombined;
     }
 
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     const qNoHash = q.replace(/^#+/, '').trim();
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -4011,7 +4613,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     schoolStudents,
     mendanPeopleSorted,
     allProposedPeople,
-    searchQuery,
+    debouncedSearchQuery,
     statusFilter,
     industryFilter,
     nationalityFilter,
@@ -4024,6 +4626,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     kyujins,
     uiLang,
   ]);
+
+  const visibleCandidates = useMemo(
+    () => filteredCandidates.slice(0, candidateVisibleLimit),
+    [filteredCandidates, candidateVisibleLimit]
+  );
 
   const kyujinStats = useMemo(() => {
     let totalSlots = 0;
@@ -7301,6 +7908,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       `進捗ステータス内訳: ${statusSummary || 'なし'}. 推薦済み(実質): ${allProposedPeople.length}名 (進行中:${proposedStageCounts.in_progress}, 内定:${proposedStageCounts.naitei}, 辞退・終了:${proposedStageCounts.jitai}).`,
       `求人データベース: ${kyujinStats.totalCompanies}社・計${kyujinStats.totalSlots}ポジション (募集中:${kyujinStats.openSlots}枠, 募集終了:${kyujinStats.closedSlots}枠, 賞与あり:${kyujinStats.bonusSlots}枠, アルバイト:${kyujinStats.baitoSlots}枠).`,
       `退職者管理: 計${resignations.length}名 (期限アラート:${resignationAlerts.length}名, 期限<=3日/超過:${urgentResignationAlerts.length}名, 退職日未確定:${unconfirmedResigCount}名).`,
+      `契約変更・転籍管理 (3-1-1 / 1-6別紙): 計${contractChanges.length}件 (期限アラート:${contractChangeAlerts.length}件, 期限<=3日/超過:${urgentContractChangeAlerts.length}件).`,
       `提携PT機関数: ${ptPartners.length}社. 要至急フォロー対象: ${urgentFollowUpList.length}名.`,
       `直近の面談・面接予定 (${upcomingMendanAlerts.length}名): ${upcomingList || 'なし'}.`,
       `主な募集中企業: ${openCompanies || 'なし'}.`,
@@ -7320,6 +7928,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     resignations,
     resignationAlerts.length,
     urgentResignationAlerts.length,
+    contractChanges.length,
+    contractChangeAlerts.length,
+    urgentContractChangeAlerts.length,
     ptPartners.length,
     urgentFollowUpList.length,
     upcomingMendanAlerts,
@@ -7564,6 +8175,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 { id: 'mendan', label: `${t.tabs.mendan} (${mendanPeopleSorted.length})` },
                 { id: 'proposed', label: `${t.tabs.proposed} (${allProposedPeople.length})` },
                 { id: 'resignation', label: `${t.tabs.resignation} (${resignations.length})` },
+                {
+                  id: 'contract_change',
+                  label:
+                    urgentContractChangeAlerts.length > 0
+                      ? `${t.tabs.contractChangeMobile} (${urgentContractChangeAlerts.length}⚠ / ${contractChanges.length})`
+                      : `${t.tabs.contractChangeMobile} (${contractChanges.length})`,
+                },
                 { id: 'pt', label: `${t.tabs.pt} (${ptPartners.length})` },
                 { id: 'kyujin', label: `${t.tabs.kyujin} (${kyujinStats.totalCompanies})` },
                 { id: 'report', label: t.tabs.report },
@@ -7633,23 +8251,38 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         ? `${resignationAlerts.length} ${t.urgentShort} / ${resignations.length}`
                         : `${resignations.length}`,
                   },
+                  {
+                    id: 'contract_change',
+                    label: t.tabs.contractChange,
+                    count:
+                      contractChangeAlerts.length > 0
+                        ? `${contractChangeAlerts.length} ${t.urgentShort} / ${contractChanges.length}`
+                        : `${contractChanges.length}`,
+                    urgentCount: urgentContractChangeAlerts.length,
+                  },
                   { id: 'pt', label: t.tabs.pt, count: `${ptPartners.length}` },
                   { id: 'kyujin', label: t.tabs.kyujin, count: `${kyujinStats.totalCompanies}` },
                   { id: 'report', label: t.tabs.reportDesktop, count: `${kyujinStats.totalSlots}` },
-                ] as Array<{ id: MainTabId; label: string; count: string }>
+                ] as Array<{ id: MainTabId; label: string; count: string; urgentCount?: number }>
               ).map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex w-full items-center justify-between px-5 py-2.5 text-left text-xs transition-colors cursor-pointer ${
+                  className={`flex w-full items-center justify-between gap-2 px-5 py-2.5 text-left text-xs transition-colors cursor-pointer ${
                     activeTab === item.id
                       ? 'border-r-2 border-[#16A34A] bg-emerald-50 font-semibold text-emerald-700'
                       : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A]'
                   }`}
                 >
-                  <span>{item.label}</span>
-                  <span className="font-mono text-[11px] tabular-nums">{item.count}</span>
+                  <span className="truncate">{item.label}</span>
+                  <span
+                    className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                      item.urgentCount && item.urgentCount > 0 ? 'font-bold text-rose-600' : ''
+                    }`}
+                  >
+                    {item.count}
+                  </span>
                 </button>
               ))}
             </div>
@@ -8114,7 +8747,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E2E8F0]">
-                        {filteredCandidates.map((person) => {
+                        {visibleCandidates.map((person) => {
                           const isSchool = Boolean(person._isSchool || person.channel === 'school');
                           const displayName = getCandidateDisplayName(person, uiLang);
                           const proposedComp = getEffectiveProposedCompany(person);
@@ -8411,7 +9044,35 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     </table>
                   </div>
                 ) : (
-                  <div className="space-y-3">{filteredCandidates.map(renderCandidateCard)}</div>
+                  <div className="space-y-3">{visibleCandidates.map(renderCandidateCard)}</div>
+                )}
+
+                {filteredCandidates.length > visibleCandidates.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-4 py-3 text-xs shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+                    <span className="font-mono text-[11px] font-semibold text-[#64748B] tabular-nums">
+                      {uiLang === 'jp'
+                        ? `表示中: ${visibleCandidates.length}件 / 全${filteredCandidates.length}件`
+                        : `Đang hiển thị ${visibleCandidates.length} / ${filteredCandidates.length} hồ sơ`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCandidateVisibleLimit((prev) => prev + 20)}
+                        className="rounded-md border border-[#16A34A] bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                      >
+                        {uiLang === 'jp'
+                          ? `もっと見る (+20件 / 残り${filteredCandidates.length - visibleCandidates.length}件)`
+                          : `Xem thêm (+20 / còn ${filteredCandidates.length - visibleCandidates.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCandidateVisibleLimit(filteredCandidates.length)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-[11px] font-semibold text-[#475569] hover:bg-white cursor-pointer"
+                      >
+                        {uiLang === 'jp' ? 'すべて表示' : 'Hiện tất cả'}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -9325,12 +9986,38 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 onSyncCalendarSingle={handleSyncResignationCalendarSingle}
                 onSyncCalendarBulk={handleBulkSyncResignationsCalendar}
                 onConvertToCandidate={handleConvertResignationToCandidate}
+                onTransferToContractChange={handleTransferResignationToContractChange}
                 syncingCalendarIds={syncingResignationCalIds}
                 isBulkCalendarSyncing={isBulkSyncingResignationsCal}
                 onNotify={(msg) => showToast(msg)}
                 hasGasUrl={Boolean(gasWebAppUrl.trim())}
                 notificationPermission={notificationPermission}
                 onRequestBrowserNotifications={() => void handleRequestBrowserNotifications()}
+              />
+            )}
+
+            {/* CONTRACT CHANGE & TRANSFER TAB (契約変更・転籍管理 3-1-1 / 1-6) */}
+            {activeTab === 'contract_change' && (
+              <ContractChangeTab
+                lang={uiLang}
+                records={contractChanges}
+                candidates={allPeopleCombined}
+                companyMasters={nyukanCompanyMasters}
+                supportOrgs={nyukanSupportOrgs}
+                onSaveCompanyMasters={setNyukanCompanyMasters}
+                onSaveSupportOrgs={setNyukanSupportOrgs}
+                onOpenCandidateProfile={(cand) => setDrawerCandidateId(cand.id)}
+                getIdToken={getFirebaseIdToken}
+                onSaveRecord={handleSaveContractChange}
+                onBulkUpdateRecords={handleBulkUpdateContractChanges}
+                onMarkContractChangeComplete={handleMarkContractChangesComplete}
+                onDeleteRecord={handleDeleteContractChange}
+                onStatusChange={handleContractChangeStatusChange}
+                onSyncCalendarSingle={handleSyncContractChangeCalendarSingle}
+                onSyncCalendarBulk={handleBulkSyncContractChangesCalendar}
+                syncingCalendarIds={syncingContractChangeCalIds}
+                isBulkCalendarSyncing={isBulkSyncingContractChangesCal}
+                onNotify={(msg) => showToast(msg)}
               />
             )}
 
@@ -10629,7 +11316,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             if (
                               item.entityId &&
                               item.category !== 'resignation' &&
-                              item.category !== 'resignation_unconfirmed'
+                              item.category !== 'resignation_unconfirmed' &&
+                              item.category !== 'contract_change' &&
+                              item.category !== 'contract_change_unconfirmed'
                             ) {
                               setDrawerCandidateId(item.entityId);
                             }
@@ -10745,6 +11434,74 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           }
                         >
                           <UserPlus className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Contract Change Paperwork Deadline Alerts (3-1-1 / 1-6) */}
+            {contractChangeAlerts.length > 0 && (
+              <div className="mb-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-indigo-800">
+                    {t.tabs.contractChange} ({contractChangeAlerts.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('contract_change')}
+                    className="text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                  >
+                    {uiLang === 'jp' ? 'すべて表示 →' : 'Xem tất cả →'}
+                  </button>
+                </div>
+                {contractChangeAlerts.slice(0, 3).map(({ record, assessment }) => {
+                  const isCrit =
+                    assessment.urgency === 'overdue' || assessment.urgency === 'urgent3';
+                  return (
+                    <div
+                      key={`cc_alert_${record.id}`}
+                      className={`rounded-lg border p-3 text-xs ${
+                        isCrit
+                          ? 'border-rose-200 bg-rose-50/60'
+                          : 'border-indigo-200 bg-indigo-50/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0F172A] truncate">
+                          {record.fullName || record.fbName || '-'}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                            isCrit
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}
+                        >
+                          {assessment.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-[#64748B] truncate">
+                        {record.companyName || '-'} ·{' '}
+                        {getContractChangeProcedureLabel(record.procedureType, uiLang)}
+                      </div>
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('contract_change')}
+                          className="flex-1 rounded border border-indigo-300 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-800 hover:bg-indigo-50 cursor-pointer"
+                        >
+                          {t.viewAndHandleNow}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSyncContractChangeCalendarSingle(record)}
+                          className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                          title={t.syncCalendarBtn}
+                        >
+                          <Calendar className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -13939,7 +14696,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     <div className="font-semibold text-[#0F172A]">{draft.eventTitle}</div>
                     <div className="text-[11px] text-amber-800">
                       {draft.dateIso} (09:00–10:00 JST) ·{' '}
-                      {getResignationCompanyLabel(record.previousCompany, uiLang)}
+                      {'companyName' in record
+                        ? record.companyName || (uiLang === 'jp' ? '企業未設定' : 'Chưa rõ công ty')
+                        : getResignationCompanyLabel(record.previousCompany, uiLang)}
                     </div>
                   </div>
                   <a
@@ -13958,25 +14717,53 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         </div>
       )}
 
-      {/* Prominent Corner Reminder Toast Banner for Urgent Resignation Deadlines (<= 3 days / overdue) */}
-      {urgentResignationAlerts.length > 0 &&
-        dismissedUrgentBannerSig !== urgentResignationSignature && (
+      {/* Auto-collapsing Corner Reminder Banner for Urgent Resignation & Contract Change Deadlines */}
+      {totalUrgentCornerCount > 0 &&
+        dismissedUrgentBannerSig !== combinedUrgentBannerSig &&
+        (isUrgentBannerCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setIsUrgentBannerCollapsed(false)}
+            className="fixed bottom-20 right-5 z-40 inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 shadow-lg hover:bg-rose-50 cursor-pointer print:hidden"
+          >
+            <Bell className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
+            <span>
+              {uiLang === 'jp'
+                ? `🔔 期限リマインド (${totalUrgentCornerCount})`
+                : `🔔 Nhắc hạn (${totalUrgentCornerCount})`}
+            </span>
+          </button>
+        ) : (
           <div className="fixed bottom-20 right-5 z-40 w-[calc(100vw-2.5rem)] max-w-sm rounded-xl border border-rose-200 bg-white p-3.5 text-xs text-[#0F172A] shadow-xl print:hidden">
             <div className="mb-2 flex items-start justify-between gap-2">
               <div className="flex items-center gap-1.5 font-bold text-rose-700">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-                <span>{t.cornerResigTitle(urgentResignationAlerts.length)}</span>
+                <span>
+                  {uiLang === 'jp'
+                    ? `書類の提出期限リマインド (${totalUrgentCornerCount}件)`
+                    : `Nhắc hạn nộp giấy tờ gấp (${totalUrgentCornerCount} hồ sơ)`}
+                </span>
               </div>
-              <button
-                type="button"
-                aria-label={t.close}
-                onClick={() => setDismissedUrgentBannerSig(urgentResignationSignature)}
-                className="rounded p-0.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setIsUrgentBannerCollapsed(true)}
+                  title={uiLang === 'jp' ? '折りたたむ' : 'Thu gọn'}
+                  className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] cursor-pointer"
+                >
+                  ▾
+                </button>
+                <button
+                  type="button"
+                  aria-label={t.close}
+                  onClick={() => setDismissedUrgentBannerSig(combinedUrgentBannerSig)}
+                  className="rounded p-0.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
               {urgentResignationAlerts.slice(0, 3).map(({ record, assessment }) => (
                 <div
                   key={`toast_resig_${record.id}`}
@@ -13988,18 +14775,47 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <div className="text-[11px] text-rose-700">{assessment.label}</div>
                 </div>
               ))}
+              {urgentContractChangeAlerts.slice(0, 3).map(({ record, assessment }) => (
+                <div
+                  key={`toast_cc_${record.id}`}
+                  className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1.5"
+                >
+                  <div className="font-semibold text-[#0F172A]">
+                    [3-1-1 / 1-6] {record.fullName || record.fbName || '-'}
+                  </div>
+                  <div className="text-[11px] text-indigo-800">{assessment.label}</div>
+                </div>
+              ))}
             </div>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setViewMode('workspace');
-                  setActiveTab('resignation');
-                }}
-                className="flex-1 rounded-md bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-700 cursor-pointer"
-              >
-                {t.viewAndHandleNow}
-              </button>
+              {urgentResignationAlerts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('workspace');
+                    setActiveTab('resignation');
+                  }}
+                  className="flex-1 rounded-md bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  {urgentContractChangeAlerts.length > 0
+                    ? uiLang === 'jp'
+                      ? '退職者管理'
+                      : 'Nghỉ việc'
+                    : t.viewAndHandleNow}
+                </button>
+              )}
+              {urgentContractChangeAlerts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('workspace');
+                    setActiveTab('contract_change');
+                  }}
+                  className="flex-1 rounded-md bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                >
+                  {uiLang === 'jp' ? '契約変更 (3-1-1)' : 'Đổi HĐ (3-1-1)'}
+                </button>
+              )}
               {notificationPermission === 'default' && (
                 <button
                   type="button"
@@ -14012,7 +14828,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               )}
             </div>
           </div>
-        )}
+        ))}
 
       {/* Floating Chatbot Launcher Button */}
       {!chatbotOpen && (
@@ -14487,46 +15303,54 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         </div>
       )}
 
-      {/* Nyukan 3-1-1号 & 1-6別紙 Modal triggered from Candidate Drawer */}
-      <NyukanPaperworkModal
-        isOpen={drawerNyukanModal.isOpen}
-        onClose={() => setDrawerNyukanModal({ isOpen: false, candidate: null })}
-        lang={uiLang}
-        initialMode="3-1-1-and-1-6"
-        initialCandidate={drawerNyukanModal.candidate}
-        resignations={resignations}
-        candidates={allPeopleCombined}
-        companies={nyukanCompanyMasters}
-        supportOrgs={nyukanSupportOrgs}
-        onOpenCompanyMasterModal={() => setDrawerCompanyMasterOpen(true)}
-        onMarkResignationComplete={handleMarkResignationsComplete}
-        getIdToken={getFirebaseIdToken}
-        onNotify={(msg) => showToast(msg)}
-      />
+      {/* Nyukan 3-1-1号 & 1-6別紙 Modal triggered from Candidate Drawer (conditional mount) */}
+      {drawerNyukanModal.isOpen && (
+        <NyukanPaperworkModal
+          isOpen={drawerNyukanModal.isOpen}
+          onClose={() => setDrawerNyukanModal({ isOpen: false, candidate: null })}
+          lang={uiLang}
+          initialMode="3-1-1-and-1-6"
+          initialCandidate={drawerNyukanModal.candidate}
+          resignations={resignations}
+          contractChanges={contractChanges}
+          candidates={allPeopleCombined}
+          companies={nyukanCompanyMasters}
+          supportOrgs={nyukanSupportOrgs}
+          onOpenCompanyMasterModal={() => setDrawerCompanyMasterOpen(true)}
+          onMarkResignationComplete={handleMarkResignationsComplete}
+          onMarkContractChangeComplete={handleMarkContractChangesComplete}
+          getIdToken={getFirebaseIdToken}
+          onNotify={(msg) => showToast(msg)}
+        />
+      )}
 
-      <CompanyMasterModal
-        isOpen={drawerCompanyMasterOpen}
-        onClose={() => setDrawerCompanyMasterOpen(false)}
-        lang={uiLang}
-        companies={nyukanCompanyMasters}
-        supportOrgs={nyukanSupportOrgs}
-        onSaveCompanies={setNyukanCompanyMasters}
-        onSaveSupportOrgs={setNyukanSupportOrgs}
-        getIdToken={getFirebaseIdToken}
-        onNotify={(msg) => showToast(msg)}
-      />
+      {drawerCompanyMasterOpen && (
+        <CompanyMasterModal
+          isOpen={drawerCompanyMasterOpen}
+          onClose={() => setDrawerCompanyMasterOpen(false)}
+          lang={uiLang}
+          companies={nyukanCompanyMasters}
+          supportOrgs={nyukanSupportOrgs}
+          onSaveCompanies={setNyukanCompanyMasters}
+          onSaveSupportOrgs={setNyukanSupportOrgs}
+          getIdToken={getFirebaseIdToken}
+          onNotify={(msg) => showToast(msg)}
+        />
+      )}
 
-      {/* Multi-turn Gemini Chatbot Drawer */}
-      <GeminiChatbotDrawer
-        isOpen={chatbotOpen}
-        onClose={() => setChatbotOpen(false)}
-        getIdToken={getFirebaseIdToken}
-        userEmail={authUser?.email || null}
-        isSignedIn={authStatus === 'signed_in'}
-        crmSummary={crmSummaryForAi}
-        onCopySuccess={(msg) => showToast(msg)}
-        lang={uiLang}
-      />
+      {/* Multi-turn Gemini Chatbot Drawer (conditional mount) */}
+      {chatbotOpen && (
+        <GeminiChatbotDrawer
+          isOpen={chatbotOpen}
+          onClose={() => setChatbotOpen(false)}
+          getIdToken={getFirebaseIdToken}
+          userEmail={authUser?.email || null}
+          isSignedIn={authStatus === 'signed_in'}
+          crmSummary={crmSummaryForAi}
+          onCopySuccess={(msg) => showToast(msg)}
+          lang={uiLang}
+        />
+      )}
     </div>
   );
 }
