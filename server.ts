@@ -1794,10 +1794,10 @@ Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin 
       }
 
       const langInstructionMap: Record<string, string> = {
-        vi: 'Tiếng Việt rõ ràng, chuẩn hành chính (VD: "Cửa hàng〇〇 - Chi nhánh △△", "Số ..., Phường/Quận ..., Tỉnh/TP ..., Nhật Bản" hoặc ghi chú tên địa danh bằng Romaji không dấu/tiếng Việt tự nhiên).',
-        my: 'Tiếng Myanmar (မြန်မာဘာသာ) kèm phiên âm Romaji tiếng Anh cho địa chỉ để Nyukan dễ đối chiếu (VD: Myanmar translation + (Romaji address)).',
-        zh: 'Tiếng Trung giản thể chuẩn (简体中文) cho tên cơ sở và địa chỉ tại Nhật Bản.',
-        en: 'Tiếng Anh chuẩn (English Romaji/transliteration) cho tên cửa hàng và địa chỉ Nhật Bản.',
+        vi: '100% TIẾNG VIỆT chuẩn hành chính (kèm tên riêng không dấu hoặc Romaji nếu cần). TUYỆT ĐỐI KHÔNG chêm chữ Trung Quốc, chữ Myanmar, hay chữ Nhật (Kanji/Kana) vào cột dịch tiếng Việt.',
+        my: '100% TIẾNG MYANMAR (မြန်မာဘာသာ) kèm phiên âm Romaji tiếng Anh trong ngoặc đơn (VD: "မြန်မာဘာသာ (Romaji)"). TUYỆT ĐỐI KHÔNG chêm bất kỳ từ tiếng Việt nào (như "chi nhánh", "cửa hàng", "tỉnh", "quận", "Nhật Bản"), KHÔNG chêm chữ Trung Quốc (như "店铺"), và KHÔNG để nguyên chữ Nhật Kanji/Kana vào cột dịch.',
+        zh: '100% TIẾNG TRUNG GIẢN THỂ (简体中文). TUYỆT ĐỐI KHÔNG chêm tiếng Việt, tiếng Myanmar, hay chữ Kana Nhật Bản.',
+        en: '100% TIẾNG ANH / ROMAJI chuẩn quốc tế (VD: "〇〇 Store", "1-2-3 Shinjuku, Shinjuku-ku, Tokyo, Japan"). TUYỆT ĐỐI KHÔNG chêm chữ tiếng Việt có dấu, tiếng Trung, tiếng Myanmar, hay chữ Nhật.',
       };
 
       const LICENSE_PROMPT = `Bạn là chuyên gia xử lý giấy tờ Nyukan (特定技能 参考様式第1-6号別紙 Ⅱ.就業の場所の一覧).
@@ -1805,12 +1805,12 @@ Hãy đọc toàn bộ ảnh/PDF 営業許可証 (Giấy phép kinh doanh ăn u�
 Trích xuất TẤT CẢ các địa điểm làm việc / cửa hàng (có thể có 1 hoặc nhiều tờ giấy phép / nhiều dòng trong bảng):
 Mỗi mục gồm:
 - businessOwnerName: 営業者氏名 (Tên pháp nhân / chủ hộ kinh doanh đứng tên giấy phép)
-- storeNameJa: 営業所の名称 / 事業所の名称 (Tên chính xác tiếng Nhật của cửa hàng/chi nhánh)
-- addressJa: 営業の所在地 / 所在地 (Địa chỉ chính xác tiếng Nhật đầy đủ tỉnh/thành/quận/số nhà)
-- storeNameTranslated: Dịch tên cơ sở sang ngôn ngữ đích (${langInstructionMap[targetLang]})
-- addressTranslated: Dịch/phiên âm địa chỉ sang ngôn ngữ đích (${langInstructionMap[targetLang]})
+- storeNameJa: 営業所の名称 / 事業所の名称 (CHỈ giữ tên tiếng Nhật gốc, loại bỏ mọi chú thích dịch cũ trong ngoặc nếu file cũ có sẵn)
+- addressJa: 営業の所在地 / 所在地 (CHỈ giữ địa chỉ tiếng Nhật gốc đầy đủ tỉnh/thành/quận/số nhà, loại bỏ mọi chú thích dịch cũ nếu có)
+- storeNameTranslated: Dịch thuần túy sang đúng ngôn ngữ đích (${targetLang}): ${langInstructionMap[targetLang]}
+- addressTranslated: Dịch/phiên âm thuần túy sang đúng ngôn ngữ đích (${targetLang}): ${langInstructionMap[targetLang]}
 
-Không bịa đặt thông tin không có trong tài liệu. Trả về JSON { "entries": [...] }.`;
+Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% ngôn ngữ đích (${targetLang}) cho toàn bộ cột dịch, không pha trộn ngoại ngữ khác. Trả về JSON { "entries": [...] }.`;
 
       const sanitizedParts: Array<
         { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -1891,10 +1891,10 @@ Không bịa đặt thông tin không có trong tài liệu. Trả về JSON { "
       }
 
       const langRules: Record<string, string> = {
-        vi: 'Dịch sang Tiếng Việt tự nhiên, chuẩn xác (giữ tên riêng cửa hàng kèm nghĩa hoặc phiên âm nếu cần).',
-        my: 'Dịch sang Tiếng Myanmar (မြန်မာဘာသာ) VÀ kèm phiên âm Romaji tiếng Anh trong ngoặc đơn để dễ đối chiếu.',
-        zh: 'Dịch sang Tiếng Trung giản thể (简体中文) chuẩn xác.',
-        en: 'Chuyển sang Tiếng Anh / Romaji chuẩn xác (English format: Building/Store Name, Street, Ward/City, Prefecture, Japan).',
+        vi: '100% TIẾNG VIỆT tự nhiên, chuẩn xác (chỉ dùng tiếng Việt, giữ tên riêng nếu cần). TUYỆT ĐỐI KHÔNG chêm tiếng Myanmar, tiếng Trung (như 店铺), hay chữ Nhật Kanji/Kana.',
+        my: '100% TIẾNG MYANMAR (မြန်မာဘာသာ) VÀ kèm phiên âm Romaji tiếng Anh trong ngoặc đơn để dễ đối chiếu (VD: "ဆိုင်အမည် (Romaji)" và "တိုကျို (1-2-3 Shinjuku, Tokyo, Japan)"). TUYỆT ĐỐI KHÔNG dùng bất kỳ từ tiếng Việt nào (như "chi nhánh", "cửa hàng", "tỉnh", "quận", "Nhật Bản"), KHÔNG dùng chữ Trung Quốc (như "店铺"), và KHÔNG để sót chữ Nhật Kanji/Kana trong trường dịch.',
+        zh: '100% TIẾNG TRUNG GIẢN THỂ (简体中文) chuẩn xác. TUYỆT ĐỐI KHÔNG dùng tiếng Việt, tiếng Myanmar hay chữ Kana Nhật Bản.',
+        en: '100% TIẾNG ANH / ROMAJI chuẩn xác (English format: Store/Branch Name, Street, Ward/City, Prefecture, Japan). TUYỆT ĐỐI KHÔNG dùng chữ tiếng Việt có dấu, tiếng Myanmar, tiếng Trung hay chữ Nhật.',
       };
 
       const safeEntries = rawEntries.slice(0, 60).map((e: Record<string, unknown>, idx: number) => ({
@@ -1903,8 +1903,9 @@ Không bịa đặt thông tin không có trong tài liệu. Trả về JSON { "
         addressJa: String(e?.addressJa || '').slice(0, 400),
       }));
 
-      const prompt = `Hãy dịch danh sách địa điểm làm việc (Ⅱ.就業の場所の一覧) cho mẫu 参考様式第1-6号別紙.
-Ngôn ngữ đích (${targetLang}): ${langRules[targetLang]}
+      const prompt = `Hãy dịch toàn bộ danh sách địa điểm làm việc (Ⅱ.就業の場所の一覧) cho mẫu 参考様式第1-6号別紙 sang DUY NHẤT MỘT ngôn ngữ đích là "${targetLang}".
+Quy tắc bắt buộc (${targetLang}): ${langRules[targetLang]}
+Lưu ý quan trọng: Nếu dữ liệu đầu vào có lẫn ngôn ngữ khác trong ngoặc, hãy BỎ QUA phần dịch cũ đó và dịch lại mới 100% từ phần tiếng Nhật sang đúng ngôn ngữ "${targetLang}".
 Giữ nguyên trường "id" của từng phần tử. Trả về JSON { "translations": [{ "id", "storeNameTranslated", "addressTranslated" }] }.
 
 Dữ liệu đầu vào:

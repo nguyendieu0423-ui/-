@@ -334,12 +334,16 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
       const mergedSupPhone = normHw(aiSupport.phone || localSupport.phone || '');
 
       let savedCompanyRecord: NyukanCompanyMaster | null = null;
-      if (mergedCompName || mergedCompCorp || mergedCompAddr) {
+      const validCompanyName =
+        mergedCompName && !/^(?:登録支援機関|受入機関|届出機関)$/.test(mergedCompName)
+          ? mergedCompName
+          : '';
+      if (validCompanyName || mergedCompCorp) {
         const normKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
         const existingComp = companies.find(
           (c) =>
             (mergedCompCorp && c.corporateNumber === mergedCompCorp) ||
-            (mergedCompName && normKey(c.companyName) === normKey(mergedCompName))
+            (validCompanyName && normKey(c.companyName) === normKey(validCompanyName))
         );
         const nowIso = new Date().toISOString();
         savedCompanyRecord = cleanCompanyMasterRecord({
@@ -347,7 +351,7 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
             existingComp?.id ||
             `nyukan_comp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           corporateNumber: mergedCompCorp || existingComp?.corporateNumber || '',
-          companyName: mergedCompName || existingComp?.companyName || '',
+          companyName: validCompanyName || existingComp?.companyName || '',
           postalCode: mergedCompPostal || existingComp?.postalCode || '',
           address: mergedCompAddr || existingComp?.address || '',
           contactPerson: mergedCompContact || existingComp?.contactPerson || '',
@@ -377,16 +381,20 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
 
       let savedSupportRecord: RegisteredSupportOrgMaster | null = null;
       let autoSetDefault = false;
-      if (mergedSupName || mergedSupReg || mergedSupCorp) {
+      const hasValidSupReg = /\d{2}登-\d{4,7}/.test(mergedSupReg);
+      const hasValidSupName =
+        Boolean(mergedSupName) && !/^(?:登録支援機関|受入機関|届出機関)$/.test(mergedSupName);
+      if (hasValidSupReg || (hasValidSupName && Boolean(mergedSupCorp || mergedSupAddr || mergedSupPhone))) {
         const normKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
         const existingSup = supportOrgs.find(
           (s) =>
             (mergedSupReg && s.registrationNumber === mergedSupReg) ||
             (mergedSupCorp && s.corporateNumber === mergedSupCorp) ||
-            (mergedSupName && normKey(s.organizationName) === normKey(mergedSupName))
+            (hasValidSupName && normKey(s.organizationName) === normKey(mergedSupName))
         );
         const hasAnyDefault = supportOrgs.some((s) => Boolean(s.isDefault));
-        autoSetDefault = !hasAnyDefault || Boolean(existingSup?.isDefault);
+        autoSetDefault = !hasAnyDefault;
+        const preservedIsDefault = existingSup ? Boolean(existingSup.isDefault) : autoSetDefault;
         const nowIso = new Date().toISOString();
         savedSupportRecord = {
           id:
@@ -395,21 +403,18 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
           registrationNumber: mergedSupReg || existingSup?.registrationNumber || '',
           corporateNumber: mergedSupCorp || existingSup?.corporateNumber || '',
           organizationName:
-            mergedSupName || existingSup?.organizationName || mergedSupReg || '登録支援機関',
+            (hasValidSupName ? mergedSupName : '') || existingSup?.organizationName || mergedSupReg || '登録支援機関',
           postalCode: mergedSupPostal || existingSup?.postalCode || '',
           address: mergedSupAddr || existingSup?.address || '',
           phone: mergedSupPhone || existingSup?.phone || '',
-          isDefault: autoSetDefault,
+          isDefault: preservedIsDefault,
           sourceFileName: file.name,
           updatedAt: nowIso,
         };
         const baseSupport = existingSup
           ? supportOrgs.map((s) => (s.id === existingSup.id ? savedSupportRecord! : s))
           : [savedSupportRecord, ...supportOrgs];
-        const nextSupportOrgs = autoSetDefault
-          ? baseSupport.map((s) => ({ ...s, isDefault: s.id === savedSupportRecord!.id }))
-          : baseSupport;
-        onSaveSupportOrgs(nextSupportOrgs);
+        onSaveSupportOrgs(baseSupport);
 
         setSupportForm({
           registrationNumber: savedSupportRecord.registrationNumber,
@@ -464,7 +469,7 @@ export const CompanyMasterModal: React.FC<CompanyMasterModalProps> = ({
   };
 
   return (
-    <div className="print:hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]">
+    <div className="print:hidden fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]">
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-xl border border-[#E2E8F0] bg-white text-[#0F172A] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[#E2E8F0] px-5 py-3.5">
           <div className="flex items-center gap-2">

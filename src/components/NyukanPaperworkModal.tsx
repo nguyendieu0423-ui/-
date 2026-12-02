@@ -32,7 +32,10 @@ import {
   findMatchingCandidateForResignation,
   findMatchingCompanyMaster,
   getBilingualLangForNationality,
+  hasWrongLanguageLeak,
   normalizeCompanyMatchKey,
+  stripForeignAnnotationsFromJaText,
+  stripPlaceholderExampleValue,
   translateWorkplaceEntryLocally,
   workbookBufferToPlainText,
 } from '../utils/nyukanHelpers';
@@ -133,12 +136,12 @@ function buildDefaultReason34Text(reasonCode: string): string {
 
 function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord): NyukanPersonData {
   const draft = c?.savedRirekisho?.draft;
-  const fullName = resig?.fullName || draft?.fullName || c?.name || '';
+  const fullName = stripPlaceholderExampleValue(resig?.fullName || draft?.fullName || c?.name || '');
   const nationality = normalizeResignationNationality(
     resig?.nationality || draft?.nationality || c?.nationality || ''
   );
-  const industry = resig?.industry || c?.desiredIndustry || '';
-  const rawCard = resig?.residenceCardNumber || c?.residenceCardNumber || '';
+  const industry = stripPlaceholderExampleValue(resig?.industry || c?.desiredIndustry || '');
+  const rawCard = stripPlaceholderExampleValue(resig?.residenceCardNumber || c?.residenceCardNumber || '');
   return {
     fullName,
     gender: resig?.gender || draft?.gender || c?.gender || '男',
@@ -146,11 +149,11 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
     nationality: nationality === '国籍不明' ? '' : nationality,
     residenceCardNumber: sanitizeResidenceCardNumber(rawCard) || '',
     visaExpiry: resig?.visaExpiry || draft?.visaExpiry || c?.visaExpiry || '',
-    address: resig?.address || draft?.address || c?.address || '',
+    address: stripPlaceholderExampleValue(resig?.address || draft?.address || c?.address || ''),
     visaStatus: '特定技能1号',
-    visaPeriod: '1年',
+    visaPeriod: '',
     industry,
-    jobCategory: resig?.jobCategory || mapIndustryToDefaultJobCategory(industry),
+    jobCategory: stripPlaceholderExampleValue(resig?.jobCategory) || mapIndustryToDefaultJobCategory(industry),
   };
 }
 
@@ -199,7 +202,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     residenceCardNumber: '',
     address: '',
     visaStatus: '特定技能1号',
-    visaPeriod: '1年',
+    visaPeriod: '',
     industry: '',
     jobCategory: '',
   });
@@ -250,15 +253,25 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   const [isExtractingLicense, setIsExtractingLicense] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [includeSubmissionDate, setIncludeSubmissionDate] = useState(false);
   const [printPreviewMode, setPrintPreviewMode] = useState<
     'none' | '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6'
   >('none');
   const licenseInputRef = useRef<HTMLInputElement | null>(null);
+  const prevInitKeyRef = useRef<string>('');
 
-  // Sync defaults whenever modal opens or target props change
+  // Sync defaults ONLY when modal opens or target subject changes (never reset on master edits)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      prevInitKeyRef.current = '';
+      return;
+    }
+    const initKey = `${initialMode}::${initialResignations.map((r) => r.id).join(',')}::${initialCandidate?.id || ''}`;
+    if (prevInitKeyRef.current === initKey) return;
+    prevInitKeyRef.current = initKey;
+
     setMode(initialMode);
+    setIncludeSubmissionDate(false);
     setTemplateMetaMap(loadNyukanTemplateMetaMap());
     setPrintPreviewMode('none');
     setCompletedStatusNotice('');
@@ -397,6 +410,24 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       }
     }
   }, [isOpen, initialMode, initialResignations, initialCandidate, resignations, candidates, companies, supportOrgs]);
+
+  // Lightweight live sync when user edits Company Master inside CompanyMasterModal (never resets Support Org or other form state)
+  useEffect(() => {
+    if (!isOpen || !selectedCompanyId) return;
+    const updated = companies.find((c) => c.id === selectedCompanyId);
+    if (updated) {
+      setCompanyFields({ ...updated });
+    }
+  }, [isOpen, companies, selectedCompanyId]);
+
+  // Lightweight live sync when user edits Support Org Master (never touches Company Master)
+  useEffect(() => {
+    if (!isOpen || !selectedSupportId) return;
+    const updated = supportOrgs.find((s) => s.id === selectedSupportId);
+    if (updated) {
+      setSupportFields({ ...updated });
+    }
+  }, [isOpen, supportOrgs, selectedSupportId]);
 
   const sameCompanyResignations = useMemo(() => {
     const targetComp = String(companyFields.companyName || '').trim();
@@ -642,18 +673,24 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
             aiEntries = (json.entries || [])
               .filter((item) => item && (item.storeNameJa || item.addressJa))
               .map((item, idx) => {
-                const sJa = String(item.storeNameJa || '').trim();
-                const aJa = String(item.addressJa || '').trim();
+                const sJa = stripForeignAnnotationsFromJaText(String(item.storeNameJa || ''));
+                const aJa = stripForeignAnnotationsFromJaText(String(item.addressJa || ''));
                 const fallbackTr = translateWorkplaceEntryLocally(sJa, aJa, bilingualLang);
+                const rawStoreTr = String(item.storeNameTranslated || '').trim();
+                const rawAddrTr = String(item.addressTranslated || '').trim();
                 return {
                   id: `wp_ai_${Date.now()}_${idx}`,
                   businessOwnerName: String(item.businessOwnerName || '').trim(),
                   storeNameJa: sJa,
                   addressJa: aJa,
                   storeNameTranslated:
-                    String(item.storeNameTranslated || '').trim() || fallbackTr.storeNameTranslated,
+                    rawStoreTr && !hasWrongLanguageLeak(rawStoreTr, bilingualLang)
+                      ? rawStoreTr
+                      : fallbackTr.storeNameTranslated,
                   addressTranslated:
-                    String(item.addressTranslated || '').trim() || fallbackTr.addressTranslated,
+                    rawAddrTr && !hasWrongLanguageLeak(rawAddrTr, bilingualLang)
+                      ? rawAddrTr
+                      : fallbackTr.addressTranslated,
                 };
               });
           } else {
@@ -708,6 +745,12 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     if (workplaces.length === 0) return;
     setIsTranslating(true);
     try {
+      const cleanedWorkplaces = workplaces.map((wp) => ({
+        ...wp,
+        storeNameJa: stripForeignAnnotationsFromJaText(wp.storeNameJa),
+        addressJa: stripForeignAnnotationsFromJaText(wp.addressJa),
+      }));
+
       const token = getIdToken ? await getIdToken() : null;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -715,7 +758,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       const resp = await fetch('/api/gemini/translate-workplace-besshi', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ entries: workplaces, targetLang: nextLang }),
+        body: JSON.stringify({ entries: cleanedWorkplaces, targetLang: nextLang }),
       });
 
       if (resp.ok) {
@@ -727,18 +770,23 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
           }>;
         };
         const map = new Map((json.translations || []).map((t) => [t.id, t]));
-        setWorkplaces((prev) =>
-          prev.map((wp) => {
+        setWorkplaces(
+          cleanedWorkplaces.map((wp) => {
             const tr = map.get(wp.id);
-            if (tr && (tr.storeNameTranslated || tr.addressTranslated)) {
-              return {
-                ...wp,
-                storeNameTranslated: tr.storeNameTranslated || wp.storeNameTranslated,
-                addressTranslated: tr.addressTranslated || wp.addressTranslated,
-              };
-            }
             const fb = translateWorkplaceEntryLocally(wp.storeNameJa, wp.addressJa, nextLang);
-            return { ...wp, ...fb };
+            const aiStore = String(tr?.storeNameTranslated || '').trim();
+            const aiAddr = String(tr?.addressTranslated || '').trim();
+            return {
+              ...wp,
+              storeNameTranslated:
+                aiStore && !hasWrongLanguageLeak(aiStore, nextLang)
+                  ? aiStore
+                  : fb.storeNameTranslated,
+              addressTranslated:
+                aiAddr && !hasWrongLanguageLeak(aiAddr, nextLang)
+                  ? aiAddr
+                  : fb.addressTranslated,
+            };
           })
         );
         onNotify(
@@ -753,10 +801,16 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     } catch {
       // Clean offline dictionary/romaji fallback
       setWorkplaces((prev) =>
-        prev.map((wp) => ({
-          ...wp,
-          ...translateWorkplaceEntryLocally(wp.storeNameJa, wp.addressJa, nextLang),
-        }))
+        prev.map((wp) => {
+          const cleanStoreJa = stripForeignAnnotationsFromJaText(wp.storeNameJa);
+          const cleanAddrJa = stripForeignAnnotationsFromJaText(wp.addressJa);
+          return {
+            ...wp,
+            storeNameJa: cleanStoreJa,
+            addressJa: cleanAddrJa,
+            ...translateWorkplaceEntryLocally(cleanStoreJa, cleanAddrJa, nextLang),
+          };
+        })
       );
       onNotify(
         isJp
@@ -819,6 +873,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     }
   };
 
+  const selectedSubmissionDate = includeSubmissionDate ? getJstTodayYmd() : '';
+
   const handleExportExcel312 = async () => {
     setIsExporting(true);
     try {
@@ -834,7 +890,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         reasonDetailNote,
         company: companyFields,
         supportOrg: effectiveSupport,
-        submissionDate: getJstTodayYmd(),
+        submissionDate: selectedSubmissionDate,
       });
       await finalizePostExportActions(
         batchPeople.length > 1
@@ -866,7 +922,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         submissionMethod,
         company: companyFields,
         supportOrg: effectiveSupport,
-        submissionDate: getJstTodayYmd(),
+        submissionDate: selectedSubmissionDate,
       });
       await finalizePostExportActions(
         '参考様式第3-4号（受入れ困難に係る届出書）',
@@ -899,7 +955,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
           reasonDetailNote,
           company: companyFields,
           supportOrg: effectiveSupport,
-          submissionDate: getJstTodayYmd(),
+          submissionDate: selectedSubmissionDate,
         },
         {
           person,
@@ -910,7 +966,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
           submissionMethod,
           company: companyFields,
           supportOrg: effectiveSupport,
-          submissionDate: getJstTodayYmd(),
+          submissionDate: selectedSubmissionDate,
         }
       );
       await finalizePostExportActions(
@@ -940,7 +996,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         changeSummary,
         company: companyFields,
         supportOrg: effectiveSupport,
-        submissionDate: getJstTodayYmd(),
+        submissionDate: selectedSubmissionDate,
       });
       await finalizePostExportActions('参考様式第3-1-1号（雇用契約変更届）', changeDate);
       onNotify(
@@ -963,6 +1019,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         bilingualLang,
         companyName: companyFields.companyName || '',
         workplaces,
+        submissionDate: selectedSubmissionDate,
       });
       await finalizePostExportActions('参考様式第1-6号別紙（就業場所一覧）', changeDate);
       onNotify(
@@ -1394,8 +1451,23 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                       value={person.nationality}
                       onChange={(e) => {
                         const val = e.target.value;
+                        const nextLang = getBilingualLangForNationality(val);
                         setPerson((p) => ({ ...p, nationality: val }));
-                        setBilingualLang(getBilingualLangForNationality(val));
+                        setBilingualLang(nextLang);
+                        if (nextLang !== bilingualLang && workplaces.length > 0) {
+                          setWorkplaces((prev) =>
+                            prev.map((wp) => {
+                              const cleanStoreJa = stripForeignAnnotationsFromJaText(wp.storeNameJa);
+                              const cleanAddrJa = stripForeignAnnotationsFromJaText(wp.addressJa);
+                              return {
+                                ...wp,
+                                storeNameJa: cleanStoreJa,
+                                addressJa: cleanAddrJa,
+                                ...translateWorkplaceEntryLocally(cleanStoreJa, cleanAddrJa, nextLang),
+                              };
+                            })
+                          );
+                        }
                       }}
                       className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
                     />
@@ -1447,10 +1519,20 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     )}
                   </div>
                   <div>
+                    <label className="mb-0.5 block font-semibold text-[#475569]">在留期間</label>
+                    <input
+                      type="text"
+                      value={person.visaPeriod ?? ''}
+                      onChange={(e) => setPerson((p) => ({ ...p, visaPeriod: e.target.value }))}
+                      placeholder="1年 / 3年（未入力時は在留期限）"
+                      className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div>
                     <label className="mb-0.5 block font-semibold text-[#475569]">在留資格</label>
                     <input
                       type="text"
-                      value={person.visaStatus || '特定技能1号'}
+                      value={person.visaStatus ?? ''}
                       onChange={(e) => setPerson((p) => ({ ...p, visaStatus: e.target.value }))}
                       placeholder="特定技能1号"
                       className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
@@ -2163,8 +2245,19 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-[11px] text-[#64748B]">
-                  ※ 公式Excel様式保持・西暦（例：2026年 12月 01日）出力・署名欄空欄。
+                  ※ 公式Excel様式保持・西暦出力・作成年月日・署名欄はデフォルト空欄です。
                 </span>
+                <label className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-[#334155] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeSubmissionDate}
+                    onChange={(e) => setIncludeSubmissionDate(e.target.checked)}
+                    className="accent-[#16A34A]"
+                  />
+                  {isJp
+                    ? '届出日・作成日を今日の日付で自動入力'
+                    : 'Điền sẵn ngày lập đơn (mặc định để trống)'}
+                </label>
                 {selectedResigIds.length > 0 && onMarkResignationComplete && (
                   <label className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 cursor-pointer">
                     <input
@@ -2298,7 +2391,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
                 <span className="font-bold">参考様式第３－１－２号</span>
                 <h1 className="text-base font-bold">特定技能雇用契約の終了に係る届出書</h1>
-                <span>届出方法：{submissionMethod} ／ 届出日：{getJstTodayYmd()}</span>
+                <span>
+                  届出方法：{submissionMethod} ／ 届出日：
+                  {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
+                </span>
               </div>
               <table className="w-full border-collapse border border-black">
                 <tbody>
@@ -2394,7 +2490,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
                 <span className="font-bold">参考様式第３－４号</span>
                 <h1 className="text-base font-bold">受入れ困難に係る届出書</h1>
-                <span>届出方法：{submissionMethod} ／ 届出日：{getJstTodayYmd()}</span>
+                <span>
+                  届出方法：{submissionMethod} ／ 届出日：
+                  {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
+                </span>
               </div>
               <table className="w-full border-collapse border border-black">
                 <tbody>
@@ -2461,7 +2560,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               <div className="flex items-baseline justify-between border-b-2 border-black pb-2">
                 <span className="font-bold">参考様式第３－１－１号</span>
                 <h1 className="text-base font-bold">特定技能雇用契約の変更に係る届出書</h1>
-                <span>届出日：{getJstTodayYmd()}</span>
+                <span>
+                  届出日：
+                  {selectedSubmissionDate ? formatDateSeireki(selectedSubmissionDate, 'spaced') : '　　　年　　月　　日'}
+                </span>
               </div>
               <table className="w-full border-collapse border border-black">
                 <tbody>

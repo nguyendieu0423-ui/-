@@ -841,6 +841,67 @@ export function getBilingualLangForNationality(nationality?: string): NyukanBili
   return 'en';
 }
 
+export function stripPlaceholderExampleValue(raw?: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (
+    /^(?:東京都新宿区\.{2,}|AB12345678CD|外食業\s*\/\s*介護\.{2,}|外食全般\s*\/\s*身体介護等(?:\s*\/\s*.*)?|19登-000000|1234567890123|03-xxxx-xxxx|例:\s*.*)$/i.test(
+      s
+    )
+  ) {
+    return '';
+  }
+  return s;
+}
+
+export function stripForeignAnnotationsFromJaText(raw?: string): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  const foreignLineOrParenRx =
+    /(?:\r?\n|\s*[（(])[^）)\n]*(?:[\u1000-\u109F]|[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]|chi\s*nhánh|cửa\s*hàng|cơ\s*sở|tỉnh\/?tp|nhật\s*bản|店铺|工作地点|workplace|branch|japan)[^）)\n]*[）)]?\s*$/i;
+  // Iteratively peel trailing foreign annotations / second lines
+  for (let i = 0; i < 3; i += 1) {
+    const next = s.replace(foreignLineOrParenRx, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  // If multiple lines and line 2 is mostly non-Japanese ASCII/Vietnamese/Myanmar/Chinese annotation, keep line 1
+  const lines = s
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length > 1 && /[àáảãạđ\u1000-\u109F]|chi\s*nhánh|cửa\s*hàng|店铺|workplace/i.test(lines[1])) {
+    return lines[0];
+  }
+  return s;
+}
+
+export function hasWrongLanguageLeak(text: string, targetLang: NyukanBilingualLang): boolean {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  const hasViDiacritics =
+    /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(s) ||
+    /\b(?:chi nhánh|cửa hàng|tỉnh\/tp|quận|phường|nhật bản|cơ sở)\b/i.test(s);
+  const hasMyanmar = /[\u1000-\u109F]/.test(s);
+  const hasKana = /[\u3040-\u30FF]/.test(s);
+  const hasHan = /[\u4E00-\u9FFF]/.test(s);
+  const hasChineseHints = /店铺|工作地点|营业所|分店|东京都|神奈川县|大阪府/.test(s);
+
+  if (targetLang === 'my') {
+    return hasViDiacritics || hasChineseHints || hasHan || hasKana;
+  }
+  if (targetLang === 'vi') {
+    return hasMyanmar || hasChineseHints || hasKana;
+  }
+  if (targetLang === 'en') {
+    return hasViDiacritics || hasMyanmar || hasHan || hasKana;
+  }
+  if (targetLang === 'zh') {
+    return hasViDiacritics || hasMyanmar || hasKana;
+  }
+  return false;
+}
+
 const PREF_ROMAJI_MAP: Array<[string, string, string, string]> = [
   ['東京都', 'Tokyo', 'တိုကျို', '东京都'],
   ['大阪府', 'Osaka', 'အိုဆာကာ', '大阪府'],
@@ -869,13 +930,91 @@ const PREF_ROMAJI_MAP: Array<[string, string, string, string]> = [
   ['沖縄県', 'Okinawa', 'အိုကီနာဝါ', '冲绳县'],
 ];
 
+const MAJOR_MUNICIPALITY_ROMAJI: Array<[string, string]> = [
+  ['千代田区', 'Chiyoda-ku '],
+  ['中央区', 'Chuo-ku '],
+  ['港区', 'Minato-ku '],
+  ['新宿区', 'Shinjuku-ku '],
+  ['文京区', 'Bunkyo-ku '],
+  ['台東区', 'Taito-ku '],
+  ['墨田区', 'Sumida-ku '],
+  ['江東区', 'Koto-ku '],
+  ['品川区', 'Shinagawa-ku '],
+  ['目黒区', 'Meguro-ku '],
+  ['大田区', 'Ota-ku '],
+  ['世田谷区', 'Setagaya-ku '],
+  ['渋谷区', 'Shibuya-ku '],
+  ['中野区', 'Nakano-ku '],
+  ['杉並区', 'Suginami-ku '],
+  ['豊島区', 'Toshima-ku '],
+  ['北区', 'Kita-ku '],
+  ['荒川区', 'Arakawa-ku '],
+  ['板橋区', 'Itabashi-ku '],
+  ['練馬区', 'Nerima-ku '],
+  ['足立区', 'Adachi-ku '],
+  ['葛飾区', 'Katsushika-ku '],
+  ['江戸川区', 'Edogawa-ku '],
+  ['横浜市', 'Yokohama-shi '],
+  ['川崎市', 'Kawasaki-shi '],
+  ['さいたま市', 'Saitama-shi '],
+  ['千葉市', 'Chiba-shi '],
+  ['船橋市', 'Funabashi-shi '],
+  ['大阪市', 'Osaka-shi '],
+  ['堺市', 'Sakai-shi '],
+  ['京都市', 'Kyoto-shi '],
+  ['神戸市', 'Kobe-shi '],
+  ['名古屋市', 'Nagoya-shi '],
+  ['福岡市', 'Fukuoka-shi '],
+  ['北九州市', 'Kitakyushu-shi '],
+  ['札幌市', 'Sapporo-shi '],
+  ['仙台市', 'Sendai-shi '],
+  ['広島市', 'Hiroshima-shi '],
+];
+
+function romanizeAddressSuffixes(addr: string): string {
+  let s = addr;
+  for (const [jp, rm] of MAJOR_MUNICIPALITY_ROMAJI) {
+    if (s.includes(jp)) {
+      s = s.replace(jp, rm);
+    }
+  }
+  return s
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/丁目/g, '-')
+    .replace(/番地|番/g, '-')
+    .replace(/号室/g, ' Room')
+    .replace(/号/g, '')
+    .replace(/階/g, 'F')
+    .replace(/ビル/g, ' Bldg.')
+    .replace(/([一-龥ぁ-んァ-ン]+)区/g, '$1-ku ')
+    .replace(/([一-龥ぁ-んァ-ン]+)市/g, '$1-shi ')
+    .replace(/([一-龥ぁ-んァ-ン]+)町/g, '$1-cho ')
+    .replace(/([一-龥ぁ-んァ-ン]+)村/g, '$1-mura ')
+    .replace(/([一-龥ぁ-んァ-ン]+)県/g, '$1-ken ')
+    .replace(/－|−/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/-\s+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanAsciiAddressFragment(raw: string): string {
+  return raw
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/(^|[\s,(])-(?:ku|shi|cho|mura|ken)\b\s*/gi, '$1')
+    .replace(/\s+,/g, ',')
+    .replace(/^,\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function translateWorkplaceEntryLocally(
   storeNameJa: string,
   addressJa: string,
   targetLang: NyukanBilingualLang
 ): { storeNameTranslated: string; addressTranslated: string } {
-  const sJa = String(storeNameJa || '').trim();
-  const aJa = String(addressJa || '').trim();
+  const sJa = stripForeignAnnotationsFromJaText(storeNameJa);
+  const aJa = stripForeignAnnotationsFromJaText(addressJa);
 
   if (targetLang === 'zh') {
     let addrZh = aJa;
@@ -883,7 +1022,7 @@ export function translateWorkplaceEntryLocally(
       addrZh = addrZh.replace(jp, zh);
     });
     return {
-      storeNameTranslated: sJa ? `${sJa}（店铺/工作地点）` : '',
+      storeNameTranslated: sJa ? `${sJa}（工作地点/店铺）` : '',
       addressTranslated: addrZh,
     };
   }
@@ -899,13 +1038,7 @@ export function translateWorkplaceEntryLocally(
       break;
     }
   }
-  const normalizedAddrEn = addrBody
-    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/丁目/g, '-')
-    .replace(/番地|番/g, '-')
-    .replace(/号/g, '')
-    .replace(/－|−/g, '-')
-    .replace(/-+/g, '-');
+  const normalizedAddrEn = romanizeAddressSuffixes(addrBody);
 
   if (targetLang === 'vi') {
     return {
@@ -919,20 +1052,45 @@ export function translateWorkplaceEntryLocally(
   }
 
   if (targetLang === 'my') {
+    const cleanStoreLabel = sJa
+      .replace(/支店|営業所/g, ' Branch')
+      .replace(/本店/g, ' Main Store')
+      .replace(/店$/g, ' Store')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const asciiStore = cleanStoreLabel.replace(/[^\x20-\x7E]/g, '').trim();
     const enAddr = prefEn ? `${normalizedAddrEn}, ${prefEn}, Japan` : `${normalizedAddrEn}, Japan`;
+    const asciiAddr = cleanAsciiAddressFragment(enAddr);
     return {
-      storeNameTranslated: sJa ? `${sJa} ဆိုင်/အလုပ်ရုံ (${sJa})` : '',
-      addressTranslated: prefMy ? `${prefMy} (${enAddr})` : enAddr,
+      storeNameTranslated: sJa
+        ? asciiStore
+          ? `ဆိုင် / အလုပ်နေရာ (${asciiStore})`
+          : 'ဆိုင် / အလုပ်နေရာ (အလုပ်ရုံ)'
+        : '',
+      addressTranslated: aJa
+        ? prefMy
+          ? `${prefMy} (${asciiAddr || prefEn + ', Japan'})`
+          : asciiAddr
+          ? `ဂျပန်နိုင်ငံ (${asciiAddr})`
+          : 'ဂျပန်နိုင်ငံ'
+        : '',
     };
   }
 
+  const asciiEnStore = sJa
+    .replace(/支店|営業所/g, ' Branch')
+    .replace(/本店/g, ' Main Store')
+    .replace(/店$/g, ' Store')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim();
+  const enFullAddr = prefEn
+    ? `${normalizedAddrEn}, ${prefEn}, Japan`
+    : normalizedAddrEn
+    ? `${normalizedAddrEn}, Japan`
+    : '';
   return {
-    storeNameTranslated: sJa ? `${sJa} (Workplace / Store)` : '',
-    addressTranslated: prefEn
-      ? `${normalizedAddrEn}, ${prefEn}, Japan`
-      : normalizedAddrEn
-      ? `${normalizedAddrEn}, Japan`
-      : '',
+    storeNameTranslated: sJa ? (asciiEnStore ? `${asciiEnStore} (Workplace)` : 'Workplace / Branch') : '',
+    addressTranslated: cleanAsciiAddressFragment(enFullAddr),
   };
 }
 
@@ -1386,10 +1544,12 @@ export function extractWorkplaceListFromExcelLocal(
 
     for (let r = 0; r < rows.length; r += 1) {
       const cells = (rows[r] || []).map((c) => String(c ?? '').replace(/\s+/g, ' ').trim());
-      const foundNameCol = cells.findIndex((c) =>
-        /事業所の名称|営業所の名称|店舗名|就業の場所/.test(c)
+      const foundNameCol = cells.findIndex(
+        (c) => /事業所の名称|営業所の名称|店舗名|就業の場所/.test(c) && !/母国語|対訳|翻訳/.test(c)
       );
-      const foundAddrCol = cells.findIndex((c) => /所在地|住所/.test(c));
+      const foundAddrCol = cells.findIndex(
+        (c) => (/所在地|住所/.test(c) || /^住所/.test(c)) && !/母国語|対訳|翻訳|本店/.test(c)
+      );
       if (foundNameCol >= 0 && foundAddrCol >= 0 && foundAddrCol !== foundNameCol) {
         headerRow = r;
         nameCol = foundNameCol;
@@ -1401,10 +1561,16 @@ export function extractWorkplaceListFromExcelLocal(
     if (headerRow >= 0) {
       for (let r = headerRow + 1; r < rows.length; r += 1) {
         const row = rows[r] || [];
-        const storeNameJa = String(row[nameCol] ?? '').trim();
-        const addressJa = String(row[addrCol] ?? '').trim();
+        const joined = row.map((c) => String(c ?? '').trim()).join(' ');
+        if (/上記.*確認|本人署名|特定技能外国人署名|記載要領/.test(joined)) break;
+        const rawStore = String(row[nameCol] ?? '').trim();
+        const rawAddr = String(row[addrCol] ?? '').trim();
+        if (!rawStore && !rawAddr) continue;
+        if (/^(?:氏名|No\.?|番号|備考|日本語|母国語対訳|対訳)$/i.test(rawStore)) continue;
+        if (/^(?:日本語|母国語対訳|対訳)$/i.test(rawAddr)) continue;
+        const storeNameJa = stripForeignAnnotationsFromJaText(rawStore);
+        const addressJa = stripForeignAnnotationsFromJaText(rawAddr);
         if (!storeNameJa && !addressJa) continue;
-        if (/^(?:氏名|No|番号|備考)$/i.test(storeNameJa)) continue;
         const translated = translateWorkplaceEntryLocally(storeNameJa, addressJa, targetLang);
         entries.push({
           id: `wp_${Date.now()}_${entries.length}`,
