@@ -14,6 +14,7 @@ export const STORAGE_KEYS = {
   NYUKAN_COMPANIES: 'tokutei_nyukan_companies_v1',
   NYUKAN_SUPPORT_ORGS: 'tokutei_nyukan_support_orgs_v1',
   NYUKAN_TEMPLATE_META: 'tokutei_nyukan_template_meta_v1',
+  WEEKLY_FOLLOWUPS: 'tokutei_weekly_followups_v1',
 };
 
 export const SECTORS = [

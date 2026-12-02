@@ -21,7 +21,7 @@ import {
   upsertMessengerCandidate,
   type MessengerExtractedProfile,
 } from './src/db/crmRepository.ts';
-import type { Candidate, ResignationRecord } from './src/types/crm.ts';
+import type { Candidate, ResignationRecord, WeeklyFollowupRecord } from './src/types/crm.ts';
 import {
   extractAnnualSalaryText,
   extractEstimatedNetSalaryText,
@@ -1784,7 +1784,11 @@ Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin 
       const rawParts = req.body?.parts;
       const targetLangRaw = String(req.body?.targetLang || 'vi').toLowerCase();
       const targetLang =
-        targetLangRaw === 'my' || targetLangRaw === 'en' || targetLangRaw === 'zh'
+        targetLangRaw === 'my' ||
+        targetLangRaw === 'ne' ||
+        targetLangRaw === 'id' ||
+        targetLangRaw === 'en' ||
+        targetLangRaw === 'zh'
           ? targetLangRaw
           : 'vi';
 
@@ -1795,7 +1799,9 @@ Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin 
 
       const langInstructionMap: Record<string, string> = {
         vi: '100% TIẾNG VIỆT chuẩn hành chính (kèm tên riêng không dấu hoặc Romaji nếu cần). TUYỆT ĐỐI KHÔNG chêm chữ Trung Quốc, chữ Myanmar, hay chữ Nhật (Kanji/Kana) vào cột dịch tiếng Việt.',
-        my: '100% TIẾNG MYANMAR (မြန်မာဘာသာ) kèm phiên âm Romaji tiếng Anh trong ngoặc đơn (VD: "မြန်မာဘာသာ (Romaji)"). TUYỆT ĐỐI KHÔNG chêm bất kỳ từ tiếng Việt nào (như "chi nhánh", "cửa hàng", "tỉnh", "quận", "Nhật Bản"), KHÔNG chêm chữ Trung Quốc (như "店铺"), và KHÔNG để nguyên chữ Nhật Kanji/Kana vào cột dịch.',
+        my: '100% TIẾNG MYANMAR (မြန်မာဘာသာ) kèm phiên âm Romaji tiếng Anh trong ngoặc đơn (VD: "မြန်မာဘာသာ (Romaji)"). TUYỆT ĐỐI KHÔNG chêm bất kỳ từ tiếng Việt nào, KHÔNG chêm chữ Trung Quốc (như "店铺"), và KHÔNG để nguyên chữ Nhật Kanji/Kana vào cột dịch.',
+        ne: '100% TIẾNG NEPAL (नेपाली / Devanagari) kèm phiên âm tiếng Anh trong ngoặc đơn nếu là tên riêng (VD: "शिनजुकु शाखा (Shinjuku Branch)"). TUYỆT ĐỐI KHÔNG chêm tiếng Việt, tiếng Trung hay chữ Nhật Kanji/Kana vào cột dịch.',
+        id: '100% TIẾNG INDONESIA (Bahasa Indonesia chuẩn, VD: "Cabang Shinjuku", "1-2-3 Shinjuku, Shinjuku-ku, Tokyo, Jepang"). TUYỆT ĐỐI KHÔNG chêm tiếng Việt có dấu, tiếng Trung hay chữ Nhật Kanji/Kana.',
         zh: '100% TIẾNG TRUNG GIẢN THỂ (简体中文). TUYỆT ĐỐI KHÔNG chêm tiếng Việt, tiếng Myanmar, hay chữ Kana Nhật Bản.',
         en: '100% TIẾNG ANH / ROMAJI chuẩn quốc tế (VD: "〇〇 Store", "1-2-3 Shinjuku, Shinjuku-ku, Tokyo, Japan"). TUYỆT ĐỐI KHÔNG chêm chữ tiếng Việt có dấu, tiếng Trung, tiếng Myanmar, hay chữ Nhật.',
       };
@@ -1807,6 +1813,7 @@ Mỗi mục gồm:
 - businessOwnerName: 営業者氏名 (Tên pháp nhân / chủ hộ kinh doanh đứng tên giấy phép)
 - storeNameJa: 営業所の名称 / 事業所の名称 (CHỈ giữ tên tiếng Nhật gốc, loại bỏ mọi chú thích dịch cũ trong ngoặc nếu file cũ có sẵn)
 - addressJa: 営業の所在地 / 所在地 (CHỈ giữ địa chỉ tiếng Nhật gốc đầy đủ tỉnh/thành/quận/số nhà, loại bỏ mọi chú thích dịch cũ nếu có)
+- validUntil: Ngày hết hạn hiệu lực ghi ở mục 有効期間 (VD: từ "令和8年12月31日まで" hoặc "2026年12月31日" -> quy đổi sang chuẩn dương lịch "YYYY-MM-DD", lưu ý 令和1年=2019, 令和6年=2024, 令和7年=2025, 令和8年=2026, 令和9年=2027, 令和10年=2028... Nếu không ghi rõ trả chuỗi rỗng "").
 - storeNameTranslated: Dịch thuần túy sang đúng ngôn ngữ đích (${targetLang}): ${langInstructionMap[targetLang]}
 - addressTranslated: Dịch/phiên âm thuần túy sang đúng ngôn ngữ đích (${targetLang}): ${langInstructionMap[targetLang]}
 
@@ -1857,6 +1864,7 @@ Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% n
                     businessOwnerName: { type: Type.STRING },
                     storeNameJa: { type: Type.STRING },
                     addressJa: { type: Type.STRING },
+                    validUntil: { type: Type.STRING },
                     storeNameTranslated: { type: Type.STRING },
                     addressTranslated: { type: Type.STRING },
                   },
@@ -1867,8 +1875,28 @@ Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% n
         },
       });
 
-      const parsed = safeParseGeminiJson<{ entries?: unknown[] }>(response.text, { entries: [] });
-      res.json({ entries: Array.isArray(parsed.entries) ? parsed.entries : [] });
+      const parsed = safeParseGeminiJson<{ entries?: Array<Record<string, unknown>> }>(response.text, { entries: [] });
+      const normalizePermitYmd = (rawDate: unknown): string => {
+        const s = String(rawDate || '')
+          .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+          .trim();
+        if (!s) return '';
+        const reiwa = s.match(/令和\s*(元|\d+)\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
+        if (reiwa) {
+          const y = 2018 + (reiwa[1] === '元' ? 1 : Number(reiwa[1]));
+          return `${y}-${reiwa[2].padStart(2, '0')}-${reiwa[3].padStart(2, '0')}`;
+        }
+        const m = s.match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);
+        if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+        return '';
+      };
+      const cleanEntries = Array.isArray(parsed.entries)
+        ? parsed.entries.map((entry) => ({
+            ...entry,
+            validUntil: normalizePermitYmd(entry?.validUntil),
+          }))
+        : [];
+      res.json({ entries: cleanEntries });
     } catch (err) {
       const mapped = formatServerGeminiErrorResponse(err, 'Business license extraction failed');
       console.error('[/api/gemini/extract-business-license] Error:', mapped.error);
@@ -1881,7 +1909,11 @@ Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% n
       const rawEntries = req.body?.entries;
       const targetLangRaw = String(req.body?.targetLang || 'vi').toLowerCase();
       const targetLang =
-        targetLangRaw === 'my' || targetLangRaw === 'en' || targetLangRaw === 'zh'
+        targetLangRaw === 'my' ||
+        targetLangRaw === 'ne' ||
+        targetLangRaw === 'id' ||
+        targetLangRaw === 'en' ||
+        targetLangRaw === 'zh'
           ? targetLangRaw
           : 'vi';
 
@@ -1892,7 +1924,9 @@ Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% n
 
       const langRules: Record<string, string> = {
         vi: '100% TIẾNG VIỆT tự nhiên, chuẩn xác (chỉ dùng tiếng Việt, giữ tên riêng nếu cần). TUYỆT ĐỐI KHÔNG chêm tiếng Myanmar, tiếng Trung (như 店铺), hay chữ Nhật Kanji/Kana.',
-        my: '100% TIẾNG MYANMAR (မြန်မာဘာသာ) VÀ kèm phiên âm Romaji tiếng Anh trong ngoặc đơn để dễ đối chiếu (VD: "ဆိုင်အမည် (Romaji)" và "တိုကျို (1-2-3 Shinjuku, Tokyo, Japan)"). TUYỆT ĐỐI KHÔNG dùng bất kỳ từ tiếng Việt nào (như "chi nhánh", "cửa hàng", "tỉnh", "quận", "Nhật Bản"), KHÔNG dùng chữ Trung Quốc (như "店铺"), và KHÔNG để sót chữ Nhật Kanji/Kana trong trường dịch.',
+        my: '100% TIẾNG MYANMAR (မြန်မာဘာသာ) VÀ kèm phiên âm Romaji tiếng Anh trong ngoặc đơn để dễ đối chiếu (VD: "ဆိုင်အမည် (Romaji)" và "တိုကျို (1-2-3 Shinjuku, Tokyo, Japan)"). TUYỆT ĐỐI KHÔNG dùng bất kỳ từ tiếng Việt nào, KHÔNG dùng chữ Trung Quốc (như "店铺"), và KHÔNG để sót chữ Nhật Kanji/Kana trong trường dịch.',
+        ne: '100% TIẾNG NEPAL (नेपाली / Devanagari) kèm phiên âm tiếng Anh trong ngoặc đơn cho tên riêng (VD: "शिनजुकु शाखा (Shinjuku Branch)"). TUYỆT ĐỐI KHÔNG dùng tiếng Việt, tiếng Trung hay chữ Nhật Kanji/Kana trong trường dịch.',
+        id: '100% TIẾNG INDONESIA (Bahasa Indonesia, VD: "Cabang Shinjuku", "1-2-3 Shinjuku, Shinjuku-ku, Tokyo, Jepang"). TUYỆT ĐỐI KHÔNG dùng tiếng Việt có dấu, tiếng Trung, tiếng Myanmar hay chữ Nhật Kanji/Kana.',
         zh: '100% TIẾNG TRUNG GIẢN THỂ (简体中文) chuẩn xác. TUYỆT ĐỐI KHÔNG dùng tiếng Việt, tiếng Myanmar hay chữ Kana Nhật Bản.',
         en: '100% TIẾNG ANH / ROMAJI chuẩn xác (English format: Store/Branch Name, Street, Ward/City, Prefecture, Japan). TUYỆT ĐỐI KHÔNG dùng chữ tiếng Việt có dấu, tiếng Myanmar, tiếng Trung hay chữ Nhật.',
       };
@@ -2102,6 +2136,297 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
       const mapped = formatServerGeminiErrorResponse(err, 'Residence card extraction failed');
       console.error('[/api/gemini/extract-residence-card] Error:', mapped.error);
       res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
+  app.post('/api/gemini/extract-employment-contract', optionalAuth, async (req, res) => {
+    try {
+      const rawParts = req.body?.parts;
+      if (!Array.isArray(rawParts) || rawParts.length === 0) {
+        res.status(400).json({ error: 'Thiếu file 雇用条件書 (.docx / .pdf / ảnh).' });
+        return;
+      }
+
+      const CONTRACT_PROMPT = `Bạn là chuyên gia đọc và số hóa tờ Điều kiện tuyển dụng Nyukan (参考様式第1-6号 雇用条件書 / 別紙1 賃金の支払).
+Hãy đọc toàn bộ văn bản / PDF / hình ảnh của bản 雇用条件書 cũ và trích xuất chính xác các thông tin sau sang JSON:
+- companyName: 特定技能所属機関（事業主）名
+- oldWorkplaceNameJa: Ⅱ．就業の場所（事業所の名称 tiếng Nhật gốc）
+- oldWorkplaceAddressJa: 所在地（tiếng Nhật gốc）
+- oldWorkplacePhone: 連絡先（電話番号）
+- industryJa: 特定産業分野 (VD: 外食業, 介護, 宿泊, ビルクリーニング, 飲食料品製造業)
+- jobCategoryJa: 業務区分
+- jobDetailJa: Ⅲ．従事すべき業務の内容
+- workStartTime: 始業時刻 (định dạng HH:MM, VD 09:00)
+- workEndTime: 終業時刻 (định dạng HH:MM, VD 18:00)
+- breakMinutes: 休憩時間 (số phút dạng chuỗi số, VD "60")
+- shiftNoteJa: Ghi chú ca làm việc / 変形労働時間 nếu có
+- overtimeNoteJa: 所定時間外労働の有無 / ghi chú làm thêm giờ nếu có
+- regularHolidaysJa: Ⅴ．休日 (ngày nghỉ hàng tuần / chế độ nghỉ)
+- annualHolidaysDays: 年間休日合計日数 (số ngày/năm dạng chuỗi, VD "105")
+- annualPaidLeaveNoteJa: Ⅵ．休暇 / 年次有給休暇
+- baseWageType: "monthly" | "daily" | "hourly"
+- baseWageAmount: số tiền lương cơ bản 基本賃金 (chỉ trả số nguyên yên Nhật, VD 200000)
+- allowances: mảng các khoản phụ cấp 諸手当 [{ name: string, amount: number }] (loại trừ 固定残業代 nếu đã tách riêng)
+- fixedOvertimeHours: số giờ làm thêm cố định 固定残業時間 (number, 0 nếu không có)
+- fixedOvertimeAmount: số tiền phụ cấp làm thêm cố định 固定残業代 (number, 0 nếu không có)
+- deductions: mảng các khoản khấu trừ 控除項目 [{ name: string, amount: number }]
+- wageClosingDay: 賃金締切日 (VD "月末" hoặc "毎月20日")
+- wagePaymentDay: 賃金支払日 (VD "翌月10日" hoặc "当月25日")
+- wagePaymentMethod: 支払方法 (VD "銀行振込")
+- employmentManagerName: 雇用労務責任者 氏名
+- employmentManagerTitle: 雇用労務責任者 役職
+
+Tuyệt đối KHÔNG dùng ví dụ mẫu của Bộ Tư pháp (như 株式会社 入管, KOU OTUHEI, 大阪工場). Trường nào không đọc được trả chuỗi rỗng "" hoặc 0 / [].`;
+
+      const sanitizedParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [{ text: CONTRACT_PROMPT }];
+
+      for (const p of rawParts as ClientPart[]) {
+        if (p && typeof p.text === 'string' && p.text.trim()) {
+          sanitizedParts.push({ text: p.text.slice(0, 60000) });
+        } else if (
+          p?.inlineData &&
+          typeof p.inlineData.mimeType === 'string' &&
+          ALLOWED_MIME_TYPES.has(p.inlineData.mimeType) &&
+          typeof p.inlineData.data === 'string' &&
+          p.inlineData.data.length > 0
+        ) {
+          sanitizedParts.push({
+            inlineData: {
+              mimeType: p.inlineData.mimeType,
+              data: p.inlineData.data,
+            },
+          });
+        }
+      }
+
+      if (sanitizedParts.length <= 1) {
+        res.status(400).json({ error: 'Nội dung file 雇用条件書 không hợp lệ.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: MODEL_NAME,
+        contents: { parts: sanitizedParts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              companyName: { type: Type.STRING },
+              oldWorkplaceNameJa: { type: Type.STRING },
+              oldWorkplaceAddressJa: { type: Type.STRING },
+              oldWorkplacePhone: { type: Type.STRING },
+              industryJa: { type: Type.STRING },
+              jobCategoryJa: { type: Type.STRING },
+              jobDetailJa: { type: Type.STRING },
+              workStartTime: { type: Type.STRING },
+              workEndTime: { type: Type.STRING },
+              breakMinutes: { type: Type.STRING },
+              shiftNoteJa: { type: Type.STRING },
+              overtimeNoteJa: { type: Type.STRING },
+              regularHolidaysJa: { type: Type.STRING },
+              annualHolidaysDays: { type: Type.STRING },
+              annualPaidLeaveNoteJa: { type: Type.STRING },
+              baseWageType: { type: Type.STRING },
+              baseWageAmount: { type: Type.NUMBER },
+              allowances: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    amount: { type: Type.NUMBER },
+                  },
+                },
+              },
+              fixedOvertimeHours: { type: Type.NUMBER },
+              fixedOvertimeAmount: { type: Type.NUMBER },
+              deductions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    amount: { type: Type.NUMBER },
+                  },
+                },
+              },
+              wageClosingDay: { type: Type.STRING },
+              wagePaymentDay: { type: Type.STRING },
+              wagePaymentMethod: { type: Type.STRING },
+              employmentManagerName: { type: Type.STRING },
+              employmentManagerTitle: { type: Type.STRING },
+            },
+          },
+        },
+      });
+
+      const toHalfWidth = (v: unknown) =>
+        String(v ?? '')
+          .replace(/[０-９：]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+          .replace(/[‐‑–—−－]/g, '-')
+          .trim();
+
+      const raw = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      const normalizeMoneyList = (list: unknown, prefix: string) =>
+        Array.isArray(list)
+          ? list
+              .slice(0, 15)
+              .map((item, idx) => ({
+                id: `${prefix}_${Date.now()}_${idx}`,
+                name: String((item as Record<string, unknown>)?.name || '').trim(),
+                amount: Math.max(0, Math.round(Number((item as Record<string, unknown>)?.amount) || 0)),
+              }))
+              .filter((x) => x.name || x.amount > 0)
+          : [];
+
+      const rawType = String(raw.baseWageType || '').toLowerCase();
+      const baseWageType = rawType === 'hourly' || rawType === 'daily' ? rawType : 'monthly';
+
+      res.json({
+        contract: {
+          companyName: String(raw.companyName || '').trim(),
+          oldWorkplaceNameJa: String(raw.oldWorkplaceNameJa || '').trim(),
+          oldWorkplaceAddressJa: String(raw.oldWorkplaceAddressJa || '').trim(),
+          oldWorkplacePhone: toHalfWidth(raw.oldWorkplacePhone),
+          industryJa: String(raw.industryJa || '').trim(),
+          jobCategoryJa: String(raw.jobCategoryJa || '').trim(),
+          jobDetailJa: String(raw.jobDetailJa || '').trim(),
+          workStartTime: toHalfWidth(raw.workStartTime),
+          workEndTime: toHalfWidth(raw.workEndTime),
+          breakMinutes: toHalfWidth(raw.breakMinutes).replace(/\D/g, ''),
+          shiftNoteJa: String(raw.shiftNoteJa || '').trim(),
+          overtimeNoteJa: String(raw.overtimeNoteJa || '').trim(),
+          regularHolidaysJa: String(raw.regularHolidaysJa || '').trim(),
+          annualHolidaysDays: toHalfWidth(raw.annualHolidaysDays).replace(/\D/g, ''),
+          annualPaidLeaveNoteJa: String(raw.annualPaidLeaveNoteJa || '').trim(),
+          baseWageType,
+          baseWageAmount: Math.max(0, Math.round(Number(raw.baseWageAmount) || 0)),
+          allowances: normalizeMoneyList(raw.allowances, 'allow'),
+          fixedOvertimeHours: Math.max(0, Number(raw.fixedOvertimeHours) || 0),
+          fixedOvertimeAmount: Math.max(0, Math.round(Number(raw.fixedOvertimeAmount) || 0)),
+          deductions: normalizeMoneyList(raw.deductions, 'deduct'),
+          wageClosingDay: String(raw.wageClosingDay || '').trim(),
+          wagePaymentDay: String(raw.wagePaymentDay || '').trim(),
+          wagePaymentMethod: String(raw.wagePaymentMethod || '').trim(),
+          employmentManagerName: String(raw.employmentManagerName || '').trim(),
+          employmentManagerTitle: String(raw.employmentManagerTitle || '').trim(),
+        },
+      });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(err, 'Employment contract extraction failed');
+      console.error('[/api/gemini/extract-employment-contract] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
+  app.post('/api/weekly-followup/fetch-sheet', optionalAuth, async (req, res) => {
+    try {
+      const rawUrl =
+        typeof req.body?.sheetUrl === 'string'
+          ? req.body.sheetUrl.trim()
+          : typeof req.body?.url === 'string'
+          ? req.body.url.trim()
+          : '';
+      if (!rawUrl || rawUrl.length > 1000) {
+        res.status(400).json({ error: 'Vui lòng nhập URL Google Sheets hợp lệ.' });
+        return;
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+      } catch {
+        res.status(400).json({ error: 'URL không đúng định dạng.' });
+        return;
+      }
+
+      // Strict SSRF allowlist: HTTPS docs.google.com/spreadsheets/d/<ID> ONLY
+      if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== 'docs.google.com') {
+        res.status(400).json({ error: 'Chỉ cho phép link Google Sheets chính thức (https://docs.google.com/...).' });
+        return;
+      }
+
+      const idMatch = parsedUrl.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]{10,120})/);
+      if (!idMatch) {
+        res.status(400).json({ error: 'Không tìm thấy ID bảng tính Google Sheets trong URL.' });
+        return;
+      }
+      const sheetId = idMatch[1];
+
+      let gid = parsedUrl.searchParams.get('gid') || '';
+      if (!gid && parsedUrl.hash) {
+        const hashMatch = parsedUrl.hash.match(/gid=(\d+)/);
+        if (hashMatch) gid = hashMatch[1];
+      }
+      if (!/^\d+$/.test(gid)) gid = '0';
+
+      const exportUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${gid}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      let sheetResp: Response;
+      try {
+        sheetResp = await fetch(exportUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: { Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.8' },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      // Google CSV export sometimes issues a single redirect to docusercontent or returns 302 to login if private
+      if (sheetResp.status >= 300 && sheetResp.status < 400) {
+        const loc = sheetResp.headers.get('location') || '';
+        if (/accounts\.google\.com/i.test(loc)) {
+          res.status(403).json({
+            error: 'Google Sheet đang ở chế độ riêng tư. Vui lòng bật quyền "Bất kỳ ai có đường liên kết đều có thể xem" hoặc copy-dán trực tiếp dữ liệu.',
+          });
+          return;
+        }
+        try {
+          const redirUrl = new URL(loc);
+          if (
+            redirUrl.protocol === 'https:' &&
+            (redirUrl.hostname.endsWith('.googleusercontent.com') || redirUrl.hostname === 'docs.google.com')
+          ) {
+            const ctrl2 = new AbortController();
+            const timer2 = setTimeout(() => ctrl2.abort(), 10000);
+            try {
+              sheetResp = await fetch(redirUrl.toString(), { method: 'GET', signal: ctrl2.signal });
+            } finally {
+              clearTimeout(timer2);
+            }
+          }
+        } catch {
+          // keep original response
+        }
+      }
+
+      if (!sheetResp.ok) {
+        res.status(sheetResp.status === 404 ? 404 : 400).json({
+          error: 'Không tải được dữ liệu từ Google Sheets (kiểm tra quyền chia sẻ công khai hoặc thử copy-dán trực tiếp).',
+        });
+        return;
+      }
+
+      const csvText = await sheetResp.text();
+      if (/<!DOCTYPE html|<html/i.test(csvText.slice(0, 400))) {
+        res.status(403).json({
+          error: 'Google Sheet chưa bật chia sẻ xem công khai. Hãy đổi quyền xem hoặc copy-dán trực tiếp dữ liệu.',
+        });
+        return;
+      }
+
+      res.json({ csvText: csvText.slice(0, 2000000), sheetId, gid });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sheet sync failed';
+      console.error('[/api/weekly-followup/fetch-sheet] Error:', msg);
+      res.status(500).json({ error: 'Lỗi đồng bộ Google Sheets. Vui lòng kiểm tra lại link hoặc copy-dán trực tiếp.' });
     }
   });
 
@@ -2331,6 +2656,7 @@ ${instruction}`;
         ptPartners: [],
         resignations: [],
         contractChanges: [],
+        weeklyFollowups: [],
         pendingWebhookCandidates: bufferedCandidates,
         hasExistingData: false,
         storageMode: 'local_fallback',
@@ -2363,6 +2689,7 @@ ${instruction}`;
         ptPartners: [],
         resignations: [],
         contractChanges: [],
+        weeklyFollowups: [],
         pendingWebhookCandidates: bufferedCandidates,
         hasExistingData: false,
         storageMode: 'local_fallback',
@@ -2379,6 +2706,7 @@ ${instruction}`;
         ptPartners,
         resignations,
         contractChanges,
+        weeklyFollowups,
         nyukanCompanyMasters,
         nyukanSupportOrgs,
       } = req.body ?? {};
@@ -2407,6 +2735,9 @@ ${instruction}`;
           : undefined,
         contractChanges: Array.isArray(contractChanges)
           ? contractChanges
+          : undefined,
+        weeklyFollowups: Array.isArray(weeklyFollowups)
+          ? (weeklyFollowups as WeeklyFollowupRecord[])
           : undefined,
         nyukanCompanyMasters: Array.isArray(nyukanCompanyMasters)
           ? nyukanCompanyMasters

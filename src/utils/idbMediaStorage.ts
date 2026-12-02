@@ -195,3 +195,17 @@ export function getLocalStorageUsageBytes(): number {
   }
   return total;
 }
+
+export async function saveGenericMediaDataUrl(recordId: string, dataUrl: string): Promise<void> {
+  return saveResidenceCardMediaSide(recordId, 'front', dataUrl);
+}
+
+export async function loadGenericMediaDataUrl(recordId: string): Promise<string | null> {
+  const res = await loadResidenceCardMedia(recordId);
+  return res?.frontDataUrl || null;
+}
+
+export async function deleteGenericMediaDataUrl(recordId: string): Promise<void> {
+  return deleteResidenceCardMedia(recordId);
+}
+

@@ -828,17 +828,101 @@ export const BILINGUAL_LANG_OPTIONS: Array<{
   nativeTitle: string;
 }> = [
   { code: 'vi', label: 'Tiếng Việt (ベトナム語)', nativeTitle: 'Danh sách nơi làm việc' },
-  { code: 'my', label: 'Tiếng Myanmar + Romaji (ミャンマー語)', nativeTitle: 'အလုပ်လုပ်မည့်နေရာစာရင်း' },
-  { code: 'en', label: 'Tiếng Anh / Romaji (英語)', nativeTitle: 'List of Workplaces' },
-  { code: 'zh', label: 'Tiếng Trung (中国語)', nativeTitle: '工作地点一览' },
+  {
+    code: 'my',
+    label: 'မြန်မာဘာသာ / Myanmar + Romaji (ミャンマー語)',
+    nativeTitle: 'အလုပ်လုပ်မည့်နေရာစာရင်း',
+  },
+  {
+    code: 'ne',
+    label: 'नेपाली भाषा / Nepali (ネパール語)',
+    nativeTitle: 'कार्यस्थलहरूको सूची',
+  },
+  {
+    code: 'id',
+    label: 'Bahasa Indonesia (インドネシア語)',
+    nativeTitle: 'Daftar Lokasi Kerja',
+  },
+  { code: 'zh', label: '中文 / 简体中文 (中国語)', nativeTitle: '工作地点一览' },
+  { code: 'en', label: 'English / Romaji (英語)', nativeTitle: 'List of Workplaces' },
 ];
+
+export function getSignatureBilingualLabel(lang: NyukanBilingualLang): string {
+  switch (lang) {
+    case 'vi':
+      return 'Chữ ký người lao động (特定技能外国人署名)';
+    case 'my':
+      return 'နိုင်ငံခြားသားလက်မှတ် (Signature)';
+    case 'ne':
+      return 'कामदारको हस्ताक्षर (Signature)';
+    case 'id':
+      return 'Tanda tangan pekerja (Signature)';
+    case 'zh':
+      return '特定技能外国人签名';
+    case 'en':
+    default:
+      return 'Signature of Specified Skilled Worker';
+  }
+}
 
 export function getBilingualLangForNationality(nationality?: string): NyukanBilingualLang {
   const norm = normalizeResignationNationality(nationality);
   if (norm === 'ベトナム') return 'vi';
   if (norm === 'ミャンマー') return 'my';
+  if (norm === 'ネパール') return 'ne';
+  if (norm === 'インドネシア') return 'id';
   if (norm === '中国' || norm === '台湾') return 'zh';
   return 'en';
+}
+
+export interface BusinessPermitExpiryAssessment {
+  status: 'expired' | 'warning60' | 'valid' | 'none';
+  daysRemaining: number | null;
+  label: string;
+}
+
+export function assessBusinessPermitExpiry(
+  validUntil?: string,
+  lang: 'vi' | 'jp' = 'vi'
+): BusinessPermitExpiryAssessment {
+  const clean = String(validUntil || '').trim();
+  if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    return { status: 'none', daysRemaining: null, label: '' };
+  }
+  const jstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const todayUtc = Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate());
+  const [y, m, d] = clean.split('-').map(Number);
+  const targetUtc = Date.UTC(y, m - 1, d);
+  const diffDays = Math.round((targetUtc - todayUtc) / 86400000);
+
+  if (diffDays < 0) {
+    return {
+      status: 'expired',
+      daysRemaining: diffDays,
+      label:
+        lang === 'jp'
+          ? `⚠️ 営業許可証の有効期限切れ (${clean})`
+          : `⚠️ Giấy phép KD đã hết hạn (${clean})`,
+    };
+  }
+  if (diffDays <= 60) {
+    return {
+      status: 'warning60',
+      daysRemaining: diffDays,
+      label:
+        lang === 'jp'
+          ? `⚠️ 期限間近（あと${diffDays}日 · ${clean}）`
+          : `⚠️ Sắp hết hạn (còn ${diffDays} ngày · ${clean})`,
+    };
+  }
+  return {
+    status: 'valid',
+    daysRemaining: diffDays,
+    label:
+      lang === 'jp'
+        ? `✅ 営業許可証有効（${clean}まで）`
+        : `✅ Còn hiệu lực (đến ${clean})`,
+  };
 }
 
 export function stripPlaceholderExampleValue(raw?: unknown): string {
@@ -858,19 +942,24 @@ export function stripForeignAnnotationsFromJaText(raw?: string): string {
   let s = String(raw || '').trim();
   if (!s) return '';
   const foreignLineOrParenRx =
-    /(?:\r?\n|\s*[（(])[^）)\n]*(?:[\u1000-\u109F]|[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]|chi\s*nhánh|cửa\s*hàng|cơ\s*sở|tỉnh\/?tp|nhật\s*bản|店铺|工作地点|workplace|branch|japan)[^）)\n]*[）)]?\s*$/i;
+    /(?:\r?\n|\s*[（(])[^）)\n]*(?:[\u1000-\u109F\u0900-\u097F]|[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]|chi\s*nhánh|cửa\s*hàng|cơ\s*sở|tỉnh\/?tp|nhật\s*bản|cabang|lokasi|店铺|工作地点|workplace|branch|japan)[^）)\n]*[）)]?\s*$/i;
   // Iteratively peel trailing foreign annotations / second lines
   for (let i = 0; i < 3; i += 1) {
     const next = s.replace(foreignLineOrParenRx, '').trim();
     if (next === s) break;
     s = next;
   }
-  // If multiple lines and line 2 is mostly non-Japanese ASCII/Vietnamese/Myanmar/Chinese annotation, keep line 1
+  // If multiple lines and line 2 is mostly non-Japanese annotation, keep line 1
   const lines = s
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  if (lines.length > 1 && /[àáảãạđ\u1000-\u109F]|chi\s*nhánh|cửa\s*hàng|店铺|workplace/i.test(lines[1])) {
+  if (
+    lines.length > 1 &&
+    /[àáảãạđ\u1000-\u109F\u0900-\u097F]|chi\s*nhánh|cửa\s*hàng|店铺|workplace|lokasi|cabang/i.test(
+      lines[1]
+    )
+  ) {
     return lines[0];
   }
   return s;
@@ -883,21 +972,28 @@ export function hasWrongLanguageLeak(text: string, targetLang: NyukanBilingualLa
     /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(s) ||
     /\b(?:chi nhánh|cửa hàng|tỉnh\/tp|quận|phường|nhật bản|cơ sở)\b/i.test(s);
   const hasMyanmar = /[\u1000-\u109F]/.test(s);
+  const hasNepali = /[\u0900-\u097F]/.test(s);
   const hasKana = /[\u3040-\u30FF]/.test(s);
   const hasHan = /[\u4E00-\u9FFF]/.test(s);
   const hasChineseHints = /店铺|工作地点|营业所|分店|东京都|神奈川县|大阪府/.test(s);
 
   if (targetLang === 'my') {
-    return hasViDiacritics || hasChineseHints || hasHan || hasKana;
+    return hasViDiacritics || hasNepali || hasChineseHints || hasHan || hasKana;
+  }
+  if (targetLang === 'ne') {
+    return hasViDiacritics || hasMyanmar || hasChineseHints || hasHan || hasKana;
+  }
+  if (targetLang === 'id') {
+    return hasViDiacritics || hasMyanmar || hasNepali || hasChineseHints || hasHan || hasKana;
   }
   if (targetLang === 'vi') {
-    return hasMyanmar || hasChineseHints || hasKana;
+    return hasMyanmar || hasNepali || hasChineseHints || hasKana;
   }
   if (targetLang === 'en') {
-    return hasViDiacritics || hasMyanmar || hasHan || hasKana;
+    return hasViDiacritics || hasMyanmar || hasNepali || hasHan || hasKana;
   }
   if (targetLang === 'zh') {
-    return hasViDiacritics || hasMyanmar || hasKana;
+    return hasViDiacritics || hasMyanmar || hasNepali || hasKana;
   }
   return false;
 }
@@ -1048,6 +1144,42 @@ export function translateWorkplaceEntryLocally(
         : aJa
         ? `${normalizedAddrEn}, Nhật Bản`
         : '',
+    };
+  }
+
+  if (targetLang === 'id') {
+    const asciiStore = sJa
+      .replace(/支店|営業所/g, ' Cabang')
+      .replace(/本店/g, ' Pusat')
+      .replace(/店$/g, '')
+      .replace(/[^\x20-\x7E]/g, '')
+      .trim();
+    const asciiAddr = cleanAsciiAddressFragment(
+      prefEn ? `${normalizedAddrEn}, ${prefEn}, Jepang` : `${normalizedAddrEn}, Jepang`
+    );
+    return {
+      storeNameTranslated: sJa ? (asciiStore ? `Cabang / Toko ${asciiStore}` : 'Cabang / Tempat Kerja') : '',
+      addressTranslated: aJa ? asciiAddr : '',
+    };
+  }
+
+  if (targetLang === 'ne') {
+    const asciiStore = sJa
+      .replace(/支店|営業所/g, ' Branch')
+      .replace(/本店/g, ' Main Store')
+      .replace(/店$/g, ' Store')
+      .replace(/[^\x20-\x7E]/g, '')
+      .trim();
+    const asciiAddr = cleanAsciiAddressFragment(
+      prefEn ? `${normalizedAddrEn}, ${prefEn}, Japan` : `${normalizedAddrEn}, Japan`
+    );
+    return {
+      storeNameTranslated: sJa
+        ? asciiStore
+          ? `कार्यस्थल / शाखा (${asciiStore})`
+          : 'कार्यस्थल / शाखा'
+        : '',
+      addressTranslated: aJa ? (asciiAddr ? `जापान (${asciiAddr})` : 'जापान') : '',
     };
   }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Download,
@@ -9,6 +10,7 @@ import {
   FileText,
   Globe,
   Loader2,
+  PenTool,
   Plus,
   Printer,
   RefreshCw,
@@ -20,6 +22,7 @@ import {
 import type {
   Candidate,
   ContractChangeRecord,
+  Form16EmploymentData,
   NyukanBilingualLang,
   NyukanCompanyMaster,
   NyukanTemplateMeta,
@@ -29,6 +32,7 @@ import type {
   WorkplaceLocationEntry,
 } from '../types/crm';
 import {
+  assessBusinessPermitExpiry,
   BILINGUAL_LANG_OPTIONS,
   extractWorkplaceListFromExcelLocal,
   findMatchingCandidateForResignation,
@@ -73,6 +77,20 @@ import {
   type NyukanEigyoPresetId,
 } from '../utils/resignationHelpers';
 import { buildContractChangeEigyoMessage } from '../utils/contractChangeHelpers';
+import {
+  buildForm16PrintModel,
+  computeForm16WageSummary,
+  createDefaultForm16Data,
+  exportForm16Docx,
+  extractEmploymentContractFromDocxLocal,
+  type Form16PrintModel,
+} from '../utils/form16DocxGenerator';
+import {
+  deleteNyukanSignatureDataUrl,
+  loadNyukanSignatureDataUrl,
+  processSignatureImageToTransparentPng,
+  saveNyukanSignatureDataUrl,
+} from '../utils/signatureImageHelper';
 import {
   extractPlainTextFromLocalDocumentFile,
   formatFriendlyAiError,
@@ -304,10 +322,19 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const [includeSubmissionDate, setIncludeSubmissionDate] = useState(false);
   const [printPreviewMode, setPrintPreviewMode] = useState<
-    'none' | '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6'
+    'none' | '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6' | '1-6-form'
   >('none');
   const [unified16Preview, setUnified16Preview] = useState<Unified16BesshiPreviewModel | null>(null);
+  const [form16PrintModel, setForm16PrintModel] = useState<Form16PrintModel | null>(null);
+  const [form16Data, setForm16Data] = useState<Form16EmploymentData>(() =>
+    createDefaultForm16Data({ industry: '', jobCategory: '' }, {}, [])
+  );
+  const [isExtractingContract, setIsExtractingContract] = useState(false);
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
+  const [isProcessingSignature, setIsProcessingSignature] = useState(false);
   const licenseInputRef = useRef<HTMLInputElement | null>(null);
+  const contractInputRef = useRef<HTMLInputElement | null>(null);
+  const signatureInputRef = useRef<HTMLInputElement | null>(null);
   const prevInitKeyRef = useRef<string>('');
 
   useEffect(() => {
@@ -318,6 +345,13 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    loadNyukanSignatureDataUrl()
+      .then((url) => setSignatureDataUrl(url))
+      .catch(() => setSignatureDataUrl(null));
+  }, [isOpen]);
 
   // Sync defaults ONLY when modal opens or target subject changes (never reset on master edits)
   useEffect(() => {
@@ -333,6 +367,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setIncludeSubmissionDate(false);
     setTemplateMetaMap(loadNyukanTemplateMetaMap());
     setPrintPreviewMode('none');
+    setForm16PrintModel(null);
+    setForm16Data(createDefaultForm16Data({ industry: '', jobCategory: '' }, {}, []));
     setCompletedStatusNotice('');
     setEigyoShareText('');
     setEigyoShareEdited(false);
@@ -580,7 +616,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
 
   const defaultEigyoShareText = useMemo(
     () =>
-      mode === '3-1-1-and-1-6' && selectedCcIds.length > 0
+      mode === '3-1-1-and-1-6'
         ? buildContractChangeEigyoMessage({
             companyName: companyFields.companyName,
             peopleNames: targetNamesList,
@@ -591,10 +627,9 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         : buildEigyoResignationShareMessage({
             companyName: companyFields.companyName,
             peopleNames: targetNamesList,
-            resignationDate: mode === '3-1-2' ? terminationDate : changeDate,
-            isChangeNotice: mode === '3-1-1-and-1-6',
-            formTypeLabel:
-              mode === '3-1-2' ? '参考様式第3-1-2号' : '参考様式第3-1-1号・1-6別紙',
+            resignationDate: terminationDate,
+            isChangeNotice: false,
+            formTypeLabel: '参考様式第3-1-2号',
           }),
     [
       companyFields.companyName,
@@ -602,7 +637,6 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       mode,
       terminationDate,
       changeDate,
-      selectedCcIds.length,
       initialContractChanges,
     ]
   );
@@ -881,6 +915,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 businessOwnerName?: string;
                 storeNameJa?: string;
                 addressJa?: string;
+                validUntil?: string;
                 storeNameTranslated?: string;
                 addressTranslated?: string;
               }>;
@@ -898,6 +933,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   businessOwnerName: String(item.businessOwnerName || '').trim(),
                   storeNameJa: sJa,
                   addressJa: aJa,
+                  validUntil: String(item.validUntil || '').trim() || undefined,
                   storeNameTranslated:
                     rawStoreTr && !hasWrongLanguageLeak(rawStoreTr, bilingualLang)
                       ? rawStoreTr
@@ -1256,6 +1292,194 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     }
   };
 
+  const handleUploadSignatureImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsProcessingSignature(true);
+    try {
+      const transparentPng = await processSignatureImageToTransparentPng(file);
+      await saveNyukanSignatureDataUrl(transparentPng);
+      setSignatureDataUrl(transparentPng);
+      onNotify(
+        isJp
+          ? '✅ 署名画像の背景を自動透過して保存しました（1-6本紙・別紙共通）'
+          : '✅ Đã tách nền trong suốt & lưu chữ ký (tự động chèn vào 1-6 & 1-6別紙)',
+        'success'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lỗi xử lý ảnh chữ ký', 'error');
+    } finally {
+      setIsProcessingSignature(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleClearSignatureImage = async () => {
+    await deleteNyukanSignatureDataUrl();
+    setSignatureDataUrl(null);
+    onNotify(
+      isJp ? '署名画像を削除しました' : 'Đã xóa ảnh chữ ký',
+      'info'
+    );
+  };
+
+  const handleUploadExistingContract = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsExtractingContract(true);
+    try {
+      const lower = file.name.toLowerCase();
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+      let localHeuristics: Partial<Form16EmploymentData> = {};
+
+      if (lower.endsWith('.docx')) {
+        const buf = await file.arrayBuffer();
+        const docxExtracted = await extractEmploymentContractFromDocxLocal(buf);
+        localHeuristics = docxExtracted.heuristics;
+        if (docxExtracted.plainText.trim()) {
+          parts.push({ text: `DOCX Content (${file.name}):\n${docxExtracted.plainText}` });
+        }
+      } else if (lower.endsWith('.pdf') || file.type.startsWith('image/')) {
+        const b64 = await readFileAsBase64Data(file);
+        parts.push({
+          inlineData: {
+            mimeType: file.type || (lower.endsWith('.pdf') ? 'application/pdf' : 'image/png'),
+            data: b64,
+          },
+        });
+        const localDoc = await extractPlainTextFromLocalDocumentFile(file).catch(() => null);
+        const txt = typeof localDoc === 'string' ? localDoc : localDoc?.text || '';
+        if (txt.trim()) {
+          parts.push({ text: `Extracted Text (${file.name}):\n${txt}` });
+        }
+      } else {
+        const txt = await file.text().catch(() => '');
+        if (txt.trim()) parts.push({ text: txt });
+      }
+
+      let aiContract: Partial<Form16EmploymentData> & { companyName?: string } = {};
+      if (parts.length > 0) {
+        try {
+          const token = getIdToken ? await getIdToken() : null;
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const resp = await fetch('/api/gemini/extract-employment-contract', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ parts }),
+          });
+          if (resp.ok) {
+            const json = (await resp.json()) as {
+              contract?: Partial<Form16EmploymentData> & { companyName?: string };
+            };
+            if (json.contract) aiContract = json.contract;
+          }
+        } catch (aiErr) {
+          if (Object.keys(localHeuristics).length === 0) {
+            onNotify(formatFriendlyAiError(aiErr, lang), 'info');
+          }
+        }
+      }
+
+      setForm16Data((prev) => {
+        const oldJa = stripForeignAnnotationsFromJaText(
+          aiContract.oldWorkplaceNameJa || prev.oldWorkplaceNameJa
+        );
+        const oldAddrJa = stripForeignAnnotationsFromJaText(
+          aiContract.oldWorkplaceAddressJa || prev.oldWorkplaceAddressJa
+        );
+        const trOld = translateWorkplaceEntryLocally(oldJa, oldAddrJa, bilingualLang);
+        return {
+          ...prev,
+          ...localHeuristics,
+          ...aiContract,
+          oldWorkplaceNameJa: oldJa,
+          oldWorkplaceNameTr: oldJa ? trOld.storeNameTranslated : prev.oldWorkplaceNameTr,
+          oldWorkplaceAddressJa: oldAddrJa,
+          oldWorkplaceAddressTr: oldAddrJa ? trOld.addressTranslated : prev.oldWorkplaceAddressTr,
+          oldWorkplacePhone: aiContract.oldWorkplacePhone || prev.oldWorkplacePhone,
+          allowances:
+            Array.isArray(aiContract.allowances) && aiContract.allowances.length > 0
+              ? aiContract.allowances
+              : prev.allowances,
+          deductions:
+            Array.isArray(aiContract.deductions) && aiContract.deductions.length > 0
+              ? aiContract.deductions
+              : prev.deductions,
+        };
+      });
+
+      if (aiContract.companyName && !companyFields.companyName) {
+        setCompanyFields((prev) => ({ ...prev, companyName: aiContract.companyName }));
+      }
+      onNotify(
+        isJp
+          ? `✅ 既存の雇用条件書「${file.name}」から労働条件・賃金明細を読み込みました`
+          : `✅ Đã đọc dữ liệu từ 雇用条件書 "${file.name}" vào Form 1-6`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(formatFriendlyAiError(err, lang), 'error');
+    } finally {
+      setIsExtractingContract(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSyncForm16WorkplacesFromBesshi = () => {
+    const wp0 = workplaces[0];
+    const wp1 = workplaces[1];
+    setForm16Data((prev) => ({
+      ...prev,
+      oldWorkplaceNameJa: stripForeignAnnotationsFromJaText(wp0?.storeNameJa || prev.oldWorkplaceNameJa),
+      oldWorkplaceNameTr: wp0?.storeNameTranslated || prev.oldWorkplaceNameTr,
+      oldWorkplaceAddressJa: stripForeignAnnotationsFromJaText(wp0?.addressJa || prev.oldWorkplaceAddressJa),
+      oldWorkplaceAddressTr: wp0?.addressTranslated || prev.oldWorkplaceAddressTr,
+      oldWorkplacePhone: wp0?.phone || prev.oldWorkplacePhone,
+      newWorkplaceNameJa: stripForeignAnnotationsFromJaText(
+        wp1?.storeNameJa || wp0?.storeNameJa || prev.newWorkplaceNameJa
+      ),
+      newWorkplaceNameTr: wp1?.storeNameTranslated || wp0?.storeNameTranslated || prev.newWorkplaceNameTr,
+      newWorkplaceAddressJa: stripForeignAnnotationsFromJaText(
+        wp1?.addressJa || wp0?.addressJa || prev.newWorkplaceAddressJa
+      ),
+      newWorkplaceAddressTr: wp1?.addressTranslated || wp0?.addressTranslated || prev.newWorkplaceAddressTr,
+      newWorkplacePhone: wp1?.phone || wp0?.phone || prev.newWorkplacePhone,
+      industryJa: prev.industryJa || person.industry,
+      jobCategoryJa: prev.jobCategoryJa || person.jobCategory,
+      employmentManagerName: prev.employmentManagerName || companyFields.contactPerson || '',
+    }));
+    onNotify(
+      isJp
+        ? '✅ 1-6別紙テーブルの事業所情報を1-6本紙へ反映しました'
+        : '✅ Đã đồng bộ tên/địa chỉ cơ sở từ bảng 1-6別紙 vào Form 1-6',
+      'success'
+    );
+  };
+
+  const handleExportForm16Docx = async () => {
+    setIsExporting(true);
+    try {
+      const effectiveData: Form16EmploymentData = {
+        ...form16Data,
+        createdDate: includeSubmissionDate ? getJstTodayYmd() : form16Data.createdDate || '',
+        industryJa: form16Data.industryJa || person.industry,
+        jobCategoryJa: form16Data.jobCategoryJa || person.jobCategory,
+        signatureImageDataUrl: signatureDataUrl || undefined,
+      };
+      const file = await exportForm16Docx(effectiveData, companyFields, person, bilingualLang);
+      await finalizePostExportActions('参考様式第1-6号（雇用条件書）', changeDate);
+      onNotify(
+        isJp ? `📄 「${file}」(.docx) を出力しました` : `📄 Đã xuất file Word "${file}"`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lỗi xuất file Word 1-6', 'error');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const handleExportExcel16 = async () => {
     setIsExporting(true);
     try {
@@ -1265,7 +1489,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         bilingualLang,
         companyName: companyFields.companyName || '',
         workplaces,
-        submissionDate: selectedSubmissionDate,
+        signatureImageDataUrl: signatureDataUrl || undefined,
       });
       await finalizePostExportActions('参考様式第1-6号別紙（就業場所一覧）', changeDate);
       onNotify(
@@ -1279,7 +1503,9 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     }
   };
 
-  const triggerSafePrint = async (target: '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6') => {
+  const triggerSafePrint = async (
+    target: '3-1-2' | '3-1-2-and-3-4' | '3-1-1' | '1-6' | '1-6-form'
+  ) => {
     if (target === '1-6') {
       try {
         const model = await extractUnified16BesshiPreviewModel({
@@ -1288,12 +1514,26 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
           bilingualLang,
           companyName: companyFields.companyName || '',
           workplaces,
-          submissionDate: selectedSubmissionDate,
+          signatureImageDataUrl: signatureDataUrl || undefined,
         });
         setUnified16Preview(model);
       } catch {
         setUnified16Preview(null);
       }
+    } else if (target === '1-6-form') {
+      const model = buildForm16PrintModel(
+        {
+          ...form16Data,
+          createdDate: includeSubmissionDate ? getJstTodayYmd() : form16Data.createdDate || '',
+          industryJa: form16Data.industryJa || person.industry,
+          jobCategoryJa: form16Data.jobCategoryJa || person.jobCategory,
+          signatureImageDataUrl: signatureDataUrl || undefined,
+        },
+        companyFields,
+        person,
+        bilingualLang
+      );
+      setForm16PrintModel(model);
     }
     setPrintPreviewMode(target);
     document.body.classList.add('nyukan-printing');
@@ -1303,7 +1543,9 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     pageStyle.id = 'nyukan-dynamic-page-style';
     pageStyle.textContent =
       target === '1-6'
-        ? '@page { size: A4 landscape; margin: 7mm 9mm; }'
+        ? '@page { size: A4 portrait; margin: 8mm 10mm; }'
+        : target === '1-6-form'
+        ? '@page { size: A4 portrait; margin: 9mm 11mm; }'
         : '@page { size: A4 portrait; margin: 10mm 12mm; }';
     document.head.appendChild(pageStyle);
 
@@ -2209,6 +2451,21 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Expiry Alert Summary Banner */}
+                  {workplaces.some((wp) => {
+                    const st = assessBusinessPermitExpiry(wp.validUntil, lang).status;
+                    return st === 'expired' || st === 'warning60';
+                  }) && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+                      <div>
+                        {isJp
+                          ? '営業許可証の有効期限切れ、または60日以内に期限を迎える店舗があります（赤/黄バッジを確認してください）。'
+                          : 'Có cơ sở có Giấy phép kinh doanh đã hết hạn hoặc sắp hết hạn trong vòng 60 ngày (xem cột Hạn phép bên dưới).'}
+                      </div>
+                    </div>
+                  )}
+
                   {workplaces.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-emerald-300 bg-white p-5 text-center text-[#64748B]">
                       {isJp
@@ -2225,113 +2482,847 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                             <th className="border-b px-2 py-1.5">事業所の名称（母国語対訳）</th>
                             <th className="border-b px-2 py-1.5">所在地（日本語）</th>
                             <th className="border-b px-2 py-1.5">所在地（母国語対訳）</th>
-                            <th className="border-b px-2 py-1.5 w-32">連絡先（電話番号）</th>
+                            <th className="border-b px-2 py-1.5 w-28">連絡先（電話番号）</th>
+                            <th className="border-b px-2 py-1.5 w-36">
+                              {isJp ? '許可証 有効期限' : 'Hạn 営業許可証'}
+                            </th>
                             <th className="border-b px-2 py-1.5 w-8"></th>
                           </tr>
                         </thead>
                         <tbody className="divide-y">
-                          {workplaces.map((wp, idx) => (
-                            <tr key={wp.id}>
-                              <td className="px-2 py-1.5 text-[#64748B]">{idx + 1}</td>
-                              <td className="px-1.5 py-1">
-                                <input
-                                  type="text"
-                                  value={wp.storeNameJa}
-                                  onChange={(e) =>
-                                    setWorkplaces((prev) =>
-                                      prev.map((row) =>
-                                        row.id === wp.id
-                                          ? { ...row, storeNameJa: e.target.value }
-                                          : row
+                          {workplaces.map((wp, idx) => {
+                            const permitStatus = assessBusinessPermitExpiry(wp.validUntil, lang);
+                            return (
+                              <tr key={wp.id}>
+                                <td className="px-2 py-1.5 text-[#64748B] tabular-nums">{idx + 1}</td>
+                                <td className="px-1.5 py-1">
+                                  <input
+                                    type="text"
+                                    value={wp.storeNameJa}
+                                    onChange={(e) =>
+                                      setWorkplaces((prev) =>
+                                        prev.map((row) =>
+                                          row.id === wp.id
+                                            ? { ...row, storeNameJa: e.target.value }
+                                            : row
+                                        )
                                       )
-                                    )
-                                  }
-                                  className="w-full rounded border border-[#CBD5E1] px-2 py-1"
-                                />
-                              </td>
-                              <td className="px-1.5 py-1">
-                                <input
-                                  type="text"
-                                  value={wp.storeNameTranslated}
-                                  onChange={(e) =>
-                                    setWorkplaces((prev) =>
-                                      prev.map((row) =>
-                                        row.id === wp.id
-                                          ? { ...row, storeNameTranslated: e.target.value }
-                                          : row
+                                    }
+                                    className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1">
+                                  <input
+                                    type="text"
+                                    value={wp.storeNameTranslated}
+                                    onChange={(e) =>
+                                      setWorkplaces((prev) =>
+                                        prev.map((row) =>
+                                          row.id === wp.id
+                                            ? { ...row, storeNameTranslated: e.target.value }
+                                            : row
+                                        )
                                       )
-                                    )
-                                  }
-                                  className="w-full rounded border border-[#CBD5E1] px-2 py-1"
-                                />
-                              </td>
-                              <td className="px-1.5 py-1">
-                                <input
-                                  type="text"
-                                  value={wp.addressJa}
-                                  onChange={(e) =>
-                                    setWorkplaces((prev) =>
-                                      prev.map((row) =>
-                                        row.id === wp.id
-                                          ? { ...row, addressJa: e.target.value }
-                                          : row
+                                    }
+                                    className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1">
+                                  <input
+                                    type="text"
+                                    value={wp.addressJa}
+                                    onChange={(e) =>
+                                      setWorkplaces((prev) =>
+                                        prev.map((row) =>
+                                          row.id === wp.id
+                                            ? { ...row, addressJa: e.target.value }
+                                            : row
+                                        )
                                       )
-                                    )
-                                  }
-                                  className="w-full rounded border border-[#CBD5E1] px-2 py-1"
-                                />
-                              </td>
-                              <td className="px-1.5 py-1">
-                                <input
-                                  type="text"
-                                  value={wp.addressTranslated}
-                                  onChange={(e) =>
-                                    setWorkplaces((prev) =>
-                                      prev.map((row) =>
-                                        row.id === wp.id
-                                          ? { ...row, addressTranslated: e.target.value }
-                                          : row
+                                    }
+                                    className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1">
+                                  <input
+                                    type="text"
+                                    value={wp.addressTranslated}
+                                    onChange={(e) =>
+                                      setWorkplaces((prev) =>
+                                        prev.map((row) =>
+                                          row.id === wp.id
+                                            ? { ...row, addressTranslated: e.target.value }
+                                            : row
+                                        )
                                       )
-                                    )
-                                  }
-                                  className="w-full rounded border border-[#CBD5E1] px-2 py-1"
-                                />
-                              </td>
-                              <td className="px-1.5 py-1">
-                                <input
-                                  type="text"
-                                  value={wp.phone || ''}
-                                  placeholder={isJp ? '空欄可（手書き用）' : 'Để trống / tự điền'}
-                                  onChange={(e) =>
-                                    setWorkplaces((prev) =>
-                                      prev.map((row) =>
-                                        row.id === wp.id
-                                          ? { ...row, phone: e.target.value }
-                                          : row
+                                    }
+                                    className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1">
+                                  <input
+                                    type="text"
+                                    value={wp.phone || ''}
+                                    placeholder={isJp ? '空欄可（手書き用）' : 'Để trống / tự điền'}
+                                    onChange={(e) =>
+                                      setWorkplaces((prev) =>
+                                        prev.map((row) =>
+                                          row.id === wp.id
+                                            ? { ...row, phone: e.target.value }
+                                            : row
+                                        )
                                       )
-                                    )
-                                  }
-                                  className="w-full rounded border border-[#CBD5E1] px-2 py-1 font-mono text-[10px]"
-                                />
-                              </td>
-                              <td className="px-1.5 py-1 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setWorkplaces((prev) => prev.filter((row) => row.id !== wp.id))
-                                  }
-                                  className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
+                                    }
+                                    className="w-full rounded border border-[#CBD5E1] px-2 py-1 font-mono text-[10px]"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1 space-y-1">
+                                  <input
+                                    type="date"
+                                    value={wp.validUntil || ''}
+                                    onChange={(e) =>
+                                      setWorkplaces((prev) =>
+                                        prev.map((row) =>
+                                          row.id === wp.id
+                                            ? { ...row, validUntil: e.target.value || undefined }
+                                            : row
+                                        )
+                                      )
+                                    }
+                                    className="w-full rounded border border-[#CBD5E1] px-1.5 py-0.5 text-[10px] tabular-nums"
+                                  />
+                                  {permitStatus.status !== 'none' && (
+                                    <div
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        permitStatus.status === 'expired'
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : permitStatus.status === 'warning60'
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {permitStatus.label}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-1.5 py-1 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setWorkplaces((prev) => prev.filter((row) => row.id !== wp.id))
+                                    }
+                                    className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
                   )}
                 </div>
+
+                {/* Transparent Signature Image Uploader (shared for Form 1-6 DOCX, 1-6別紙 XLSX & PDF) */}
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <PenTool className="h-4 w-4 text-indigo-700" aria-hidden="true" />
+                      <div>
+                        <h4 className="font-bold text-indigo-950">
+                          ✍️ {isJp ? '署名画像アップロード（自動背景透過 PNG · 任意）' : 'Tải ảnh chữ ký ứng viên (Tự động tách nền trong suốt · Tùy chọn)'}
+                        </h4>
+                        <p className="text-[11px] text-indigo-800">
+                          {isJp
+                            ? '白い紙に書いた署名写真を読み込むと背景を自動透過し、参考様式第1-6号（Word/PDF）および1-6別紙（Excel/PDF）の署名欄へ自動挿入します。'
+                            : 'Tải ảnh chữ ký viết tay trên giấy trắng: hệ thống tự xóa nền trắng thành PNG trong suốt (<150KB) và tự chèn vào 1-6 雇用条件書 & 1-6別紙.'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={signatureInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleUploadSignatureImage(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isProcessingSignature}
+                        onClick={() => signatureInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {isProcessingSignature ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {isJp ? '署名画像を読込' : 'Tải ảnh chữ ký'}
+                      </button>
+                      {signatureDataUrl && (
+                        <>
+                          <div className="rounded border border-indigo-200 bg-white px-2 py-0.5">
+                            <img
+                              src={signatureDataUrl}
+                              alt="Signature preview"
+                              className="h-8 max-w-[130px] object-contain"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleClearSignatureImage()}
+                            className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          >
+                            {isJp ? '削除' : 'Xóa'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Official Form 1-6 (雇用条件書・対訳版 & 別紙1 賃金の支払) */}
+                {(() => {
+                  const wageSummary = computeForm16WageSummary(form16Data);
+                  return (
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/30 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="font-bold text-[#0F172A]">
+                            📄 参考様式第1-6号（雇用条件書・就業場所追加/変更 対訳版 &amp; 別紙1賃金）
+                          </h4>
+                          <p className="text-[11px] text-[#64748B]">
+                            {isJp
+                              ? '店舗1件の追加/変更時に使用。既存の雇用条件書(.docx/.pdf/画像)を読み込み、新店舗や変更条件を入力してWord(.docx)/PDFを出力できます。'
+                              : 'Dùng khi thêm mới hoặc đổi 1 nơi làm việc. Có thể đọc file 雇用条件書 cũ (.docx/.pdf/ảnh) rồi xuất Form 1-6 (.docx) & PDF chuẩn Nyukan (không có 別紙2).'}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            ref={contractInputRef}
+                            type="file"
+                            accept=".docx,.pdf,image/*"
+                            onChange={(e) => void handleUploadExistingContract(e)}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            disabled={isExtractingContract}
+                            onClick={() => contractInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            {isExtractingContract ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            {isJp ? '既存雇用条件書を読込 (.docx/.pdf)' : 'Đọc 雇用条件書 cũ (.docx/.pdf)'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleSyncForm16WorkplacesFromBesshi}
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-blue-900 hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            📥 {isJp ? '1-6別紙から店舗反映' : 'Lấy địa điểm từ 1-6別紙'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Mode A vs Mode B Selector */}
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-white p-2.5">
+                        <span className="font-semibold text-[#475569]">
+                          Ⅱ．就業の場所パターン:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm16Data((prev) => ({ ...prev, workplaceMode: 'add_store' }))
+                          }
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                            form16Data.workplaceMode === 'add_store'
+                              ? 'border-blue-600 bg-blue-50 text-blue-900'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          ➕ {isJp ? 'Mode A: 事業所の追加（旧店舗維持＋新店舗を追加）' : 'Mode A: Thêm cơ sở mới (giữ cũ + thêm mới ở cột 変更の範囲)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm16Data((prev) => ({ ...prev, workplaceMode: 'change_store' }))
+                          }
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                            form16Data.workplaceMode === 'change_store'
+                              ? 'border-blue-600 bg-blue-50 text-blue-900'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          🔄 {isJp ? 'Mode B: 事業所の変更（新店舗へ切替・変更の可能性なし）' : 'Mode B: Chuyển sang cơ sở mới (☑ 変更の可能性なし)'}
+                        </button>
+                      </div>
+
+                      {/* Left & Right Workplaces Editor */}
+                      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                        {form16Data.workplaceMode === 'add_store' && (
+                          <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                            <div className="font-bold text-slate-800">
+                              🏢 現在の事業所（直接雇用・左側）
+                            </div>
+                            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                              <input
+                                type="text"
+                                placeholder="事業所名（日本語）"
+                                value={form16Data.oldWorkplaceNameJa}
+                                onChange={(e) =>
+                                  setForm16Data((p) => ({ ...p, oldWorkplaceNameJa: e.target.value }))
+                                }
+                                className="rounded border border-[#CBD5E1] px-2 py-1"
+                              />
+                              <input
+                                type="text"
+                                placeholder="事業所名（対訳）"
+                                value={form16Data.oldWorkplaceNameTr || ''}
+                                onChange={(e) =>
+                                  setForm16Data((p) => ({ ...p, oldWorkplaceNameTr: e.target.value }))
+                                }
+                                className="rounded border border-[#CBD5E1] px-2 py-1"
+                              />
+                              <input
+                                type="text"
+                                placeholder="所在地（日本語）"
+                                value={form16Data.oldWorkplaceAddressJa}
+                                onChange={(e) =>
+                                  setForm16Data((p) => ({ ...p, oldWorkplaceAddressJa: e.target.value }))
+                                }
+                                className="rounded border border-[#CBD5E1] px-2 py-1"
+                              />
+                              <input
+                                type="text"
+                                placeholder="所在地（対訳）"
+                                value={form16Data.oldWorkplaceAddressTr || ''}
+                                onChange={(e) =>
+                                  setForm16Data((p) => ({ ...p, oldWorkplaceAddressTr: e.target.value }))
+                                }
+                                className="rounded border border-[#CBD5E1] px-2 py-1"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              placeholder="連絡先 TEL（任意）"
+                              value={form16Data.oldWorkplacePhone || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, oldWorkplacePhone: e.target.value }))
+                              }
+                              className="w-full rounded border border-[#CBD5E1] px-2 py-1 font-mono text-[10px]"
+                            />
+                          </div>
+                        )}
+
+                        <div
+                          className={`rounded-lg border border-blue-200 bg-white p-3 space-y-2 ${
+                            form16Data.workplaceMode === 'change_store' ? 'lg:col-span-2' : ''
+                          }`}
+                        >
+                          <div className="font-bold text-blue-900">
+                            {form16Data.workplaceMode === 'add_store'
+                              ? '➕ 追加する新事業所（変更の範囲・右側）'
+                              : '🔄 変更後の新事業所（直接雇用・左側 ／ 右側は ☑ 変更の可能性なし）'}
+                          </div>
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            <input
+                              type="text"
+                              placeholder="新事業所名（日本語）"
+                              value={form16Data.newWorkplaceNameJa}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, newWorkplaceNameJa: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="新事業所名（対訳）"
+                              value={form16Data.newWorkplaceNameTr || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, newWorkplaceNameTr: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="新所在地（日本語）"
+                              value={form16Data.newWorkplaceAddressJa}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, newWorkplaceAddressJa: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="新所在地（対訳）"
+                              value={form16Data.newWorkplaceAddressTr || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, newWorkplaceAddressTr: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] px-2 py-1"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="新店舗 連絡先 TEL（任意）"
+                            value={form16Data.newWorkplacePhone || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, newWorkplacePhone: e.target.value }))
+                            }
+                            className="w-full rounded border border-[#CBD5E1] px-2 py-1 font-mono text-[10px]"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Sections I, III, IV-VI Checkboxes */}
+                      <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-3">
+                        <div>
+                          <label className="mb-0.5 block font-semibold text-[#475569]">
+                            Ⅰ．雇用期間
+                          </label>
+                          <select
+                            value={form16Data.contractPeriodType}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({
+                                ...p,
+                                contractPeriodType: e.target.value as 'fixed' | 'indefinite',
+                              }))
+                            }
+                            className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                          >
+                            <option value="fixed">期間の定めあり</option>
+                            <option value="indefinite">期間の定めなし</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="mb-0.5 block font-semibold text-[#475569]">
+                            契約開始日
+                          </label>
+                          <input
+                            type="date"
+                            value={form16Data.contractStartDate || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, contractStartDate: e.target.value }))
+                            }
+                            className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-0.5 block font-semibold text-[#475569]">
+                            契約満了日
+                          </label>
+                          <input
+                            type="date"
+                            value={form16Data.contractEndDate || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, contractEndDate: e.target.value }))
+                            }
+                            className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="mb-0.5 block font-semibold text-[#475569]">
+                            Ⅲ．従事すべき業務の内容（詳細・任意）
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="例：外食業全般（店舗における接客・調理・衛生管理業務）"
+                            value={form16Data.jobDetailJa || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, jobDetailJa: e.target.value }))
+                            }
+                            className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3 flex flex-wrap items-center gap-4 border-t pt-2">
+                          <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={form16Data.hoursChanged}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, hoursChanged: e.target.checked }))
+                              }
+                              className="accent-blue-600"
+                            />
+                            Ⅳ．労働時間等 変更あり
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={form16Data.holidaysChanged}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, holidaysChanged: e.target.checked }))
+                              }
+                              className="accent-blue-600"
+                            />
+                            Ⅴ．休日 変更あり
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={form16Data.leaveChanged}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, leaveChanged: e.target.checked }))
+                              }
+                              className="accent-blue-600"
+                            />
+                            Ⅵ．休暇 変更あり
+                          </label>
+                        </div>
+
+                        {form16Data.hoursChanged && (
+                          <div className="sm:col-span-3 grid grid-cols-2 gap-2 rounded bg-slate-50 p-2 sm:grid-cols-4">
+                            <input
+                              type="text"
+                              placeholder="始業 (09:00)"
+                              value={form16Data.workStartTime || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, workStartTime: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="終業 (18:00)"
+                              value={form16Data.workEndTime || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, workEndTime: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="休憩 (60分)"
+                              value={form16Data.breakMinutes || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, breakMinutes: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="シフト/残業備考"
+                              value={form16Data.shiftNoteJa || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, shiftNoteJa: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                          </div>
+                        )}
+
+                        {form16Data.holidaysChanged && (
+                          <div className="sm:col-span-3 grid grid-cols-1 gap-2 rounded bg-slate-50 p-2 sm:grid-cols-2">
+                            <input
+                              type="text"
+                              placeholder="所定休日（例：週休2日制・シフト表による）"
+                              value={form16Data.regularHolidaysJa || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, regularHolidaysJa: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                            <input
+                              type="text"
+                              placeholder="年間休日日数（例：105）"
+                              value={form16Data.annualHolidaysDays || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, annualHolidaysDays: e.target.value }))
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                          </div>
+                        )}
+
+                        {form16Data.leaveChanged && (
+                          <div className="sm:col-span-3 rounded bg-slate-50 p-2">
+                            <input
+                              type="text"
+                              placeholder="年次有給休暇等（例：6か月継続勤務で10日付与）"
+                              value={form16Data.annualPaidLeaveNoteJa || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({ ...p, annualPaidLeaveNoteJa: e.target.value }))
+                              }
+                              className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 別紙1 Wage & Deductions Calculator */}
+                      <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-[#0F172A]">
+                            💴 Ⅶ．賃金 &amp; 別紙１（賃金の支払 · 自動計算）
+                          </span>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold tabular-nums">
+                            <span className="rounded bg-blue-50 px-2 py-0.5 text-blue-900">
+                              総支給(3=1+2): {wageSummary.grossPay.toLocaleString('ja-JP')}円
+                            </span>
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-800">
+                              控除計(4): {wageSummary.deductionsTotal.toLocaleString('ja-JP')}円
+                            </span>
+                            <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-800">
+                              手取り(3-4): {wageSummary.netPay.toLocaleString('ja-JP')}円
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div>
+                            <label className="mb-0.5 block font-semibold text-[#475569]">基本給形態</label>
+                            <select
+                              value={form16Data.baseWageType}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({
+                                  ...p,
+                                  baseWageType: e.target.value as 'monthly' | 'daily' | 'hourly',
+                                }))
+                              }
+                              className="w-full rounded border border-[#CBD5E1] px-2 py-1"
+                            >
+                              <option value="monthly">月給</option>
+                              <option value="daily">日給</option>
+                              <option value="hourly">時給</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block font-semibold text-[#475569]">1. 基本賃金(円)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={form16Data.baseWageAmount || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({
+                                  ...p,
+                                  baseWageAmount: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-full rounded border border-[#CBD5E1] px-2 py-1 tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block font-semibold text-[#475569]">固定残業時間(h)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={form16Data.fixedOvertimeHours || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({
+                                  ...p,
+                                  fixedOvertimeHours: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-full rounded border border-[#CBD5E1] px-2 py-1 tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block font-semibold text-[#475569]">固定残業代(円)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={form16Data.fixedOvertimeAmount || ''}
+                              onChange={(e) =>
+                                setForm16Data((p) => ({
+                                  ...p,
+                                  fixedOvertimeAmount: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="w-full rounded border border-[#CBD5E1] px-2 py-1 tabular-nums"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="space-y-1.5 rounded border border-slate-200 p-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-700">2. 諸手当</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm16Data((p) => ({
+                                    ...p,
+                                    allowances: [
+                                      ...p.allowances,
+                                      { id: `al_${Date.now()}`, name: '', amount: 0 },
+                                    ],
+                                  }))
+                                }
+                                className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-slate-50 cursor-pointer"
+                              >
+                                ＋ 手当追加
+                              </button>
+                            </div>
+                            {form16Data.allowances.map((al) => (
+                              <div key={al.id} className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  placeholder="手当名 (通勤/住宅等)"
+                                  value={al.name}
+                                  onChange={(e) =>
+                                    setForm16Data((p) => ({
+                                      ...p,
+                                      allowances: p.allowances.map((x) =>
+                                        x.id === al.id ? { ...x, name: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  className="flex-1 rounded border border-[#CBD5E1] px-2 py-0.5"
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  placeholder="金額"
+                                  value={al.amount || ''}
+                                  onChange={(e) =>
+                                    setForm16Data((p) => ({
+                                      ...p,
+                                      allowances: p.allowances.map((x) =>
+                                        x.id === al.id
+                                          ? { ...x, amount: Math.max(0, Number(e.target.value) || 0) }
+                                          : x
+                                      ),
+                                    }))
+                                  }
+                                  className="w-24 rounded border border-[#CBD5E1] px-2 py-0.5 tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setForm16Data((p) => ({
+                                      ...p,
+                                      allowances: p.allowances.filter((x) => x.id !== al.id),
+                                    }))
+                                  }
+                                  className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="space-y-1.5 rounded border border-slate-200 p-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-700">4. 控除項目</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm16Data((p) => ({
+                                    ...p,
+                                    deductions: [
+                                      ...p.deductions,
+                                      { id: `de_${Date.now()}`, name: '', amount: 0 },
+                                    ],
+                                  }))
+                                }
+                                className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-slate-50 cursor-pointer"
+                              >
+                                ＋ 控除追加
+                              </button>
+                            </div>
+                            {form16Data.deductions.map((de) => (
+                              <div key={de.id} className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  placeholder="控除名 (家賃/社保等)"
+                                  value={de.name}
+                                  onChange={(e) =>
+                                    setForm16Data((p) => ({
+                                      ...p,
+                                      deductions: p.deductions.map((x) =>
+                                        x.id === de.id ? { ...x, name: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  className="flex-1 rounded border border-[#CBD5E1] px-2 py-0.5"
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  placeholder="金額"
+                                  value={de.amount || ''}
+                                  onChange={(e) =>
+                                    setForm16Data((p) => ({
+                                      ...p,
+                                      deductions: p.deductions.map((x) =>
+                                        x.id === de.id
+                                          ? { ...x, amount: Math.max(0, Number(e.target.value) || 0) }
+                                          : x
+                                      ),
+                                    }))
+                                  }
+                                  className="w-24 rounded border border-[#CBD5E1] px-2 py-0.5 tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setForm16Data((p) => ({
+                                      ...p,
+                                      deductions: p.deductions.filter((x) => x.id !== de.id),
+                                    }))
+                                  }
+                                  className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <input
+                            type="text"
+                            placeholder="締切日 (例: 月末)"
+                            value={form16Data.wageClosingDay || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, wageClosingDay: e.target.value }))
+                            }
+                            className="rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                          <input
+                            type="text"
+                            placeholder="支払日 (例: 翌月10日)"
+                            value={form16Data.wagePaymentDay || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, wagePaymentDay: e.target.value }))
+                            }
+                            className="rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                          <input
+                            type="text"
+                            placeholder="支払方法 (銀行振込)"
+                            value={form16Data.wagePaymentMethod || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, wagePaymentMethod: e.target.value }))
+                            }
+                            className="rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                          <input
+                            type="text"
+                            placeholder="雇用労務責任者氏名"
+                            value={form16Data.employmentManagerName || ''}
+                            onChange={(e) =>
+                              setForm16Data((p) => ({ ...p, employmentManagerName: e.target.value }))
+                            }
+                            className="rounded border border-[#CBD5E1] px-2 py-1"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -2551,24 +3542,46 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   setEigyoShareText(defaultEigyoShareText);
                   setActiveEigyoPreset(defaultEigyoPresetId);
                 }}
-                presets={[
-                  { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
-                  { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
-                  { id: 'nyukan_change', label: '🏢 事業所変更' },
-                  { id: 'nyukan_urgent', label: '⚡ 至急・早め対応依頼' },
-                ]}
+                presets={
+                  mode === '3-1-1-and-1-6'
+                    ? [
+                        { id: 'nyukan_change', label: '📝 契約変更届（1名・標準）' },
+                        { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
+                        { id: 'nyukan_urgent', label: '⚡ 至急・期限案内' },
+                      ]
+                    : [
+                        { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
+                        { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
+                        { id: 'nyukan_change', label: '🏢 事業所変更' },
+                        { id: 'nyukan_urgent', label: '⚡ 至急・早め対応依頼' },
+                      ]
+                }
                 activePresetId={activeEigyoPreset}
                 onSelectPreset={(presetId) => {
                   const typedId = presetId as NyukanEigyoPresetId;
                   setActiveEigyoPreset(typedId);
                   setEigyoShareEdited(true);
+                  if (mode === '3-1-1-and-1-6') {
+                    const ccMode =
+                      typedId === 'nyukan_urgent'
+                        ? 'cc_urgent'
+                        : typedId === 'nyukan_batch'
+                        ? 'cc_batch'
+                        : 'cc_std';
+                    const nextMsg = buildContractChangeEigyoMessage({
+                      companyName: companyFields.companyName,
+                      peopleNames: targetNamesList,
+                      changeDate,
+                      procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
+                      mode: ccMode,
+                    });
+                    setEigyoShareText(nextMsg);
+                    return;
+                  }
                   const nextMsg = buildNyukanEigyoPresetMessage(typedId, {
                     companyName: companyFields.companyName,
                     peopleNames: targetNamesList,
-                    formTypeLabel:
-                      mode === '3-1-2'
-                        ? '参考様式第3-1-2号'
-                        : '参考様式第3-1-1号・1-6別紙',
+                    formTypeLabel: '参考様式第3-1-2号',
                     currentText: eigyoShareText,
                   });
                   setEigyoShareText(nextMsg);
@@ -2581,7 +3594,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   formTypeLabel:
                     mode === '3-1-2'
                       ? '参考様式第3-1-2号・第3-4号'
-                      : '参考様式第3-1-1号・1-6別紙',
+                      : '参考様式第3-1-1号・1-6・1-6別紙',
                 }}
                 lang={lang}
                 rows={6}
@@ -2711,6 +3724,23 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   📥 3-1-1号 (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void triggerSafePrint('1-6-form')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-white px-3 py-2 font-semibold text-blue-900 hover:bg-blue-50 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                  🖨️ PDF/印刷 (1-6 雇用条件書)
+                </button>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => void handleExportForm16Docx()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-3 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  📥 1-6 雇用条件書 (.docx)
                 </button>
                 <button
                   type="button"
@@ -3028,9 +4058,17 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                   key={ci}
                                   colSpan={cell.colSpan}
                                   rowSpan={cell.rowSpan}
-                                  className="border-0 px-1 pt-2 pb-1 text-left font-semibold whitespace-pre-wrap"
+                                  className="border-0 px-1 pt-2 pb-1 text-left font-semibold whitespace-pre-wrap align-middle"
                                 >
-                                  {cell.text}
+                                  {cell.text ? (
+                                    cell.text
+                                  ) : ci > 0 && signatureDataUrl ? (
+                                    <img
+                                      src={signatureDataUrl}
+                                      alt="Signature"
+                                      className="h-10 max-w-[160px] object-contain"
+                                    />
+                                  ) : null}
                                 </td>
                               );
                             }
@@ -3057,6 +4095,400 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {printPreviewMode === '1-6-form' && form16PrintModel && (
+              <div className="space-y-3 text-[10px] leading-snug text-black">
+                <div className="flex items-start justify-between border-b-2 border-black pb-2">
+                  <span className="font-bold text-[11px]">参考様式第１－６号</span>
+                  <div className="text-center">
+                    <h1 className="text-base font-bold tracking-widest">雇　用　条　件　書</h1>
+                    <p className="text-[9.5px] text-slate-700">{form16PrintModel.dict.docTitle}</p>
+                  </div>
+                  <span className="text-[10px] font-medium tabular-nums">
+                    {form16PrintModel.createdDateText}
+                  </span>
+                </div>
+
+                <table className="w-full table-fixed border-collapse border border-black">
+                  <tbody>
+                    <tr>
+                      <td className="w-[26%] border border-black bg-slate-100 p-1.5 font-bold">
+                        特定技能外国人氏名（殿）
+                        <div className="text-[8.5px] font-normal text-slate-600">
+                          {form16PrintModel.dict.workerLabel}
+                        </div>
+                      </td>
+                      <td className="border border-black p-1.5 text-[11px] font-bold">
+                        {form16PrintModel.workerName || '\u00A0'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-100 p-1.5 font-bold">
+                        特定技能所属機関（事業主）
+                        <div className="text-[8.5px] font-normal text-slate-600">
+                          {form16PrintModel.dict.employerLabel}
+                        </div>
+                      </td>
+                      <td className="border border-black p-1.5">
+                        <div className="font-bold">{form16PrintModel.companyName || '\u00A0'}</div>
+                        {(form16PrintModel.companyAddressLine || form16PrintModel.companyPhone) && (
+                          <div className="text-[9px]">
+                            {form16PrintModel.companyAddressLine}{' '}
+                            {form16PrintModel.companyPhone ? `TEL: ${form16PrintModel.companyPhone}` : ''}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <table className="w-full table-fixed border-collapse border border-black">
+                  <tbody>
+                    <tr>
+                      <td className="w-[26%] border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅰ．雇用期間
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec1}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>{form16PrintModel.contractPeriodJa}</div>
+                        <div className="text-[8.5px] text-slate-600">{form16PrintModel.contractPeriodTr}</div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-blue-50 p-1.5 font-bold align-top">
+                        Ⅱ．就業の場所
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec2}</div>
+                        <div className="mt-1 text-[8.5px] font-bold text-blue-900">
+                          {form16PrintModel.workplaceMode === 'add_store'
+                            ? `[事業所の追加 / ${form16PrintModel.dict.addedWorkplaceTag}]`
+                            : `[事業所の変更 / ${form16PrintModel.dict.changedWorkplaceTag}]`}
+                        </div>
+                      </td>
+                      <td className="w-[37%] border border-black p-1.5 align-top space-y-1">
+                        <div className="font-bold text-[9px]">
+                          （雇入れ直後 / 直接雇用）{' '}
+                          <span className="font-normal text-slate-600">
+                            ({form16PrintModel.dict.directEmployment})
+                          </span>
+                        </div>
+                        <div>
+                          <div className="font-semibold">
+                            事業所名：{form16PrintModel.leftWorkplace.nameJa || '\u00A0'}
+                          </div>
+                          {form16PrintModel.leftWorkplace.nameTr && (
+                            <div className="text-[8.5px] text-slate-600">
+                              {form16PrintModel.dict.storeName}: {form16PrintModel.leftWorkplace.nameTr}
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <div>所在地：{form16PrintModel.leftWorkplace.addrJa || '\u00A0'}</div>
+                          {form16PrintModel.leftWorkplace.addrTr && (
+                            <div className="text-[8.5px] text-slate-600">
+                              {form16PrintModel.dict.address}: {form16PrintModel.leftWorkplace.addrTr}
+                            </div>
+                          )}
+                        </div>
+                        {form16PrintModel.leftWorkplace.phone && (
+                          <div className="text-[9px]">
+                            連絡先：{form16PrintModel.leftWorkplace.phone}
+                          </div>
+                        )}
+                      </td>
+                      <td className="w-[37%] border border-black p-1.5 align-top space-y-1">
+                        <div className="font-bold text-[9px]">
+                          （変更の範囲）{' '}
+                          <span className="font-normal text-slate-600">
+                            ({form16PrintModel.dict.changeScope})
+                          </span>
+                        </div>
+                        {form16PrintModel.rightWorkplace.noChangeChecked ? (
+                          <div>
+                            <div className="font-bold">☑ 変更の可能性なし</div>
+                            <div className="text-[8.5px] text-slate-600">
+                              {form16PrintModel.dict.noScopeChange}
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div>
+                              <div className="font-semibold">
+                                事業所名：{form16PrintModel.rightWorkplace.nameJa || '\u00A0'}
+                              </div>
+                              {form16PrintModel.rightWorkplace.nameTr && (
+                                <div className="text-[8.5px] text-slate-600">
+                                  {form16PrintModel.dict.storeName}: {form16PrintModel.rightWorkplace.nameTr}
+                                </div>
+                              )}
+                            </div>
+                            <div>
+                              <div>所在地：{form16PrintModel.rightWorkplace.addrJa || '\u00A0'}</div>
+                              {form16PrintModel.rightWorkplace.addrTr && (
+                                <div className="text-[8.5px] text-slate-600">
+                                  {form16PrintModel.dict.address}: {form16PrintModel.rightWorkplace.addrTr}
+                                </div>
+                              )}
+                            </div>
+                            {form16PrintModel.rightWorkplace.phone && (
+                              <div className="text-[9px]">
+                                連絡先：{form16PrintModel.rightWorkplace.phone}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅲ．従事すべき業務の内容
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec3}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div className="font-semibold">{form16PrintModel.jobSummaryJa || '\u00A0'}</div>
+                        {form16PrintModel.jobDetailJa && <div>{form16PrintModel.jobDetailJa}</div>}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅳ．労働時間等
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec4}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>
+                          {form16PrintModel.hoursChanged
+                            ? `☐ 変更なし　☑ 変更あり（${form16PrintModel.hoursDetailJa}）`
+                            : '☑ 変更なし（現行雇用条件のとおり）　☐ 変更あり'}
+                        </div>
+                        <div className="text-[8.5px] text-slate-600">
+                          {form16PrintModel.hoursChanged ? form16PrintModel.dict.hasChange : form16PrintModel.dict.noChange}
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅴ．休日
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec5}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>
+                          {form16PrintModel.holidaysChanged
+                            ? `☐ 変更なし　☑ 変更あり（${form16PrintModel.holidaysDetailJa}）`
+                            : '☑ 変更なし（現行雇用条件のとおり）　☐ 変更あり'}
+                        </div>
+                        <div className="text-[8.5px] text-slate-600">
+                          {form16PrintModel.holidaysChanged ? form16PrintModel.dict.hasChange : form16PrintModel.dict.noChange}
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅵ．休暇
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec6}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>
+                          {form16PrintModel.leaveChanged
+                            ? `☐ 変更なし　☑ 変更あり（${form16PrintModel.leaveDetailJa}）`
+                            : '☑ 変更なし（現行雇用条件のとおり）　☐ 変更あり'}
+                        </div>
+                        <div className="text-[8.5px] text-slate-600">
+                          {form16PrintModel.leaveChanged ? form16PrintModel.dict.hasChange : form16PrintModel.dict.noChange}
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅶ．賃金
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec7}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>
+                          {form16PrintModel.baseWageLabelJa}：
+                          {form16PrintModel.wageSummary.baseWageAmount > 0
+                            ? `${form16PrintModel.wageSummary.baseWageAmount.toLocaleString('ja-JP')} 円`
+                            : '別紙１記載'}
+                          　／　詳細は別紙１（賃金の支払）のとおり
+                        </div>
+                        {form16PrintModel.wageClosingLineJa && (
+                          <div>{form16PrintModel.wageClosingLineJa}</div>
+                        )}
+                        <div className="text-[8.5px] text-slate-600">
+                          {form16PrintModel.dict.wageDetailSeeBesshi1}
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅷ．退職に関する事項
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec8}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>自己都合退職の手続：退職する少なくとも30日前までに届け出ること。定年・解雇は就業規則による。</div>
+                        <div className="text-[8.5px] text-slate-600">{form16PrintModel.dict.retirementNote}</div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-black bg-slate-50 p-1.5 font-bold">
+                        Ⅸ．その他
+                        <div className="text-[8.5px] font-normal text-slate-600">{form16PrintModel.dict.sec9}</div>
+                      </td>
+                      <td colSpan={2} className="border border-black p-1.5">
+                        <div>{form16PrintModel.socialInsuranceLineJa}</div>
+                        {form16PrintModel.employerManagerLine && (
+                          <div>雇用労務責任者：{form16PrintModel.employerManagerLine}</div>
+                        )}
+                        <div className="text-[8.5px] text-slate-600">{form16PrintModel.dict.otherNote}</div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div className="border border-black p-2.5 space-y-1.5">
+                  <div className="text-[9.5px]">
+                    以上の雇用条件について説明を受け、十分に理解した上で同意しました。
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <span className="font-bold">受取人（署名）：</span>
+                      <span className="text-[9px] text-slate-600">
+                        {form16PrintModel.dict.recipientSign}
+                      </span>
+                    </div>
+                    {form16PrintModel.signatureImageDataUrl && (
+                      <img
+                        src={form16PrintModel.signatureImageDataUrl}
+                        alt="Worker Signature"
+                        className="h-11 max-w-[170px] object-contain"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Page 2: 別紙1（賃金の支払） ONLY */}
+                <div className="break-before-page space-y-3 pt-2">
+                  <div className="text-center border-b-2 border-black pb-1.5">
+                    <h2 className="text-sm font-bold">別紙１（賃金の支払）</h2>
+                    <p className="text-[9.5px] text-slate-700">{form16PrintModel.dict.besshi1Title}</p>
+                  </div>
+                  <table className="w-full table-fixed border-collapse border border-black">
+                    <tbody>
+                      <tr>
+                        <td className="w-[36%] border border-black bg-slate-50 p-1.5 font-bold">
+                          {form16PrintModel.baseWageLabelJa}
+                          <div className="text-[8.5px] font-normal text-slate-600">
+                            {form16PrintModel.dict.baseSalary}
+                          </div>
+                        </td>
+                        <td className="w-[42%] border border-black p-1.5">基本給（所定労働時間分）</td>
+                        <td className="w-[22%] border border-black p-1.5 text-right font-bold tabular-nums">
+                          {form16PrintModel.wageSummary.baseWageAmount.toLocaleString('ja-JP')} 円
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black bg-slate-50 p-1.5 font-bold align-top">
+                          2. 諸手当の額及び計算方法
+                          <div className="text-[8.5px] font-normal text-slate-600">
+                            {form16PrintModel.dict.allowancesHeader}
+                          </div>
+                        </td>
+                        <td colSpan={2} className="border border-black p-0">
+                          <table className="w-full border-collapse">
+                            <tbody>
+                              {form16PrintModel.allowances.map((a) => (
+                                <tr key={a.id} className="border-b border-slate-300 last:border-b-0">
+                                  <td className="w-[65%] p-1.5">{a.name || '手当'}</td>
+                                  <td className="w-[35%] p-1.5 text-right tabular-nums">
+                                    {a.amount.toLocaleString('ja-JP')} 円
+                                  </td>
+                                </tr>
+                              ))}
+                              {(form16PrintModel.fixedOvertimeHours > 0 ||
+                                form16PrintModel.wageSummary.fixedOvertimePay > 0) && (
+                                <tr className="border-t border-slate-300">
+                                  <td className="w-[65%] p-1.5">
+                                    固定残業代（{form16PrintModel.fixedOvertimeHours}時間分）
+                                  </td>
+                                  <td className="w-[35%] p-1.5 text-right tabular-nums">
+                                    {form16PrintModel.wageSummary.fixedOvertimePay.toLocaleString('ja-JP')} 円
+                                  </td>
+                                </tr>
+                              )}
+                              {form16PrintModel.allowances.length === 0 &&
+                                form16PrintModel.fixedOvertimeHours === 0 &&
+                                form16PrintModel.wageSummary.fixedOvertimePay === 0 && (
+                                  <tr>
+                                    <td className="p-1.5">（該当なし / なし）</td>
+                                    <td className="p-1.5 text-right tabular-nums">0 円</td>
+                                  </tr>
+                                )}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                      <tr className="bg-blue-50">
+                        <td colSpan={2} className="border border-black p-1.5 font-bold">
+                          3. 毎月支払われる賃金総額（１＋２）
+                          <div className="text-[8.5px] font-normal text-blue-900">
+                            {form16PrintModel.dict.grossTotal}
+                          </div>
+                        </td>
+                        <td className="border border-black p-1.5 text-right font-bold text-[11px] tabular-nums">
+                          {form16PrintModel.wageSummary.grossPay.toLocaleString('ja-JP')} 円
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black bg-slate-50 p-1.5 font-bold align-top">
+                          4. 賃金支払時に控除する項目
+                          <div className="text-[8.5px] font-normal text-slate-600">
+                            {form16PrintModel.dict.deductionsHeader}
+                          </div>
+                        </td>
+                        <td colSpan={2} className="border border-black p-0">
+                          <table className="w-full border-collapse">
+                            <tbody>
+                              {form16PrintModel.deductions.length > 0 ? (
+                                form16PrintModel.deductions.map((d) => (
+                                  <tr key={d.id} className="border-b border-slate-300 last:border-b-0">
+                                    <td className="w-[65%] p-1.5">{d.name || '控除項目'}</td>
+                                    <td className="w-[35%] p-1.5 text-right tabular-nums">
+                                      {d.amount.toLocaleString('ja-JP')} 円
+                                    </td>
+                                  </tr>
+                                ))
+                              ) : (
+                                <tr>
+                                  <td className="p-1.5">所得税・社会保険料等</td>
+                                  <td className="p-1.5 text-right tabular-nums">0 円</td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                      <tr className="bg-slate-50">
+                        <td colSpan={2} className="border border-black p-1.5 font-bold">
+                          控除合計（４）
+                        </td>
+                        <td className="border border-black p-1.5 text-right font-bold tabular-nums">
+                          {form16PrintModel.wageSummary.deductionsTotal.toLocaleString('ja-JP')} 円
+                        </td>
+                      </tr>
+                      <tr className="bg-emerald-50">
+                        <td colSpan={2} className="border border-black p-1.5 font-bold">
+                          手取り支給額（３－４）
+                          <div className="text-[8.5px] font-normal text-emerald-900">
+                            {form16PrintModel.dict.netPayLabel}
+                          </div>
+                        </td>
+                        <td className="border border-black p-1.5 text-right font-bold text-[12px] text-emerald-900 tabular-nums">
+                          {form16PrintModel.wageSummary.netPay.toLocaleString('ja-JP')} 円
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>,

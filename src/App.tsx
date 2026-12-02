@@ -34,6 +34,7 @@ import { HomePage } from './components/HomePage';
 import { GeminiChatbotDrawer } from './components/GeminiChatbotDrawer';
 import { ResignationTab } from './components/ResignationTab';
 import { ContractChangeTab } from './components/ContractChangeTab';
+import { WeeklyFollowupTab } from './components/WeeklyFollowupTab';
 import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
@@ -89,6 +90,7 @@ import type {
   ResignationRecord,
   RirekishoDraft,
   SavedRirekishoRecord,
+  WeeklyFollowupRecord,
 } from './types/crm';
 import {
   auditCandidatesNationalities,
@@ -212,6 +214,11 @@ import {
   isKyujinSalaryMissing,
   normalizeManualKyujinSalaryInput,
 } from './utils/salaryParser';
+import {
+  computeWeeklyFollowupScheduleStatus,
+  convertWeeklyFollowupToResignation,
+  normalizeWeeklyFollowupDates,
+} from './utils/weeklyFollowupHelpers';
 
 const MESSENGER_WEBHOOK_URL = 'https://fb-crm.ai.studio/api/webhooks/messenger';
 const FB_PAGE_LINK_STORAGE_KEY = 'tokutei_fb_page_link_v1';
@@ -310,6 +317,21 @@ function readFallbackContractChanges(): ContractChangeRecord[] {
   return [];
 }
 
+function readFallbackWeeklyFollowups(): WeeklyFollowupRecord[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.WEEKLY_FOLLOWUPS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => normalizeWeeklyFollowupDates(item));
+      }
+    }
+  } catch {
+    // ignore storage parse errors
+  }
+  return [];
+}
+
 function readFallbackDailyFocus(): DailyFocusCompletionMap {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.DAILY_FOCUS);
@@ -361,6 +383,9 @@ export default function App() {
   );
   const [contractChanges, setContractChanges] = useState<ContractChangeRecord[]>(() =>
     readFallbackContractChanges()
+  );
+  const [weeklyFollowups, setWeeklyFollowups] = useState<WeeklyFollowupRecord[]>(() =>
+    readFallbackWeeklyFollowups()
   );
   const [nyukanCompanyMasters, setNyukanCompanyMasters] = useState<NyukanCompanyMaster[]>(() =>
     readFallbackNyukanCompanies()
@@ -1907,6 +1932,87 @@ export default function App() {
     [showToast, uiLang]
   );
 
+  // ==========================================================================
+  // WEEKLY FOLLOW-UP (週1回フォロー連絡) HANDLERS
+  // ==========================================================================
+  const handleSaveWeeklyFollowups = useCallback((nextRecords: WeeklyFollowupRecord[]) => {
+    setWeeklyFollowups(nextRecords.map((item) => normalizeWeeklyFollowupDates(item)));
+  }, []);
+
+  const handleSaveSingleWeeklyFollowup = useCallback(
+    (record: WeeklyFollowupRecord, isNew = false) => {
+      const normalized = normalizeWeeklyFollowupDates({
+        ...record,
+        updatedAt: new Date().toISOString(),
+      });
+      setWeeklyFollowups((prev) =>
+        isNew
+          ? [normalized, ...prev]
+          : prev.map((item) => (item.id === normalized.id ? normalized : item))
+      );
+    },
+    []
+  );
+
+  const handleDeleteWeeklyFollowup = useCallback(
+    (record: WeeklyFollowupRecord) => {
+      setWeeklyFollowups((prev) => prev.filter((item) => item.id !== record.id));
+      showToast(
+        uiLang === 'jp'
+          ? `🗑️ 週次フォロー対象者を削除しました: ${record.fullName}`
+          : `🗑️ Đã xóa khỏi danh sách hỏi thăm tuần: ${record.fullName}`
+      );
+    },
+    [showToast, uiLang]
+  );
+
+  const handleTransferWeeklyToResignation = useCallback(
+    (record: WeeklyFollowupRecord, resignationDate: string) => {
+      const converted = normalizeAndAutoComputeResignationDates(
+        convertWeeklyFollowupToResignation(record, resignationDate)
+      );
+      setResignations((prev) => {
+        const existingIdx = prev.findIndex(
+          (r) =>
+            r.id === converted.id ||
+            (r.fullName.trim().toLowerCase() === converted.fullName.trim().toLowerCase() &&
+              r.previousCompany.trim().toLowerCase() ===
+                converted.previousCompany.trim().toLowerCase())
+        );
+        if (existingIdx >= 0) {
+          const existing = prev[existingIdx];
+          const updatedExisting = applyManualProtectionOnResignationSave(existing, {
+            ...existing,
+            ...converted,
+            id: existing.id,
+          });
+          const next = [...prev];
+          next[existingIdx] = updatedExisting;
+          return next;
+        }
+        return [converted, ...prev];
+      });
+      setWeeklyFollowups((prev) =>
+        prev.map((w) =>
+          w.id === record.id
+            ? {
+                ...w,
+                reactionStatus: 'resigning_excluded',
+                transferredResignationId: converted.id,
+                updatedAt: new Date().toISOString(),
+              }
+            : w
+        )
+      );
+      showToast(
+        uiLang === 'jp'
+          ? `✅ 「${record.fullName}」さんを退職者管理へ移行しました（14日以内の入管届出期限を自動設定）`
+          : `✅ Đã chuyển "${record.fullName}" sang Quản lý nghỉ việc (tự đặt hạn 14 ngày Nyukan)`
+      );
+    },
+    [showToast, uiLang]
+  );
+
   const handleTestMessengerWebhook = useCallback(async () => {
     setIsTestingWebhook(true);
     try {
@@ -2048,6 +2154,7 @@ export default function App() {
           ptPartners?: PtPartner[];
           resignations?: ResignationRecord[];
           contractChanges?: ContractChangeRecord[];
+          weeklyFollowups?: WeeklyFollowupRecord[];
           nyukanCompanyMasters?: NyukanCompanyMaster[];
           nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
           pendingWebhookCandidates?: Candidate[];
@@ -2231,6 +2338,32 @@ export default function App() {
           });
         }
 
+        if (
+          data.storageMode === 'cloudsql' &&
+          Array.isArray(data.weeklyFollowups) &&
+          data.weeklyFollowups.length > 0
+        ) {
+          setWeeklyFollowups((prev) => {
+            const prevMap = new Map(prev.map((item) => [item.id, item]));
+            const incomingIds = new Set<string>();
+            const merged = data.weeklyFollowups!.map((incoming) => {
+              incomingIds.add(incoming.id);
+              const existing = prevMap.get(incoming.id);
+              if (existing) {
+                const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+                const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+                if (existingTs > incomingTs) return existing;
+              }
+              return normalizeWeeklyFollowupDates(incoming);
+            });
+            const localOnly = prev.filter((item) => !incomingIds.has(item.id));
+            const combined = [...localOnly, ...merged];
+            if (JSON.stringify(prev) === JSON.stringify(combined)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return combined;
+          });
+        }
+
         if (!silent) {
           await fetchWebhookStatus(token);
           showToast('Đã đồng bộ dữ liệu mới nhất từ hệ thống & Messenger');
@@ -2281,6 +2414,7 @@ export default function App() {
           ptPartners?: PtPartner[];
           resignations?: ResignationRecord[];
           contractChanges?: ContractChangeRecord[];
+          weeklyFollowups?: WeeklyFollowupRecord[];
           nyukanCompanyMasters?: NyukanCompanyMaster[];
           nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
           pendingWebhookCandidates?: Candidate[];
@@ -2344,6 +2478,11 @@ export default function App() {
               data.contractChanges.map((c) => normalizeAndAutoComputeContractChangeDates(c))
             );
           }
+          if (Array.isArray(data.weeklyFollowups) && data.weeklyFollowups.length > 0) {
+            setWeeklyFollowups(
+              data.weeklyFollowups.map((w) => normalizeWeeklyFollowupDates(w))
+            );
+          }
           if (Array.isArray(data.nyukanCompanyMasters) && data.nyukanCompanyMasters.length > 0) {
             setNyukanCompanyMasters(cleanCompanyMastersList(data.nyukanCompanyMasters));
           }
@@ -2360,6 +2499,7 @@ export default function App() {
           const seedPt = readFallbackPtPartners();
           const seedResignations = readFallbackResignations();
           const seedContractChanges = readFallbackContractChanges();
+          const seedWeeklyFollowups = readFallbackWeeklyFollowups();
           const seedNyukanCompanies = cleanCompanyMastersList(readFallbackNyukanCompanies());
           const seedNyukanSupportOrgs = readFallbackNyukanSupportOrgs();
 
@@ -2370,6 +2510,7 @@ export default function App() {
           setPtPartners(seedPt);
           setResignations(seedResignations);
           setContractChanges(seedContractChanges);
+          setWeeklyFollowups(seedWeeklyFollowups);
           setNyukanCompanyMasters(seedNyukanCompanies);
           setNyukanSupportOrgs(seedNyukanSupportOrgs);
 
@@ -2386,6 +2527,7 @@ export default function App() {
               ptPartners: seedPt,
               resignations: seedResignations,
               contractChanges: seedContractChanges,
+              weeklyFollowups: seedWeeklyFollowups,
               nyukanCompanyMasters: seedNyukanCompanies,
               nyukanSupportOrgs: seedNyukanSupportOrgs,
             }),
@@ -2451,6 +2593,7 @@ export default function App() {
             ptPartners,
             resignations,
             contractChanges,
+            weeklyFollowups,
             nyukanCompanyMasters,
             nyukanSupportOrgs,
           }),
@@ -2475,6 +2618,7 @@ export default function App() {
     ptPartners,
     resignations,
     contractChanges,
+    weeklyFollowups,
     nyukanCompanyMasters,
     nyukanSupportOrgs,
   ]);
@@ -2565,6 +2709,10 @@ export default function App() {
   useEffect(() => {
     persistJsonWithQuotaCheck(STORAGE_KEYS.CONTRACT_CHANGES, contractChanges);
   }, [contractChanges]);
+
+  useEffect(() => {
+    persistJsonWithQuotaCheck(STORAGE_KEYS.WEEKLY_FOLLOWUPS, weeklyFollowups);
+  }, [weeklyFollowups]);
 
   useEffect(() => {
     persistJsonWithQuotaCheck(STORAGE_KEYS.NYUKAN_COMPANIES, nyukanCompanyMasters);
@@ -3469,6 +3617,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             nationality: normalizeResignationNationality(r.nationality),
           })),
           contractChanges,
+          weeklyFollowups,
           nyukanCompanyMasters,
           nyukanSupportOrgs,
         }),
@@ -3494,6 +3643,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         ptPartners,
         resignations,
         contractChanges,
+        weeklyFollowups,
         nyukanCompanyMasters,
         nyukanSupportOrgs,
       };
@@ -3667,6 +3817,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         setContractChanges(
           (parsed as { contractChanges: ContractChangeRecord[] }).contractChanges.map((item) =>
             normalizeAndAutoComputeContractChangeDates(item)
+          )
+        );
+      }
+
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { weeklyFollowups?: unknown[] }).weeklyFollowups)
+      ) {
+        setWeeklyFollowups(
+          (parsed as { weeklyFollowups: WeeklyFollowupRecord[] }).weeklyFollowups.map((item) =>
+            normalizeWeeklyFollowupDates(item)
           )
         );
       }
@@ -3959,6 +4121,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           assessment.urgency === 'overdue' || assessment.urgency === 'urgent3'
       ),
     [contractChangeAlerts]
+  );
+
+  const weeklyFollowupUrgentCount = useMemo(
+    () =>
+      weeklyFollowups.filter(
+        (item) => computeWeeklyFollowupScheduleStatus(item).kind === 'overdue_or_today'
+      ).length,
+    [weeklyFollowups, periodicScanTick]
   );
 
   const urgentContractChangeSignature = useMemo(
@@ -8182,6 +8352,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       ? `${t.tabs.contractChangeMobile} (${urgentContractChangeAlerts.length}⚠ / ${contractChanges.length})`
                       : `${t.tabs.contractChangeMobile} (${contractChanges.length})`,
                 },
+                {
+                  id: 'weekly_followup',
+                  label:
+                    weeklyFollowupUrgentCount > 0
+                      ? `${t.tabs.weeklyFollowupMobile} (${weeklyFollowupUrgentCount}🔴 / ${weeklyFollowups.length})`
+                      : `${t.tabs.weeklyFollowupMobile} (${weeklyFollowups.length})`,
+                },
                 { id: 'pt', label: `${t.tabs.pt} (${ptPartners.length})` },
                 { id: 'kyujin', label: `${t.tabs.kyujin} (${kyujinStats.totalCompanies})` },
                 { id: 'report', label: t.tabs.report },
@@ -8259,6 +8436,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         ? `${contractChangeAlerts.length} ${t.urgentShort} / ${contractChanges.length}`
                         : `${contractChanges.length}`,
                     urgentCount: urgentContractChangeAlerts.length,
+                  },
+                  {
+                    id: 'weekly_followup',
+                    label: t.tabs.weeklyFollowup,
+                    count:
+                      weeklyFollowupUrgentCount > 0
+                        ? `${weeklyFollowupUrgentCount} ${t.urgentShort} / ${weeklyFollowups.length}`
+                        : `${weeklyFollowups.length}`,
+                    urgentCount: weeklyFollowupUrgentCount,
                   },
                   { id: 'pt', label: t.tabs.pt, count: `${ptPartners.length}` },
                   { id: 'kyujin', label: t.tabs.kyujin, count: `${kyujinStats.totalCompanies}` },
@@ -10017,6 +10203,22 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 onSyncCalendarBulk={handleBulkSyncContractChangesCalendar}
                 syncingCalendarIds={syncingContractChangeCalIds}
                 isBulkCalendarSyncing={isBulkSyncingContractChangesCal}
+                onNotify={(msg) => showToast(msg)}
+              />
+            )}
+
+            {/* WEEKLY FOLLOW-UP TAB (週1回フォロー連絡) */}
+            {activeTab === 'weekly_followup' && (
+              <WeeklyFollowupTab
+                lang={uiLang}
+                records={weeklyFollowups}
+                candidates={allPeopleCombined}
+                getIdToken={getFirebaseIdToken}
+                onSaveRecords={handleSaveWeeklyFollowups}
+                onSaveSingleRecord={handleSaveSingleWeeklyFollowup}
+                onDeleteRecord={handleDeleteWeeklyFollowup}
+                onOpenCandidateProfile={(cand) => setDrawerCandidateId(cand.id)}
+                onTransferToResignation={handleTransferWeeklyToResignation}
                 onNotify={(msg) => showToast(msg)}
               />
             )}

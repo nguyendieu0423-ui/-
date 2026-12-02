@@ -12,6 +12,7 @@ export type MainTabId =
   | 'proposed'
   | 'resignation'
   | 'contract_change'
+  | 'weekly_followup'
   | 'pt'
   | 'kyujin'
   | 'report';
@@ -328,7 +329,7 @@ export interface NyukanTemplateMeta {
   sizeBytes: number;
 }
 
-export type NyukanBilingualLang = 'vi' | 'my' | 'en' | 'zh';
+export type NyukanBilingualLang = 'vi' | 'my' | 'ne' | 'id' | 'zh' | 'en';
 
 export interface WorkplaceLocationEntry {
   id: string;
@@ -338,6 +339,120 @@ export interface WorkplaceLocationEntry {
   storeNameTranslated: string; // 翻訳後事業所名
   addressTranslated: string; // 翻訳後所在地
   phone?: string; // 連絡先（電話番号）
+  validUntil?: string; // 営業許可証 有効期間 (YYYY-MM-DD)
+  permitMediaId?: string; // IndexedDB key for optional compressed permit image
+}
+
+export type Form16WorkplaceMode = 'add_store' | 'change_store';
+
+export interface Form16SalaryComponent {
+  id: string;
+  name: string;
+  labelJa?: string;
+  amount: number;
+}
+
+export interface Form16EmploymentData {
+  workplaceMode: Form16WorkplaceMode;
+  createdDate?: string; // Blank by default (  年  月  日)
+  // I. Employment Period
+  periodChanged?: boolean;
+  contractPeriodType?: 'fixed' | 'indefinite';
+  contractStartDate?: string;
+  contractEndDate?: string;
+  contractRenewalNote?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  renewalRule?: string;
+  // II. Workplaces
+  oldWorkplaceNameJa: string;
+  oldWorkplaceAddressJa: string;
+  oldWorkplacePhone?: string;
+  oldWorkplaceNameTr?: string;
+  oldWorkplaceAddressTr?: string;
+  newWorkplaceNameJa: string;
+  newWorkplaceAddressJa: string;
+  newWorkplacePhone?: string;
+  newWorkplaceNameTr?: string;
+  newWorkplaceAddressTr?: string;
+  // III. Work Content
+  jobChanged?: boolean;
+  industryJa: string;
+  jobCategoryJa: string;
+  jobDetailJa: string;
+  // IV. Working hours
+  hoursChanged: boolean;
+  workStartTime?: string;
+  workEndTime?: string;
+  breakMinutes?: string;
+  hasShiftOrFlex?: boolean;
+  shiftNoteJa?: string;
+  hasOvertime?: boolean;
+  overtimeNoteJa?: string;
+  // V. Holidays
+  holidaysChanged: boolean;
+  regularHolidaysJa?: string;
+  annualHolidaysDays?: string;
+  // VI. Leave
+  leaveChanged: boolean;
+  annualPaidLeaveNoteJa?: string;
+  otherLeaveNoteJa?: string;
+  // VII & 別紙1. Wages
+  wagesChanged?: boolean;
+  baseWageType?: 'monthly' | 'daily' | 'hourly';
+  baseWageAmount: number;
+  allowances: Form16SalaryComponent[];
+  fixedOvertimeHours?: number;
+  fixedOvertimeAmount?: number;
+  deductions: Form16SalaryComponent[];
+  wageClosingDay?: string;
+  wagePaymentDay?: string;
+  wagePaymentMethod?: string;
+  // VIII & IX
+  retirementChanged?: boolean;
+  retirementAgeNote?: string;
+  socialInsuranceChanged?: boolean;
+  socialInsuranceNote?: string;
+  employmentManagerName?: string;
+  employmentManagerTitle?: string;
+  signatureImageDataUrl?: string;
+}
+
+export type WeeklyFollowupWeekday = '火曜' | '水曜' | '木曜' | '金曜' | '未設定';
+
+export type WeeklyFollowupReaction =
+  | 'good'
+  | 'needs_followup'
+  | 'needs_interview'
+  | 'resigning_excluded';
+
+export interface WeeklyFollowupRecord {
+  id: string;
+  managementCode?: string;
+  fullName: string;
+  nationality?: string;
+  gender?: string;
+  birthDate?: string;
+  address?: string;
+  residenceCardNumber?: string;
+  visaStatus?: string;
+  visaExpiry?: string;
+  companyName?: string;
+  workplaceName?: string;
+  industry?: string;
+  phone?: string;
+  fbName?: string;
+  weekdaySchedule: WeeklyFollowupWeekday;
+  lastContactDate?: string; // YYYY-MM-DD
+  nextScheduledDate?: string; // YYYY-MM-DD (lastContactDate + 7 days)
+  topicIndex: 0 | 1 | 2 | 3;
+  reactionStatus: WeeklyFollowupReaction;
+  memo?: string;
+  linkedCandidateId?: string;
+  hasFrontCardImage?: boolean;
+  hasBackCardImage?: boolean;
+  transferredResignationId?: string;
+  updatedAt?: string;
 }
 
 export type DailyFocusCompletionMap = Record<string, boolean>;

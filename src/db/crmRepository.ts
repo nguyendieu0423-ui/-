@@ -29,6 +29,7 @@ import type {
   PtPartner,
   RegisteredSupportOrgMaster,
   ResignationRecord,
+  WeeklyFollowupRecord,
 } from '../types/crm.ts';
 
 const NYUKAN_MASTERS_RECORD_ID = '__crm_nyukan_masters__';
@@ -37,6 +38,7 @@ interface NyukanMastersPayload {
   nyukanCompanyMasters?: NyukanCompanyMaster[];
   nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
   contractChanges?: ContractChangeRecord[];
+  weeklyFollowups?: WeeklyFollowupRecord[];
 }
 
 export interface MessengerExtractedProfile {
@@ -55,6 +57,7 @@ export interface CrmSnapshot {
   ptPartners: PtPartner[];
   resignations?: ResignationRecord[];
   contractChanges?: ContractChangeRecord[];
+  weeklyFollowups?: WeeklyFollowupRecord[];
   nyukanCompanyMasters?: NyukanCompanyMaster[];
   nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
 }
@@ -101,6 +104,7 @@ export async function loadUserCrmData(userId: number): Promise<
     let nyukanCompanyMasters: NyukanCompanyMaster[] | undefined;
     let nyukanSupportOrgs: RegisteredSupportOrgMaster[] | undefined;
     let contractChanges: ContractChangeRecord[] | undefined;
+    let weeklyFollowups: WeeklyFollowupRecord[] | undefined;
 
     for (const r of ptRows) {
       if (r.recordId === NYUKAN_MASTERS_RECORD_ID) {
@@ -114,6 +118,9 @@ export async function loadUserCrmData(userId: number): Promise<
         if (Array.isArray(masterPayload.contractChanges)) {
           contractChanges = masterPayload.contractChanges;
         }
+        if (Array.isArray(masterPayload.weeklyFollowups)) {
+          weeklyFollowups = masterPayload.weeklyFollowups;
+        }
       } else {
         filteredPtPartners.push(r.payload);
       }
@@ -126,6 +133,7 @@ export async function loadUserCrmData(userId: number): Promise<
       ptPartners: filteredPtPartners,
       resignations: resigRows.map((r) => r.payload),
       contractChanges,
+      weeklyFollowups,
       nyukanCompanyMasters,
       nyukanSupportOrgs,
       hasExistingData:
@@ -134,6 +142,7 @@ export async function loadUserCrmData(userId: number): Promise<
         filteredPtPartners.length > 0 ||
         resigRows.length > 0 ||
         (Array.isArray(contractChanges) && contractChanges.length > 0) ||
+        (Array.isArray(weeklyFollowups) && weeklyFollowups.length > 0) ||
         (Array.isArray(nyukanCompanyMasters) && nyukanCompanyMasters.length > 0),
     };
   } catch (error) {
@@ -158,7 +167,8 @@ export async function saveUserCrmSnapshot(
       if (
         !Array.isArray(snapshot.nyukanCompanyMasters) ||
         !Array.isArray(snapshot.nyukanSupportOrgs) ||
-        !Array.isArray(snapshot.contractChanges)
+        !Array.isArray(snapshot.contractChanges) ||
+        !Array.isArray(snapshot.weeklyFollowups)
       ) {
         const existingMasterRows = await tx
           .select()
@@ -255,6 +265,9 @@ export async function saveUserCrmSnapshot(
       const contractChangeList = Array.isArray(snapshot.contractChanges)
         ? snapshot.contractChanges
         : existingMastersPayload?.contractChanges;
+      const weeklyFollowupList = Array.isArray(snapshot.weeklyFollowups)
+        ? snapshot.weeklyFollowups
+        : existingMastersPayload?.weeklyFollowups;
 
       const ptInsertRows = realPtPartners.map((p) => ({
         userId,
@@ -266,7 +279,8 @@ export async function saveUserCrmSnapshot(
       if (
         Array.isArray(mastersCompanyList) ||
         Array.isArray(mastersSupportList) ||
-        Array.isArray(contractChangeList)
+        Array.isArray(contractChangeList) ||
+        Array.isArray(weeklyFollowupList)
       ) {
         ptInsertRows.push({
           userId,
@@ -276,6 +290,7 @@ export async function saveUserCrmSnapshot(
             nyukanCompanyMasters: mastersCompanyList,
             nyukanSupportOrgs: mastersSupportList,
             contractChanges: contractChangeList,
+            weeklyFollowups: weeklyFollowupList,
           } as unknown as PtPartner,
         });
       }

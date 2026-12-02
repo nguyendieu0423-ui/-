@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import type {
@@ -11,6 +12,7 @@ import type {
 import { STORAGE_KEYS } from '../data/seedData';
 import {
   BILINGUAL_LANG_OPTIONS,
+  getSignatureBilingualLabel,
   sanitizePostalCode,
   stripForeignAnnotationsFromJaText,
   stripPlaceholderExampleValue,
@@ -20,6 +22,10 @@ import {
   sanitizeResidenceCardNumber,
   toSeirekiParts,
 } from './resignationHelpers';
+import {
+  extractBase64FromDataUrl,
+  getPngDimensionsFromDataUrl,
+} from './signatureImageHelper';
 
 const IDB_NAME = 'tokutei_crm_nyukan_tpl_idb';
 const IDB_VERSION = 1;
@@ -122,6 +128,7 @@ export interface Nyukan16BesshiFormData {
   companyName: string;
   workplaces: WorkplaceLocationEntry[];
   submissionDate?: string;
+  signatureImageDataUrl?: string;
 }
 
 // ============================================================================
@@ -337,6 +344,7 @@ export interface ExcelCellPatch {
   r: number; // 0-indexed
   c: number; // 0-indexed
   value: string;
+  allowEmpty?: boolean;
 }
 
 function buildMergeResolver(ws: XLSX.WorkSheet): (r: number, c: number) => { r: number; c: number } {
@@ -428,6 +436,7 @@ function findValueTargetAnchor(
 export interface OfficialTemplateApplyOptions {
   hideRows1BasedBySheet?: Record<string, number[]>;
   landscapeFitOnePage?: boolean;
+  pageOrientation?: 'portrait' | 'landscape';
   fitToHeight?: number;
 }
 
@@ -473,6 +482,7 @@ export interface PatchInputData {
   company?: Partial<NyukanCompanyMaster>;
   supportOrg?: Partial<RegisteredSupportOrgMaster>;
   workplaces?: WorkplaceLocationEntry[];
+  bilingualLang?: NyukanBilingualLang;
 }
 
 interface InternalPatchResult {
@@ -512,12 +522,12 @@ function computeLabelBasedPatchesWithPlan(
   const hideRows1BasedBySheet: Record<string, number[]> = {};
   const besshiMetaBySheet: InternalPatchResult['besshiMetaBySheet'] = {};
 
-  const pushPatch = (sheetName: string, r: number, c: number, value: string) => {
-    if (!value) return;
+  const pushPatch = (sheetName: string, r: number, c: number, value: string, allowEmpty = false) => {
+    if (!value && !allowEmpty) return;
     const key = `${sheetName}::${r}::${c}`;
     if (usedTargets.has(key)) return;
     usedTargets.add(key);
-    patches.push({ sheetName, r, c, value });
+    patches.push({ sheetName, r, c, value, allowEmpty });
   };
 
   const patchDateTarget = (
@@ -814,9 +824,9 @@ function computeLabelBasedPatchesWithPlan(
         else if (/^Ｂ\s*措置内容/.test(rowJoined)) form34Branch = 'action';
       }
 
-      // Bottom creation/submission date row: "年  月  日" on R117 (3-1-2), R67 (3-1-1), R120 (3-4), or 1-6別紙
-      // Leave BLANK by default unless data.submissionDate is explicitly provided
-      const explicitSubDate = String(data.submissionDate || '').trim();
+      // Bottom creation/submission date row: "年  月  日" on R117 (3-1-2), R67 (3-1-1), R120 (3-4)
+      // Leave BLANK by default unless data.submissionDate is explicitly provided (skip 確認年月日 on 1-6-besshi)
+      const explicitSubDate = formType === '1-6-besshi' ? '' : String(data.submissionDate || '').trim();
       if (explicitSubDate) {
         if (/^年$/.test(readCellText(ws, r, 24)) && /^月$/.test(readCellText(ws, r, 28)) && /^日$/.test(readCellText(ws, r, 32))) {
           const subParts = toSeirekiParts(explicitSubDate);
@@ -826,7 +836,6 @@ function computeLabelBasedPatchesWithPlan(
             pushPatch(sheetName, r, 30, subParts.day);
           }
         } else if (r > 15 && /\b年\b/.test(rowJoined) && /\b月\b/.test(rowJoined) && /\b日\b/.test(rowJoined)) {
-          // Generic 年 / 月 / 日 signature row for 1-6別紙 or custom templates
           let yrUnitC = -1;
           let moUnitC = -1;
           let dyUnitC = -1;
@@ -858,7 +867,29 @@ function computeLabelBasedPatchesWithPlan(
         if (!rawCellText) continue;
         const cellText = stripLeadingItemNumber(rawCellText);
 
-        // Top/bottom submission/confirmation date (届出日 / 作成年月日 / 確認年月日) — leave BLANK unless explicitly provided
+        // On 1-6別紙, explicitly remove 確認年月日 and enrich 特定技能外国人署名 with native label
+        if (formType === '1-6-besshi') {
+          if (/確認年月日/.test(rawCellText)) {
+            pushPatch(sheetName, r, c, '', true);
+            for (let cc = c + 1; cc <= Math.min(range.e.c, c + 8); cc += 1) {
+              const adjAnchor = resolveAnchor(r, cc);
+              const adjText = readCellText(ws, adjAnchor.r, adjAnchor.c);
+              if (/^[年月の日\s　]+$/.test(adjText)) {
+                pushPatch(sheetName, adjAnchor.r, adjAnchor.c, '', true);
+              }
+            }
+            continue;
+          }
+          if (/特定技能外国人署名/.test(rawCellText) && data.bilingualLang) {
+            const sigTr = getSignatureBilingualLabel(data.bilingualLang);
+            if (!rawCellText.includes(sigTr)) {
+              pushPatch(sheetName, r, c, `特定技能外国人署名：\n${sigTr}`);
+            }
+            continue;
+          }
+        }
+
+        // Top/bottom submission/confirmation date (届出日 / 作成年月日) — leave BLANK unless explicitly provided
         if (/^(?:届出日|届出年月日|作成日|作成年月日|提出日|確認日|確認年月日)/.test(cellText)) {
           if (explicitSubDate) {
             patchDateTarget(
@@ -1046,8 +1077,6 @@ function computeLabelBasedPatchesWithPlan(
               }
             } else if (cleanPeriod) {
               pushPatch(sheetName, target.r, target.c, cleanPeriod);
-            } else if (person.visaExpiry) {
-              pushPatch(sheetName, target.r, target.c, formatJpDateFields(person.visaExpiry));
             }
           } else if (/在留期限|在留期間の満了日/.test(cellText) && person.visaExpiry) {
             patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, person.visaExpiry);
@@ -1376,7 +1405,11 @@ function insertBeforeWorksheetTags(xml: string, elementXml: string, candidateNex
   return xml.slice(0, insertIdx) + elementXml + xml.slice(insertIdx);
 }
 
-function enforceLandscapeFitOnePageInWorksheetXml(xml: string, fitToHeight = 1): string {
+function enforcePageSetupFitOnePageInWorksheetXml(
+  xml: string,
+  orientation: 'portrait' | 'landscape' = 'portrait',
+  fitToHeight = 1
+): string {
   let out = xml;
 
   // 1. Remove manual page breaks so template authors' forced breaks cannot split output into 2-3 pages
@@ -1420,7 +1453,7 @@ function enforceLandscapeFitOnePageInWorksheetXml(xml: string, fitToHeight = 1):
     ]);
   }
 
-  // 4. Compact A4 landscape margins (0.3 - 0.35 in)
+  // 4. Compact A4 margins (0.3 - 0.35 in)
   const newMargins = '<pageMargins left="0.3" right="0.3" top="0.35" bottom="0.35" header="0.2" footer="0.2"/>';
   if (/<pageMargins\b[^>]*\/>/.test(out)) {
     out = out.replace(/<pageMargins\b[^>]*\/>/, newMargins);
@@ -1435,8 +1468,8 @@ function enforceLandscapeFitOnePageInWorksheetXml(xml: string, fitToHeight = 1):
     ]);
   }
 
-  // 5. A4 (paperSize="9"), Landscape, fitToWidth="1", fitToHeight
-  const newPageSetup = `<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="${fitToHeight}" horizontalDpi="300" verticalDpi="300"/>`;
+  // 5. A4 (paperSize="9"), Portrait or Landscape, fitToWidth="1", fitToHeight
+  const newPageSetup = `<pageSetup paperSize="9" orientation="${orientation}" fitToWidth="1" fitToHeight="${fitToHeight}" horizontalDpi="300" verticalDpi="300"/>`;
   if (/<pageSetup\b[^>]*\/>/.test(out)) {
     out = out.replace(/<pageSetup\b[^>]*\/>/, newPageSetup);
   } else {
@@ -1517,7 +1550,10 @@ export async function applyPatchesToOfficialExcelTemplate(
       }
     }
   }
-  if (options?.landscapeFitOnePage) {
+  const requestedOrientation: 'portrait' | 'landscape' | undefined =
+    options?.pageOrientation || (options?.landscapeFitOnePage ? 'landscape' : undefined);
+
+  if (requestedOrientation) {
     for (const sp of sheetPathMap.values()) {
       targetSheetPaths.add(sp);
     }
@@ -1536,8 +1572,12 @@ export async function applyPatchesToOfficialExcelTemplate(
     for (const row1Based of rowsToHide) {
       xml = hideRowInWorksheetXml(xml, row1Based);
     }
-    if (options?.landscapeFitOnePage) {
-      xml = enforceLandscapeFitOnePageInWorksheetXml(xml, options.fitToHeight ?? 1);
+    if (requestedOrientation) {
+      xml = enforcePageSetupFitOnePageInWorksheetXml(
+        xml,
+        requestedOrientation,
+        options?.fitToHeight ?? 1
+      );
     }
     zip.file(sheetPath, xml);
   }
@@ -1728,7 +1768,7 @@ function buildCanonical16BesshiGrid(form: Nyukan16BesshiFormData): Builtin16RowM
   const langMeta = BILINGUAL_LANG_OPTIONS.find((o) => o.code === form.bilingualLang);
   const translatedHeader = langMeta?.nativeTitle || 'List of Workplaces';
   const langLabel = langMeta?.label || form.bilingualLang;
-  const subDateStr = form.submissionDate ? formatJpDateFields(form.submissionDate) : '　　　年　　月　　日';
+  const sigBilingualLabel = getSignatureBilingualLabel(form.bilingualLang);
 
   const effectiveWorkplaces: WorkplaceLocationEntry[] =
     form.workplaces.length > 0
@@ -1767,7 +1807,7 @@ function buildCanonical16BesshiGrid(form: Nyukan16BesshiFormData): Builtin16RowM
     ]),
     ['', '', '', '', '', ''],
     ['上記就業の場所について説明を受け、十分に理解しました。', '', '', '', '', ''],
-    [`確認年月日：${subDateStr}`, '', '', '特定技能外国人署名：', '', ''],
+    [`特定技能外国人署名：\n${sigBilingualLabel}`, '', '', '', '', ''],
   ];
 
   const dataStartIdx = 5;
@@ -1779,7 +1819,7 @@ function buildCanonical16BesshiGrid(form: Nyukan16BesshiFormData): Builtin16RowM
     dataStartIdx,
     dataEndIdx,
     confirmRowStartIdx,
-    subDateStr,
+    subDateStr: '',
     langLabel,
     translatedHeader,
   };
@@ -1790,12 +1830,12 @@ export function buildBuiltin16BesshiWorkbook(form: Nyukan16BesshiFormData): XLSX
   const { rows } = buildCanonical16BesshiGrid(form);
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws['!cols'] = [
-    { wch: 6 },
+    { wch: 5.5 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 22 },
     { wch: 24 },
-    { wch: 27 },
-    { wch: 32 },
-    { wch: 35 },
-    { wch: 19 },
+    { wch: 15 },
   ];
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: 1 } },
@@ -1813,13 +1853,44 @@ export function buildBuiltin16BesshiWorkbook(form: Nyukan16BesshiFormData): XLSX
 export async function buildBuiltin16BesshiOoxmlBytes(form: Nyukan16BesshiFormData): Promise<Uint8Array> {
   const grid = buildCanonical16BesshiGrid(form);
   const { rows, dataStartIdx, dataEndIdx, confirmRowStartIdx } = grid;
-  const colWidths = [5.5, 24, 27, 32, 35, 19];
+  const colWidths = [5.5, 18, 20, 22, 24, 15];
+
+  const wb = new ExcelJS.Workbook();
+  const fitToHeight = form.workplaces.length > 26 ? 0 : 1;
+  const ws = wb.addWorksheet('1-6別紙_就業の場所', {
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'portrait',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight,
+      horizontalCentered: true,
+      margins: {
+        left: 0.3,
+        right: 0.3,
+        top: 0.35,
+        bottom: 0.35,
+        header: 0.2,
+        footer: 0.2,
+      },
+    },
+  });
+
+  ws.columns = colWidths.map((w) => ({ width: w }));
+
+  const thinBlack: Partial<ExcelJS.Border> = { style: 'thin', color: { argb: 'FF1E293B' } };
+  const fullBorder: Partial<ExcelJS.Borders> = {
+    top: thinBlack,
+    left: thinBlack,
+    bottom: thinBlack,
+    right: thinBlack,
+  };
 
   const estimateRowHeight = (cells: string[], minH: number) => {
     let maxLines = 1;
     cells.forEach((txt, ci) => {
       if (!txt) return;
-      const w = Math.max(8, colWidths[ci] || 20);
+      const w = Math.max(8, colWidths[ci] || 18);
       const explicitLines = txt.split('\n');
       let lines = 0;
       explicitLines.forEach((ln) => {
@@ -1827,153 +1898,106 @@ export async function buildBuiltin16BesshiOoxmlBytes(form: Nyukan16BesshiFormDat
       });
       if (lines > maxLines) maxLines = lines;
     });
-    return Math.max(minH, maxLines * 14 + 6);
+    return Math.max(minH, maxLines * 14.5 + 8);
   };
 
-  const sheetRowsXml = rows
-    .map((cells, rIdx) => {
-      const r1 = rIdx + 1;
-      let ht = 20;
-      if (rIdx === 0) ht = 24;
-      else if (rIdx === 3) ht = 22;
-      else if (rIdx === 4) ht = 26;
-      else if (rIdx >= dataStartIdx && rIdx <= dataEndIdx) ht = estimateRowHeight(cells, 22);
-      else if (rIdx === dataEndIdx + 1) ht = 10;
-      else if (rIdx >= confirmRowStartIdx) ht = 24;
+  rows.forEach((rowVals, rIdx) => {
+    const r1 = rIdx + 1;
+    const row = ws.getRow(r1);
+    rowVals.forEach((val, cIdx) => {
+      row.getCell(cIdx + 1).value = val;
+    });
 
-      const cellsXml = cells
-        .map((val, cIdx) => {
-          const ref = `${colIndexToLetters(cIdx)}${r1}`;
-          let styleId = 0;
-          if (rIdx === 0) styleId = cIdx <= 1 ? 1 : 2;
-          else if (rIdx === 1 || rIdx === 2) styleId = cIdx === 0 || cIdx === 3 ? 3 : 4;
-          else if (rIdx === 3) styleId = 5;
-          else if (rIdx === 4) styleId = 6;
-          else if (rIdx >= dataStartIdx && rIdx <= dataEndIdx) styleId = cIdx === 0 || cIdx === 5 ? 7 : 8;
-          else if (rIdx === confirmRowStartIdx) styleId = 9;
-          else if (rIdx === confirmRowStartIdx + 1) styleId = 10;
-
-          if (!val && !(rIdx === 1 || rIdx === 2 || (rIdx >= dataStartIdx && rIdx <= dataEndIdx))) {
-            if ((rIdx === 0 && (cIdx === 1 || cIdx >= 3)) || rIdx === 3 || rIdx >= confirmRowStartIdx) {
-              return `<c r="${ref}" s="${styleId}"/>`;
-            }
-            return '';
-          }
-          return `<c r="${ref}" s="${styleId}" t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(val)}</t></is></c>`;
-        })
-        .filter(Boolean)
-        .join('');
-
-      return `<row r="${r1}" ht="${ht}" customHeight="1">${cellsXml}</row>`;
-    })
-    .join('');
+    if (rIdx === 0) {
+      row.height = 26;
+      row.getCell(1).font = { name: 'Yu Gothic', size: 10, bold: true };
+      row.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+      row.getCell(3).font = { name: 'Yu Gothic', size: 11.5, bold: true };
+      row.getCell(3).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    } else if (rIdx === 1 || rIdx === 2) {
+      row.height = 22;
+      for (let c = 1; c <= 6; c += 1) {
+        const cell = row.getCell(c);
+        cell.border = fullBorder;
+        if (c === 1 || c === 4) {
+          cell.font = { name: 'Yu Gothic', size: 9.5, bold: true };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        } else {
+          cell.font = { name: 'Yu Gothic', size: 9.5 };
+          cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+        }
+      }
+    } else if (rIdx === 3) {
+      row.height = 22;
+      row.getCell(1).font = { name: 'Yu Gothic', size: 10, bold: true };
+      row.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+    } else if (rIdx === 4) {
+      row.height = 28;
+      for (let c = 1; c <= 6; c += 1) {
+        const cell = row.getCell(c);
+        cell.border = fullBorder;
+        cell.font = { name: 'Yu Gothic', size: 9.5, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      }
+    } else if (rIdx >= dataStartIdx && rIdx <= dataEndIdx) {
+      row.height = estimateRowHeight(rowVals, 24);
+      for (let c = 1; c <= 6; c += 1) {
+        const cell = row.getCell(c);
+        cell.border = fullBorder;
+        cell.font = { name: 'Yu Gothic', size: 9 };
+        cell.alignment = {
+          horizontal: c === 1 || c === 6 ? 'center' : 'left',
+          vertical: 'middle',
+          wrapText: true,
+        };
+      }
+    } else if (rIdx === dataEndIdx + 1) {
+      row.height = 10;
+    } else if (rIdx === confirmRowStartIdx) {
+      row.height = 22;
+      row.getCell(1).font = { name: 'Yu Gothic', size: 9.5 };
+      row.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+    } else if (rIdx === confirmRowStartIdx + 1) {
+      row.height = 46;
+      row.getCell(1).font = { name: 'Yu Gothic', size: 9.5, bold: true };
+      row.getCell(1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+    }
+  });
 
   const c1 = confirmRowStartIdx + 1;
   const c2 = confirmRowStartIdx + 2;
-  const merges = [
-    'A1:B1',
-    'C1:F1',
-    'B2:C2',
-    'E2:F2',
-    'B3:C3',
-    'E3:F3',
-    'A4:F4',
-    `A${c1}:F${c1}`,
-    `A${c2}:C${c2}`,
-    `D${c2}:F${c2}`,
-  ];
-  const fitToHeight = form.workplaces.length > 22 ? 0 : 1;
+  ws.mergeCells('A1:B1');
+  ws.mergeCells('C1:F1');
+  ws.mergeCells('B2:C2');
+  ws.mergeCells('E2:F2');
+  ws.mergeCells('B3:C3');
+  ws.mergeCells('E3:F3');
+  ws.mergeCells('A4:F4');
+  ws.mergeCells(`A${c1}:F${c1}`);
+  ws.mergeCells(`A${c2}:C${c2}`);
+  ws.mergeCells(`D${c2}:F${c2}`);
 
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
-  <dimension ref="A1:F${c2}"/>
-  <sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>
-  <sheetFormatPr defaultRowHeight="18"/>
-  <cols>
-    ${colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}
-  </cols>
-  <sheetData>${sheetRowsXml}</sheetData>
-  <mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>
-  <printOptions horizontalCentered="1"/>
-  <pageMargins left="0.3" right="0.3" top="0.35" bottom="0.35" header="0.2" footer="0.2"/>
-  <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="${fitToHeight}" horizontalDpi="300" verticalDpi="300"/>
-</worksheet>`;
+  const cleanSigBase64 = extractBase64FromDataUrl(form.signatureImageDataUrl);
+  if (cleanSigBase64) {
+    const dims = getPngDimensionsFromDataUrl(form.signatureImageDataUrl);
+    const ratio = Math.min(140 / Math.max(1, dims.width), 42 / Math.max(1, dims.height), 1);
+    const sigWidth = Math.max(40, Math.round(dims.width * ratio));
+    const sigHeight = Math.max(18, Math.round(dims.height * ratio));
+    const imgId = wb.addImage({
+      base64: cleanSigBase64,
+      extension: 'png',
+    });
+    ws.addImage(imgId, {
+      tl: { col: 3.1, row: confirmRowStartIdx + 1.08 },
+      ext: { width: sigWidth, height: sigHeight },
+      editAs: 'oneCell',
+    });
+  }
 
-  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="4">
-    <font><sz val="10"/><name val="Yu Gothic"/></font>
-    <font><b/><sz val="10"/><name val="Yu Gothic"/></font>
-    <font><b/><sz val="12"/><name val="Yu Gothic"/></font>
-    <font><sz val="9.5"/><name val="Yu Gothic"/></font>
-  </fonts>
-  <fills count="4">
-    <fill><patternFill patternType="none"/></fill>
-    <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
-  </fills>
-  <borders count="2">
-    <border><left/><right/><top/><bottom/><diagonal/></border>
-    <border>
-      <left style="thin"><color rgb="FF000000"/></left>
-      <right style="thin"><color rgb="FF000000"/></right>
-      <top style="thin"><color rgb="FF000000"/></top>
-      <bottom style="thin"><color rgb="FF000000"/></bottom>
-      <diagonal/>
-    </border>
-  </borders>
-  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="11">
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="bottom"/></xf>
-  </cellXfs>
-</styleSheet>`;
-
-  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="1-6別紙_就業の場所" sheetId="1" r:id="rId1"/></sheets>
-</workbook>`;
-
-  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/relationships/2006">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`;
-
-  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/relationships/2006">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>`;
-
-  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-</Types>`;
-
-  const zip = new JSZip();
-  zip.file('[Content_Types].xml', contentTypesXml);
-  zip.file('_rels/.rels', rootRelsXml);
-  zip.file('xl/workbook.xml', workbookXml);
-  zip.file('xl/_rels/workbook.xml.rels', workbookRelsXml);
-  zip.file('xl/styles.xml', stylesXml);
-  zip.file('xl/worksheets/sheet1.xml', sheetXml);
-
-  return await zip.generateAsync({ type: 'uint8array' });
+  const buffer = await wb.xlsx.writeBuffer();
+  return new Uint8Array(buffer as ArrayBuffer);
 }
 
 export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<string> {
@@ -2210,7 +2234,7 @@ function buildUnified16PreviewFromCanonical(form: Nyukan16BesshiFormData): Unifi
       kind: 'confirmation',
       cells: [
         { text: rowVals[0], colSpan: 3, rowSpan: 1, align: 'left', isConfirmation: true },
-        { text: rowVals[3], colSpan: 3, rowSpan: 1, align: 'left', isConfirmation: true },
+        { text: '', colSpan: 3, rowSpan: 1, align: 'left', isConfirmation: true },
       ],
     };
   });
@@ -2244,13 +2268,13 @@ export async function extractUnified16BesshiPreviewModel(
     },
     workplaces: form.workplaces,
     company: { companyName: form.companyName },
-    submissionDate: form.submissionDate,
+    bilingualLang: form.bilingualLang,
   });
 
-  const fitToHeight = form.workplaces.length > 22 ? 0 : 1;
+  const fitToHeight = form.workplaces.length > 26 ? 0 : 1;
   const patchedBytes = await applyPatchesToOfficialExcelTemplate(customTpl, plan.patches, {
     hideRows1BasedBySheet: plan.hideRows1BasedBySheet,
-    landscapeFitOnePage: true,
+    pageOrientation: 'portrait',
     fitToHeight,
   });
 
@@ -2401,7 +2425,7 @@ export async function extractUnified16BesshiPreviewModel(
 export async function exportNyukan16BesshiExcel(form: Nyukan16BesshiFormData): Promise<string> {
   const safeName = (form.personName || form.companyName || 'Workplace').replace(/[\\/:*?"<>|\s]+/g, '_');
   const fileName = `参考様式第1-6号別紙_${safeName}.xlsx`;
-  const fitToHeight = form.workplaces.length > 22 ? 0 : 1;
+  const fitToHeight = form.workplaces.length > 26 ? 0 : 1;
 
   const customTpl = await getOfficialNyukanTemplateBuffer('1-6-besshi');
   if (customTpl) {
@@ -2417,11 +2441,11 @@ export async function exportNyukan16BesshiExcel(form: Nyukan16BesshiFormData): P
       },
       workplaces: form.workplaces,
       company: { companyName: form.companyName },
-      submissionDate: form.submissionDate,
+      bilingualLang: form.bilingualLang,
     });
     const outBytes = await applyPatchesToOfficialExcelTemplate(customTpl, plan.patches, {
       hideRows1BasedBySheet: plan.hideRows1BasedBySheet,
-      landscapeFitOnePage: true,
+      pageOrientation: 'portrait',
       fitToHeight,
     });
     triggerUint8ArrayExcelDownload(outBytes, fileName);
