@@ -3,12 +3,16 @@ import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
+  Clock,
   Copy,
   CreditCard,
   Download,
   Eye,
   FileSpreadsheet,
+  History,
   Link2,
   Loader2,
   LogOut,
@@ -16,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Trash2,
   Upload,
@@ -29,7 +34,7 @@ import type {
   WeeklyFollowupRecord,
   WeeklyFollowupWeekday,
 } from '../types/crm';
-import { RESIGNATION_NATIONALITIES } from '../data/seedData';
+import { RESIGNATION_NATIONALITIES, STORAGE_KEYS } from '../data/seedData';
 import {
   addDaysToYmd,
   assessVisaExpiryForResignation,
@@ -58,17 +63,24 @@ import {
   buildTransferConfirmationMessages,
   buildWeeklyCheckinMessage,
   buildWeeklyFollowupRecordsFromMatrix,
+  buildWeeklyFollowupSummaryText,
   computeWeeklyFollowupScheduleStatus,
+  DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
   exportWeeklyFollowupsToExcel,
   getWeeklyDefaultLang,
+  inspectWeeklyFollowupSpreadsheetFile,
+  markWeeklyRecordSent,
   matchWeeklyRecordToCandidate,
   mergeImportedWeeklyFollowupsPreservingExisting,
   normalizeWeeklyFollowupDates,
+  parseBirthYearFromFlexibleInput,
   parseWeeklyFollowupCsvOrTsv,
-  parseWeeklyFollowupSpreadsheetFile,
+  recordWeeklyFollowupReply,
+  resolveVietnamesePronouns,
   WEEKLY_CHECKIN_TOPICS,
   WEEKLY_REACTION_META,
   WEEKLY_WEEKDAY_OPTIONS,
+  type WeeklyFollowupSheetInspection,
 } from '../utils/weeklyFollowupHelpers';
 import type { UiLang } from '../i18n/crmTranslations';
 
@@ -105,6 +117,19 @@ function getWeeklyCardMediaKey(recordId: string): string {
   return `weekly_card_${recordId}`;
 }
 
+function readStoredSenderBirthYear(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.WEEKLY_SENDER_BIRTH_YEAR);
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 1950 && parsed <= 2015) {
+      return Math.round(parsed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_WEEKLY_SENDER_BIRTH_YEAR;
+}
+
 export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   lang = 'vi',
   records,
@@ -120,6 +145,21 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const isJp = lang === 'jp';
   const todayYmd = useMemo(() => getJstTodayYmd(), []);
 
+  // Configurable sender birth year for automatic Vietnamese pronoun selection (default 1999)
+  const [senderBirthYear, setSenderBirthYear] = useState<number>(() =>
+    readStoredSenderBirthYear()
+  );
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.WEEKLY_SENDER_BIRTH_YEAR,
+        String(senderBirthYear)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [senderBirthYear]);
+
   // Debounced search & pagination
   const [searchDraft, setSearchDraft] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -132,11 +172,11 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
   const [weekdayFilter, setWeekdayFilter] = useState<'all' | WeeklyFollowupWeekday>('all');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'overdue_or_today' | 'upcoming' | 'done_this_week' | 'excluded'
+    'all' | 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded'
   >('all');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Per-card message composer draft state
+  // Per-card message composer, reply draft, and history toggle state
   const [cardLangOverrides, setCardLangOverrides] = useState<
     Record<string, NyukanBilingualLang | 'jp'>
   >({});
@@ -144,12 +184,25 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     Record<string, 0 | 1 | 2 | 3>
   >({});
   const [cardMessageDrafts, setCardMessageDrafts] = useState<Record<string, string>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyReactionDrafts, setReplyReactionDrafts] = useState<
+    Record<string, WeeklyFollowupReaction>
+  >({});
+  const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
 
-  // Import / Google Sheets Sync modal
+  // Import / Multi-sheet Picker / Google Sheets Sync / Bulk Delete modals
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [sheetUrlInput, setSheetUrlInput] = useState('');
   const [sheetPasteText, setSheetPasteText] = useState('');
   const [isFetchingSheet, setIsFetchingSheet] = useState(false);
+  const [sheetPickerModal, setSheetPickerModal] = useState<{
+    fileName: string;
+    sheets: WeeklyFollowupSheetInspection[];
+    selectedIndex: number;
+  } | null>(null);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [weeklySummaryModal, setWeeklySummaryModal] = useState<string | null>(null);
+
   const fileImportRef = useRef<HTMLInputElement | null>(null);
   const batchCardInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -161,12 +214,15 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   } | null>(null);
   const [ocrLoadingId, setOcrLoadingId] = useState<string | null>(null);
 
-  // Add / Edit modal
+  // Add new manual record modal
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [newRecForm, setNewRecForm] = useState<{
     managementCode: string;
     fullName: string;
     nationality: string;
+    gender: string;
+    birthDate: string;
+    birthYear: string;
     companyName: string;
     workplaceName: string;
     weekdaySchedule: WeeklyFollowupWeekday;
@@ -179,6 +235,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     managementCode: '',
     fullName: '',
     nationality: 'Việt Nam',
+    gender: '',
+    birthDate: '',
+    birthYear: '',
     companyName: '',
     workplaceName: '',
     weekdaySchedule: '火曜',
@@ -211,9 +270,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
   // Summary KPIs
   const summaryStats = useMemo(() => {
-    let overdueOrToday = 0;
-    let upcoming = 0;
-    let doneThisWeek = 0;
+    let notContacted = 0;
+    let waitingReply = 0;
+    let replyConfirmed = 0;
     let excluded = 0;
     const byWeekday: Record<WeeklyFollowupWeekday, number> = {
       火曜: 0,
@@ -225,16 +284,16 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     for (const r of normalizedRecords) {
       byWeekday[r.weekdaySchedule] = (byWeekday[r.weekdaySchedule] || 0) + 1;
       const st = computeWeeklyFollowupScheduleStatus(r, todayYmd);
-      if (st.kind === 'overdue_or_today') overdueOrToday += 1;
-      else if (st.kind === 'upcoming') upcoming += 1;
-      else if (st.kind === 'done_this_week') doneThisWeek += 1;
+      if (st.kind === 'not_contacted') notContacted += 1;
+      else if (st.kind === 'waiting_reply') waitingReply += 1;
+      else if (st.kind === 'reply_confirmed') replyConfirmed += 1;
       else excluded += 1;
     }
     return {
       total: normalizedRecords.length,
-      overdueOrToday,
-      upcoming,
-      doneThisWeek,
+      notContacted,
+      waitingReply,
+      replyConfirmed,
       excluded,
       byWeekday,
     };
@@ -260,6 +319,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           record.fbName,
           record.phone,
           record.memo,
+          record.birthDate,
+          record.birthYear ? String(record.birthYear) : '',
         ]
           .filter(Boolean)
           .join(' ')
@@ -288,34 +349,76 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     [filteredAndSorted, visibleCount]
   );
 
-  // Import Spreadsheet (.xlsx / .csv)
+  // Merge helper reused by Excel single/multi-sheet & Sheets import
+  const applyImportedRows = (parsed: WeeklyFollowupRecord[], sourceLabel: string) => {
+    if (parsed.length === 0) {
+      onNotify(
+        isJp
+          ? '⚠️ 有効な対象者行が見つかりませんでした（*氏名 / 氏名列をご確認ください）。'
+          : '⚠️ Không tìm thấy dòng nhân sự hợp lệ (vui lòng kiểm tra cột *氏名 / 氏名).',
+        'error'
+      );
+      return;
+    }
+    const { merged, addedCount, updatedCount } =
+      mergeImportedWeeklyFollowupsPreservingExisting(normalizedRecords, parsed, candidates);
+    onSaveRecords(merged);
+    onNotify(
+      isJp
+        ? `✅ ${sourceLabel} を取り込みました（新規 ${addedCount}件 / 更新 ${updatedCount}件）`
+        : `✅ Đã nhập từ ${sourceLabel} (Thêm mới ${addedCount} / Cập nhật ${updatedCount})`,
+      'success'
+    );
+  };
+
+  // Import Spreadsheet (.xlsx / .csv) with Multi-Sheet detection & picker
   const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
-      const parsed = await parseWeeklyFollowupSpreadsheetFile(file, candidates);
-      if (parsed.length === 0) {
-        onNotify(
-          isJp
-            ? '⚠️ 有効な対象者行が見つかりませんでした（氏名列をご確認ください）。'
-            : '⚠️ Không tìm thấy dòng nhân sự hợp lệ trong file (vui lòng kiểm tra cột 氏名).',
-          'error'
-        );
+      const inspected = await inspectWeeklyFollowupSpreadsheetFile(file, candidates);
+      if (!inspected.isCsv && inspected.sheets.length > 1) {
+        setSheetPickerModal({
+          fileName: file.name,
+          sheets: inspected.sheets,
+          selectedIndex: inspected.recommendedSheetIndex,
+        });
         return;
       }
-      const { merged, addedCount, updatedCount } =
-        mergeImportedWeeklyFollowupsPreservingExisting(normalizedRecords, parsed, candidates);
-      onSaveRecords(merged);
-      onNotify(
-        isJp
-          ? `✅ 週1フォロー表を取り込みました（新規 ${addedCount}件 / 更新 ${updatedCount}件）`
-          : `✅ Đã nhập danh sách hỏi thăm tuần (Thêm mới ${addedCount} / Cập nhật ${updatedCount})`,
-        'success'
-      );
+      const chosen = inspected.sheets[inspected.recommendedSheetIndex];
+      applyImportedRows(chosen?.records || [], file.name);
     } catch (err) {
       onNotify(`⚠️ ${formatFriendlyAiError(err)}`, 'error');
     }
+  };
+
+  const handleConfirmSheetPickerImport = () => {
+    if (!sheetPickerModal) return;
+    const chosen = sheetPickerModal.sheets[sheetPickerModal.selectedIndex];
+    const sheetLabel = `${sheetPickerModal.fileName} [${chosen?.sheetName || ''}]`;
+    setSheetPickerModal(null);
+    applyImportedRows(chosen?.records || [], sheetLabel);
+  };
+
+  // Bulk delete all weekly follow-up records
+  const handleConfirmBulkDeleteAll = () => {
+    const deletedCount = normalizedRecords.length;
+    normalizedRecords.forEach((rec) => {
+      void deleteResidenceCardMedia(getWeeklyCardMediaKey(rec.id));
+    });
+    onSaveRecords([]);
+    setCardMessageDrafts({});
+    setReplyDrafts({});
+    setReplyReactionDrafts({});
+    setExpandedHistoryIds({});
+    setBulkDeleteConfirmOpen(false);
+    onNotify(
+      isJp
+        ? `🗑️ フォローリスト全${deletedCount}件を一括削除しました`
+        : `🗑️ Đã xóa sạch toàn bộ ${deletedCount} hồ sơ trong danh sách hỏi thăm tuần`,
+      'info'
+    );
   };
 
   // Fetch from Google Sheets URL
@@ -420,6 +523,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         );
       }
 
+      const nextBirthDate =
+        normalizeFlexibleDateToYmd(card.birthDate) || record.birthDate;
       const updated: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
         ...record,
         residenceCardNumber:
@@ -427,8 +532,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           record.residenceCardNumber,
         visaExpiry:
           normalizeFlexibleDateToYmd(card.visaExpiry) || record.visaExpiry,
-        birthDate:
-          normalizeFlexibleDateToYmd(card.birthDate) || record.birthDate,
+        birthDate: nextBirthDate,
+        birthYear:
+          parseBirthYearFromFlexibleInput(record.birthYear, nextBirthDate) ||
+          record.birthYear,
         nationality: card.nationality
           ? normalizeResignationNationality(card.nationality)
           : record.nationality,
@@ -492,13 +599,18 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               compressedDataUrl
             );
           }
+          const nextBirthDate =
+            normalizeFlexibleDateToYmd(card.birthDate) || cur.birthDate;
           workingList[targetIdx] = normalizeWeeklyFollowupDates({
             ...cur,
             residenceCardNumber:
               sanitizeResidenceCardNumber(card.residenceCardNumber) ||
               cur.residenceCardNumber,
             visaExpiry: normalizeFlexibleDateToYmd(card.visaExpiry) || cur.visaExpiry,
-            birthDate: normalizeFlexibleDateToYmd(card.birthDate) || cur.birthDate,
+            birthDate: nextBirthDate,
+            birthYear:
+              parseBirthYearFromFlexibleInput(cur.birthYear, nextBirthDate) ||
+              cur.birthYear,
             nationality: card.nationality
               ? normalizeResignationNationality(card.nationality)
               : cur.nationality,
@@ -521,15 +633,20 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             { fullName: card.fullName || file.name },
             candidates
           );
+          const birthDateYmd =
+            normalizeFlexibleDateToYmd(card.birthDate) ||
+            normalizeFlexibleDateToYmd(linked?.birthDate) ||
+            '';
           const created = normalizeWeeklyFollowupDates({
             id: newId,
             fullName: card.fullName || file.name.replace(/\.[^.]+$/, ''),
             nationality: card.nationality
               ? normalizeResignationNationality(card.nationality)
               : linked?.nationality || '',
-            gender: card.gender || '',
-            birthDate: normalizeFlexibleDateToYmd(card.birthDate) || '',
-            address: card.address || '',
+            gender: card.gender || linked?.gender || '',
+            birthDate: birthDateYmd,
+            birthYear: parseBirthYearFromFlexibleInput(undefined, birthDateYmd),
+            address: card.address || linked?.address || '',
             residenceCardNumber: sanitizeResidenceCardNumber(card.residenceCardNumber),
             visaStatus: card.visaStatus || '特定技能1号',
             visaExpiry: normalizeFlexibleDateToYmd(card.visaExpiry) || '',
@@ -539,6 +656,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             fbName: linked?.fbName || '',
             linkedCandidateId: linked?.id,
             weekdaySchedule: '未設定',
+            contactState: 'not_contacted',
             topicIndex: 0,
             reactionStatus: 'good',
             hasFrontCardImage: Boolean(compressedDataUrl),
@@ -569,14 +687,20 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       onNotify(isJp ? '⚠️ 氏名を入力してください。' : '⚠️ Vui lòng nhập họ tên.', 'error');
       return;
     }
+    const cleanBirthDate = normalizeFlexibleDateToYmd(newRecForm.birthDate);
+    const parsedYear = parseBirthYearFromFlexibleInput(newRecForm.birthYear, cleanBirthDate);
     const draft: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
       id: `wf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       managementCode: newRecForm.managementCode.trim(),
       fullName: newRecForm.fullName.trim(),
       nationality: newRecForm.nationality,
+      gender: newRecForm.gender,
+      birthDate: cleanBirthDate,
+      birthYear: parsedYear,
       companyName: newRecForm.companyName.trim(),
       workplaceName: newRecForm.workplaceName.trim(),
       weekdaySchedule: newRecForm.weekdaySchedule,
+      contactState: 'not_contacted',
       phone: newRecForm.phone.trim(),
       fbName: newRecForm.fbName.trim(),
       visaExpiry: normalizeFlexibleDateToYmd(newRecForm.visaExpiry),
@@ -595,6 +719,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       managementCode: '',
       fullName: '',
       nationality: 'Việt Nam',
+      gender: '',
+      birthDate: '',
+      birthYear: '',
       companyName: '',
       workplaceName: '',
       weekdaySchedule: '火曜',
@@ -615,7 +742,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
   const getActiveMessageText = (rec: WeeklyFollowupRecord): string => {
     if (cardMessageDrafts[rec.id] !== undefined) return cardMessageDrafts[rec.id];
-    return buildWeeklyCheckinMessage(rec, getActiveTopic(rec), getActiveLang(rec));
+    return buildWeeklyCheckinMessage(
+      rec,
+      getActiveTopic(rec),
+      getActiveLang(rec),
+      senderBirthYear
+    );
   };
 
   const handleSelectTopicOrLang = (
@@ -627,26 +759,17 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     setCardLangOverrides((prev) => ({ ...prev, [rec.id]: nextLang }));
     setCardMessageDrafts((prev) => ({
       ...prev,
-      [rec.id]: buildWeeklyCheckinMessage(rec, nextTopic, nextLang),
+      [rec.id]: buildWeeklyCheckinMessage(rec, nextTopic, nextLang, senderBirthYear),
     }));
   };
 
   const handleCopyAndMarkCompleted = async (rec: WeeklyFollowupRecord) => {
+    const topicUsed = getActiveTopic(rec);
     const text = getActiveMessageText(rec);
     await copyTextSafely(text);
-    const today = getJstTodayYmd();
-    const nextTopic = (((getActiveTopic(rec) + 1) % 4) as 0 | 1 | 2 | 3);
-    const updated = normalizeWeeklyFollowupDates({
-      ...rec,
-      lastContactDate: today,
-      nextScheduledDate: addDaysToYmd(today, 7),
-      topicIndex: nextTopic,
-      reactionStatus:
-        rec.reactionStatus === 'resigning_excluded' ? 'good' : rec.reactionStatus,
-      updatedAt: new Date().toISOString(),
-    });
+    const updated = markWeeklyRecordSent(rec, topicUsed, text);
     onSaveSingleRecord(updated, false);
-    setCardTopicOverrides((prev) => ({ ...prev, [rec.id]: nextTopic }));
+    setCardTopicOverrides((prev) => ({ ...prev, [rec.id]: updated.topicIndex }));
     setCardMessageDrafts((prev) => {
       const next = { ...prev };
       delete next[rec.id];
@@ -654,8 +777,29 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     });
     onNotify(
       isJp
-        ? `✅ コピー＆今週完了記録しました（次回予定: ${updated.nextScheduledDate}）`
-        : `✅ Đã copy tin nhắn & đánh dấu hoàn thành tuần này (lần tới: ${updated.nextScheduledDate})`,
+        ? `✅ コピー＆送信記録しました（${updated.lastSentAt} → 連絡済・返信待ち）`
+        : `✅ Đã copy & ghi nhận đã nhắn (${updated.lastSentAt} → Đang chờ trả lời)`,
+      'success'
+    );
+  };
+
+  const handleRecordReplyClick = (rec: WeeklyFollowupRecord) => {
+    const selectedReaction =
+      replyReactionDrafts[rec.id] ||
+      (rec.reactionStatus === 'resigning_excluded' ? 'good' : rec.reactionStatus);
+    const summaryText =
+      replyDrafts[rec.id] !== undefined ? replyDrafts[rec.id] : rec.memo || '';
+    const updated = recordWeeklyFollowupReply(rec, selectedReaction, summaryText);
+    onSaveSingleRecord(updated, false);
+    setReplyDrafts((prev) => {
+      const next = { ...prev };
+      delete next[rec.id];
+      return next;
+    });
+    onNotify(
+      isJp
+        ? `💾 返信を記録しました（${updated.fullName} · ${updated.lastReplyAt}）`
+        : `💾 Đã lưu phản hồi của ${updated.fullName} (${updated.lastReplyAt})`,
       'success'
     );
   };
@@ -669,7 +813,11 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     if (!transferModal) return;
     const cleanDate = normalizeFlexibleDateToYmd(transferModal.resignationDate) || todayYmd;
     onTransferToResignation(transferModal.record, cleanDate);
-    const msgs = buildTransferConfirmationMessages(transferModal.record, cleanDate);
+    const msgs = buildTransferConfirmationMessages(
+      transferModal.record,
+      cleanDate,
+      senderBirthYear
+    );
     setTransferModal({
       ...transferModal,
       resignationDate: cleanDate,
@@ -677,6 +825,22 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       candidateNativeMsg: msgs.candidateNativeMsg,
       eigyoJapaneseMsg: msgs.eigyoJapaneseMsg,
     });
+  };
+
+  const handleCopyWeeklySummary = async () => {
+    const summaryText = buildWeeklyFollowupSummaryText(
+      normalizedRecords,
+      todayYmd,
+      isJp ? 'jp' : 'vi'
+    );
+    await copyTextSafely(summaryText);
+    setWeeklySummaryModal(summaryText);
+    onNotify(
+      isJp
+        ? '📋 週次フォローサマリーをコピーしました'
+        : '📋 Đã copy báo cáo tổng hợp tuần vào khay nhớ tạm',
+      'success'
+    );
   };
 
   return (
@@ -689,16 +853,41 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               <MessageCircle className="h-5 w-5 text-emerald-600" />
               {isJp
                 ? '週1回フォロー連絡（火曜〜金曜 定期チェックイン）'
-                : 'Hỏi thăm hàng tuần (Lịch Thứ 3 ~ Thứ 6 & Chuyển nghỉ việc 1-click)'}
+                : 'Hỏi thăm hàng tuần (Lịch Thứ 3 ~ Thứ 6 & Nhật ký phản hồi)'}
             </h2>
             <p className="mt-1 text-xs text-[#64748B]">
               {isJp
-                ? '4週ローテーション（体調・職場・シフト給与・生活面談）で1-click連絡＆次回予定（+7日）を自動計算します。退職申し出があればそのまま退職者管理タブへ移行できます。'
-                : 'Tự động xoay vòng 4 chủ đề hỏi thăm (Sức khỏe, Công việc, Ca & Lương, Đời sống), tính lịch +7 ngày tiếp theo và chuyển thẳng sang Quản lý nghỉ việc kèm 2 mẫu tin nhắn.'}
+                ? '3段階ステータス（未連絡 / 返信待ち / 返信確認済）・連絡履歴ログ・担当者生年に応じたベトナム語敬称自動判定を搭載。'
+                : 'Theo dõi rõ 3 trạng thái (Chưa nhắn / Chờ trả lời / Đã phản hồi), lưu lịch sử từng tuần & tự chia xưng hô tiếng Việt theo năm sinh.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Sender Birth Year setting */}
+            <label
+              title={
+                isJp
+                  ? '担当者（あなた）の生年：ベトナム語メッセージの anh/chị/bạn/em 自動判定に使用します'
+                  : 'Năm sinh của bạn (người nhắn) để tự động chia xưng hô anh/chị/bạn/em'
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#334155] whitespace-nowrap shrink-0"
+            >
+              <span>{isJp ? '担当者生年:' : 'Năm sinh người nhắn:'}</span>
+              <input
+                type="number"
+                min={1950}
+                max={2015}
+                value={senderBirthYear}
+                onChange={(e) => {
+                  const val = Math.round(Number(e.target.value));
+                  if (Number.isFinite(val)) {
+                    setSenderBirthYear(val);
+                  }
+                }}
+                className="w-16 rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-center font-mono text-xs font-bold text-[#0F172A] tabular-nums"
+              />
+            </label>
+
             <input
               ref={fileImportRef}
               type="file"
@@ -748,14 +937,32 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               {isJp ? '在留カード一括読込' : 'Đọc nhiều Thẻ Ngoại Kiều'}
             </button>
             {normalizedRecords.length > 0 && (
-              <button
-                type="button"
-                onClick={() => exportWeeklyFollowupsToExcel(normalizedRecords)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {isJp ? 'Excel出力' : 'Xuất Excel'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyWeeklySummary()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {isJp ? '📋 週次サマリーコピー' : '📋 Copy báo cáo tuần'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportWeeklyFollowupsToExcel(normalizedRecords)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {isJp ? 'Excel出力' : 'Xuất Excel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkDeleteConfirmOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {isJp ? '一括削除（リスト全消去）' : 'Xóa tất cả'}
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -771,45 +978,26 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           </div>
         )}
 
-        {/* KPI BAR */}
+        {/* KPI BAR (3 DISTINCT CONTACT STATES + EXCLUDED) */}
         <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <button
             type="button"
             onClick={() =>
               setStatusFilter((prev) =>
-                prev === 'overdue_or_today' ? 'all' : 'overdue_or_today'
+                prev === 'not_contacted' ? 'all' : 'not_contacted'
               )
             }
             className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-              statusFilter === 'overdue_or_today'
+              statusFilter === 'not_contacted'
                 ? 'border-rose-400 bg-rose-50'
                 : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-rose-200'
             }`}
           >
             <div className="text-[11px] font-semibold text-rose-700">
-              {isJp ? '🔴 本日連絡・期限超過' : '🔴 Cần hỏi hôm nay / Quá hạn'}
+              {isJp ? '🔴 未連絡（今週未送信）' : '🔴 未連絡（Chưa nhắn tuần này）'}
             </div>
             <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
-              {summaryStats.overdueOrToday}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              setStatusFilter((prev) => (prev === 'upcoming' ? 'all' : 'upcoming'))
-            }
-            className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-              statusFilter === 'upcoming'
-                ? 'border-amber-400 bg-amber-50'
-                : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-amber-200'
-            }`}
-          >
-            <div className="text-[11px] font-semibold text-amber-800">
-              {isJp ? '🟡 3日以内に連絡予定' : '🟡 Sắp tới lịch (≤ 3 ngày)'}
-            </div>
-            <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
-              {summaryStats.upcoming}
+              {summaryStats.notContacted}
             </div>
           </button>
 
@@ -817,20 +1005,41 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             type="button"
             onClick={() =>
               setStatusFilter((prev) =>
-                prev === 'done_this_week' ? 'all' : 'done_this_week'
+                prev === 'waiting_reply' ? 'all' : 'waiting_reply'
               )
             }
             className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-              statusFilter === 'done_this_week'
+              statusFilter === 'waiting_reply'
+                ? 'border-amber-400 bg-amber-50'
+                : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-amber-200'
+            }`}
+          >
+            <div className="text-[11px] font-semibold text-amber-800">
+              {isJp ? '🟡 連絡済・返信待ち' : '🟡 連絡済・返信待ち（Chờ trả lời）'}
+            </div>
+            <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
+              {summaryStats.waitingReply}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setStatusFilter((prev) =>
+                prev === 'reply_confirmed' ? 'all' : 'reply_confirmed'
+              )
+            }
+            className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+              statusFilter === 'reply_confirmed'
                 ? 'border-emerald-400 bg-emerald-50'
                 : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-emerald-200'
             }`}
           >
             <div className="text-[11px] font-semibold text-emerald-700">
-              {isJp ? '🟢 今週連絡完了済' : '🟢 Đã hỏi thăm tuần này'}
+              {isJp ? '🟢 返信確認済（今週完了）' : '🟢 返信確認済（Đã phản hồi）'}
             </div>
             <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
-              {summaryStats.doneThisWeek}
+              {summaryStats.replyConfirmed}
             </div>
           </button>
 
@@ -882,6 +1091,34 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 {wd} ({summaryStats.byWeekday[wd] || 0})
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() =>
+                setStatusFilter((prev) =>
+                  prev === 'waiting_reply' ? 'all' : 'waiting_reply'
+                )
+              }
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                statusFilter === 'waiting_reply'
+                  ? 'border border-amber-500 bg-amber-500 text-white'
+                  : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <Clock className="h-3 w-3" />
+              {isJp
+                ? `⏳ 返信待ちのみ (${summaryStats.waitingReply})`
+                : `⏳ 返信待ちのみ (Chờ trả lời: ${summaryStats.waitingReply})`}
+            </button>
+            {statusFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+                {isJp ? '絞込解除' : 'Hiện tất cả'}
+              </button>
+            )}
           </div>
 
           <div className="relative min-w-[240px] flex-1 max-w-sm">
@@ -893,7 +1130,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               placeholder={
                 isJp
                   ? '氏名・企業名・在留カード番号・メモで検索...'
-                  : 'Tìm theo tên, công ty, số thẻ, FB, ghi chú...'
+                  : 'Tìm theo tên, công ty, số thẻ, năm sinh, ghi chú...'
               }
               className="w-full rounded-md border border-[#E2E8F0] bg-white py-1.5 pl-8 pr-7 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
             />
@@ -938,6 +1175,18 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             const activeLang = getActiveLang(record);
             const messageText = getActiveMessageText(record);
             const isOcrBusy = ocrLoadingId === record.id;
+            const pronounInfo = resolveVietnamesePronouns(record, senderBirthYear);
+            const historyLogs = record.historyLogs || [];
+            const isHistoryOpen = Boolean(expandedHistoryIds[record.id]);
+            const selectedReaction =
+              replyReactionDrafts[record.id] ||
+              (record.reactionStatus === 'resigning_excluded'
+                ? 'good'
+                : record.reactionStatus);
+            const replyInputValue =
+              replyDrafts[record.id] !== undefined
+                ? replyDrafts[recKey(record.id)]
+                : record.memo || '';
 
             const scheduleBadgeClass =
               schedule.tone === 'rose'
@@ -1015,11 +1264,16 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       </span>
                       <span className="font-mono tabular-nums">
                         <Calendar className="mr-1 inline h-3 w-3 text-[#64748B]" />
-                        {isJp ? '前回:' : 'Lần trước:'}{' '}
-                        <strong>{record.lastContactDate || '—'}</strong> →{' '}
-                        {isJp ? '次回:' : 'Lần tới:'}{' '}
+                        {isJp ? '前回:' : 'Nhắn gần nhất:'}{' '}
+                        <strong>{record.lastSentAt || record.lastContactDate || '—'}</strong> →{' '}
+                        {isJp ? '次回:' : 'Lịch tới:'}{' '}
                         <strong>{record.nextScheduledDate || '—'}</strong>
                       </span>
+                      {record.lastReplyAt && (
+                        <span className="font-mono text-emerald-700 tabular-nums">
+                          💬 {isJp ? '最終返信:' : 'Phản hồi:'} <strong>{record.lastReplyAt}</strong>
+                        </span>
+                      )}
                       {record.residenceCardNumber && (
                         <span className="font-mono tabular-nums">
                           🪪 {record.residenceCardNumber}
@@ -1028,6 +1282,84 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       )}
                       {record.fbName && <span>💬 FB: {record.fbName}</span>}
                       {record.phone && <span className="font-mono">📞 {record.phone}</span>}
+                    </div>
+
+                    {/* INLINE BIRTH YEAR / BIRTHDATE / GENDER FOR PRONOUNS */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569]">
+                        <span>{isJp ? '生年:' : 'Năm sinh:'}</span>
+                        <input
+                          type="number"
+                          min={1950}
+                          max={2015}
+                          placeholder="1998"
+                          value={record.birthYear || ''}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            const yr = parseBirthYearFromFlexibleInput(rawVal);
+                            onSaveSingleRecord(
+                              {
+                                ...record,
+                                birthYear: yr,
+                                updatedAt: new Date().toISOString(),
+                              },
+                              false
+                            );
+                          }}
+                          className="w-14 rounded border border-[#CBD5E1] bg-white px-1 py-0.5 text-center font-mono text-[11px] font-semibold text-[#0F172A] tabular-nums"
+                        />
+                      </label>
+
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569]">
+                        <span>{isJp ? '生年月日:' : 'Ngày sinh:'}</span>
+                        <input
+                          type="date"
+                          value={record.birthDate || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            onSaveSingleRecord(
+                              {
+                                ...record,
+                                birthDate: val,
+                                birthYear:
+                                  parseBirthYearFromFlexibleInput(undefined, val) ||
+                                  record.birthYear,
+                                updatedAt: new Date().toISOString(),
+                              },
+                              false
+                            );
+                          }}
+                          className="rounded border border-[#CBD5E1] bg-white px-1 py-0.5 font-mono text-[11px] text-[#0F172A]"
+                        />
+                      </label>
+
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569]">
+                        <span>{isJp ? '性別:' : 'Giới tính:'}</span>
+                        <select
+                          value={record.gender || ''}
+                          onChange={(e) =>
+                            onSaveSingleRecord(
+                              {
+                                ...record,
+                                gender: e.target.value,
+                                updatedAt: new Date().toISOString(),
+                              },
+                              false
+                            )
+                          }
+                          className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[11px] font-semibold text-[#0F172A] cursor-pointer"
+                        >
+                          <option value="">{isJp ? '未設定' : 'Chưa rõ'}</option>
+                          <option value="男">{isJp ? '男 (Nam)' : 'Nam (男)'}</option>
+                          <option value="女">{isJp ? '女 (Nữ)' : 'Nữ (女)'}</option>
+                        </select>
+                      </label>
+
+                      {activeLang === 'vi' && (
+                        <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          🗣️ {pronounInfo.ruleSummary}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -1124,18 +1456,22 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   </div>
                 </div>
 
-                {/* REACTION STATUS & MEMO BAR */}
+                {/* REACTION RECORDING BAR (💾 返信を記録) */}
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#F1F5F9] pt-2.5">
                   <div className="flex flex-wrap items-center gap-1">
                     {(['good', 'needs_followup', 'needs_interview'] as WeeklyFollowupReaction[]).map(
                       (reactionKey) => {
                         const meta = WEEKLY_REACTION_META[reactionKey];
-                        const active = record.reactionStatus === reactionKey;
+                        const active = selectedReaction === reactionKey;
                         return (
                           <button
                             key={reactionKey}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setReplyReactionDrafts((prev) => ({
+                                ...prev,
+                                [record.id]: reactionKey,
+                              }));
                               onSaveSingleRecord(
                                 {
                                   ...record,
@@ -1143,8 +1479,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                                   updatedAt: new Date().toISOString(),
                                 },
                                 false
-                              )
-                            }
+                              );
+                            }}
                             className={`rounded-md border px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                               active
                                 ? meta.badgeClass
@@ -1160,24 +1496,29 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
                   <input
                     type="text"
-                    value={record.memo || ''}
+                    value={replyInputValue}
                     onChange={(e) =>
-                      onSaveSingleRecord(
-                        {
-                          ...record,
-                          memo: e.target.value,
-                          updatedAt: new Date().toISOString(),
-                        },
-                        false
-                      )
+                      setReplyDrafts((prev) => ({
+                        ...prev,
+                        [record.id]: e.target.value,
+                      }))
                     }
                     placeholder={
                       isJp
-                        ? 'フォローメモ・本人の反応を入力...'
-                        : 'Ghi chú phản hồi của ứng viên...'
+                        ? '本人の返信内容を要約して入力...'
+                        : 'Tóm tắt câu trả lời của bạn ấy rồi bấm Lưu phản hồi...'
                     }
                     className="min-w-[200px] flex-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
                   />
+
+                  <button
+                    type="button"
+                    onClick={() => handleRecordReplyClick(record)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {isJp ? '💾 返信を記録' : '💾 Lưu phản hồi'}
+                  </button>
                 </div>
 
                 {/* 4-TOPIC ROTATING CHECK-IN COMPOSER */}
@@ -1250,33 +1591,145 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       className="mt-2 w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs leading-relaxed text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
                     />
 
-                    <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await copyTextSafely(messageText);
-                          onNotify(
-                            isJp ? '📋 メッセージをコピーしました' : '📋 Đã copy tin nhắn',
-                            'info'
-                          );
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#334155] hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        onClick={() =>
+                          setExpandedHistoryIds((prev) => ({
+                            ...prev,
+                            [record.id]: !prev[record.id],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#334155] hover:bg-slate-50 whitespace-nowrap shrink-0 tabular-nums cursor-pointer"
                       >
-                        <Copy className="h-3.5 w-3.5" />
-                        {isJp ? 'コピーのみ' : 'Chỉ copy'}
+                        <History className="h-3.5 w-3.5 text-indigo-600" />
+                        {isJp
+                          ? `📜 過去の連絡履歴（${historyLogs.length}件）`
+                          : `📜 Lịch sử hỏi thăm（${historyLogs.length} lần）`}
+                        {isHistoryOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyAndMarkCompleted(record)}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {isJp
-                          ? 'コピー＆今週連絡済みにする (+7日)'
-                          : 'Copy & Đánh dấu xong tuần này (+7 ngày)'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await copyTextSafely(messageText);
+                            onNotify(
+                              isJp
+                                ? '📋 メッセージをコピーしました'
+                                : '📋 Đã copy tin nhắn',
+                              'info'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#334155] hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          {isJp ? 'コピーのみ' : 'Chỉ copy'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyAndMarkCompleted(record)}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {isJp
+                            ? 'コピー＆今週連絡済みにする (+7日)'
+                            : 'Copy & Đánh dấu đã nhắn tuần này (+7 ngày)'}
+                        </button>
+                      </div>
                     </div>
+                  </div>
+                )}
+
+                {/* HISTORY LOG FOR EXCLUDED RECORD OR EXPANDED HISTORY DRAWER */}
+                {record.reactionStatus === 'resigning_excluded' && historyLogs.length > 0 && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedHistoryIds((prev) => ({
+                          ...prev,
+                          [record.id]: !prev[record.id],
+                        }))
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#334155] hover:bg-slate-50 tabular-nums cursor-pointer"
+                    >
+                      <History className="h-3.5 w-3.5 text-indigo-600" />
+                      {isJp
+                        ? `📜 過去の連絡履歴（${historyLogs.length}件）`
+                        : `📜 Lịch sử hỏi thăm（${historyLogs.length} lần）`}
+                      {isHistoryOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {isHistoryOpen && (
+                  <div className="mt-2.5 rounded-md border border-indigo-100 bg-indigo-50/40 p-3">
+                    <div className="mb-2 text-[11px] font-bold text-indigo-900">
+                      {isJp
+                        ? '📜 過去の連絡・返信履歴ログ'
+                        : '📜 Nhật ký lịch sử nhắn tin & phản hồi'}
+                    </div>
+                    {historyLogs.length === 0 ? (
+                      <p className="text-xs text-[#64748B]">
+                        {isJp
+                          ? 'まだ履歴はありません。「コピー＆今週連絡済みにする」または「返信を記録」で自動記録されます。'
+                          : 'Chưa có lịch sử. Hệ thống sẽ tự lưu khi bạn bấm Copy & Đánh dấu đã nhắn hoặc Lưu phản hồi.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {historyLogs.map((entry) => {
+                          const reactMeta = entry.reactionStatus
+                            ? WEEKLY_REACTION_META[entry.reactionStatus]
+                            : null;
+                          return (
+                            <div
+                              key={entry.id}
+                              className="rounded border border-[#E2E8F0] bg-white p-2 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-mono text-[11px] font-bold text-[#0F172A] tabular-nums">
+                                  📤 {entry.sentAt} · {entry.topicLabel}
+                                </span>
+                                {entry.replyConfirmedAt ? (
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      reactMeta?.badgeClass ||
+                                      'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                    }`}
+                                  >
+                                    ✅ {entry.replyConfirmedAt} ·{' '}
+                                    {reactMeta
+                                      ? isJp
+                                        ? reactMeta.labelJa
+                                        : reactMeta.labelVi
+                                      : ''}
+                                  </span>
+                                ) : (
+                                  <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    ⏳ {isJp ? '返信待ち' : 'Đang chờ trả lời'}
+                                  </span>
+                                )}
+                              </div>
+                              {entry.replySummary && (
+                                <div className="mt-1 text-xs font-medium text-[#1E293B]">
+                                  💬 {entry.replySummary}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1296,6 +1749,139 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* MULTI-SHEET EXCEL PICKER MODAL */}
+      {sheetPickerModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-lg rounded-lg border border-[#E2E8F0] bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
+                <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                {isJp
+                  ? `Excelシート選択（${sheetPickerModal.fileName}）`
+                  : `Chọn Sheet nhập dữ liệu (${sheetPickerModal.fileName})`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSheetPickerModal(null)}
+                className="rounded p-1 text-[#64748B] hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2.5 text-xs text-[#475569]">
+              {isJp
+                ? '「*氏名 / 氏名」と「所属機関 / 企業名」を含むシートを自動で優先選択しました。事業所名シートはスキップ対象です。'
+                : 'Hệ thống đã tự động ưu tiên sheet có cột "*氏名 / 氏名" & "所属機関 / 企業名" và bỏ qua sheet danh sách công ty/chi nhánh.'}
+            </p>
+
+            <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
+              {sheetPickerModal.sheets.map((s) => {
+                const isSelected = sheetPickerModal.selectedIndex === s.sheetIndex;
+                return (
+                  <button
+                    key={s.sheetName}
+                    type="button"
+                    onClick={() =>
+                      setSheetPickerModal((prev) =>
+                        prev ? { ...prev, selectedIndex: s.sheetIndex } : prev
+                      )
+                    }
+                    className={`flex w-full items-center justify-between gap-2 rounded-md border p-3 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-emerald-500 bg-emerald-50'
+                        : 'border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#0F172A]">
+                        {s.sheetName}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {s.hasNameCol && (
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800">
+                            ✓ 氏名列あり
+                          </span>
+                        )}
+                        {s.hasCompanyCol && (
+                          <span className="rounded bg-blue-100 px-1.5 py-0.5 font-semibold text-blue-800">
+                            ✓ 所属機関・企業列あり
+                          </span>
+                        )}
+                        {s.isCompanyOnlySheet && (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 font-semibold text-slate-700">
+                            ⚠️ 事業所・企業一覧シート（スキップ推奨）
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs font-bold text-[#0F172A] tabular-nums">
+                      {s.rowCount} {isJp ? '名' : 'người'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSheetPickerModal(null)}
+                className="rounded-md border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold text-[#475569] cursor-pointer"
+              >
+                {isJp ? 'キャンセル' : 'Hủy'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSheetPickerImport}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {isJp ? 'このシートを取り込む' : 'Nhập sheet đã chọn'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BULK DELETE CONFIRMATION MODAL */}
+      {bulkDeleteConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-lg border border-rose-200 bg-white p-5 shadow-xl">
+            <div className="flex items-center gap-2 text-rose-700">
+              <AlertTriangle className="h-5 w-5 shrink-0" />
+              <h3 className="text-sm font-bold">
+                {isJp
+                  ? `現在のフォローリスト（全${normalizedRecords.length}件）をすべて削除しますか？`
+                  : `Bạn có chắc muốn xóa sạch danh sách hỏi thăm（toàn bộ ${normalizedRecords.length} người）?`}
+              </h3>
+            </div>
+            <p className="mt-2 text-xs text-[#475569]">
+              {isJp
+                ? '誤って取り込んだシートをやり直す際にご利用ください。削除後は新しいExcel / Googleシートをすぐ再読込できます。（他のタブの応募者・退職者データは保持されます）'
+                : 'Dùng để xóa nhanh danh sách nạp nhầm trước khi nhập lại file Excel mới. (Dữ liệu Ứng viên và Nghỉ việc ở các tab khác vẫn được giữ nguyên 100%).'}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBulkDeleteConfirmOpen(false)}
+                className="rounded-md border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-50 cursor-pointer"
+              >
+                {isJp ? 'キャンセル' : 'Hủy'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmBulkDeleteAll}
+                className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isJp ? `全${normalizedRecords.length}件を削除する` : `Xác nhận xóa ${normalizedRecords.length} người`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1360,11 +1946,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   rows={6}
                   value={sheetPasteText}
                   onChange={(e) => setSheetPasteText(e.target.value)}
-                  placeholder={
-                    isJp
-                      ? '管理番号\t氏名\t企業名\t店舗\t国籍\t連絡曜日\t前回連絡日\tメモ...'
-                      : '管理番号\t氏名\t企業名\t店舗\t国籍\t連絡曜日\t前回連絡日\tメモ...'
-                  }
+                  placeholder="管理番号&#9;氏名&#9;生年月日&#9;性別&#9;企業名&#9;店舗&#9;国籍&#9;連絡曜日&#9;前回連絡日&#9;メモ"
                   className="mt-1.5 w-full rounded-md border border-[#CBD5E1] p-2.5 font-mono text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
                 />
                 <div className="mt-2 flex justify-end gap-2">
@@ -1447,30 +2029,53 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-[#475569]">
-                  {isJp ? '受入企業名' : 'Công ty tiếp nhận'}
+                  {isJp ? '生年 (例: 1997)' : 'Năm sinh (VD: 1997)'}
                 </label>
                 <input
-                  type="text"
-                  value={newRecForm.companyName}
+                  type="number"
+                  min={1950}
+                  max={2015}
+                  placeholder="1997"
+                  value={newRecForm.birthYear}
                   onChange={(e) =>
-                    setNewRecForm((p) => ({ ...p, companyName: e.target.value }))
+                    setNewRecForm((p) => ({ ...p, birthYear: e.target.value }))
                   }
-                  placeholder="株式会社〇〇"
-                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-xs text-[#0F172A]"
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-[#475569]">
-                  {isJp ? '店舗・配属先' : 'Cửa hàng / Nơi làm việc'}
+                  {isJp ? '性別' : 'Giới tính'}
+                </label>
+                <select
+                  value={newRecForm.gender}
+                  onChange={(e) =>
+                    setNewRecForm((p) => ({ ...p, gender: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-xs text-[#0F172A]"
+                >
+                  <option value="">{isJp ? '未設定' : 'Chưa rõ'}</option>
+                  <option value="男">{isJp ? '男 (Nam)' : 'Nam (男)'}</option>
+                  <option value="女">{isJp ? '女 (Nữ)' : 'Nữ (女)'}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#475569]">
+                  {isJp ? '生年月日' : 'Ngày sinh (tùy chọn)'}
                 </label>
                 <input
-                  type="text"
-                  value={newRecForm.workplaceName}
+                  type="date"
+                  value={newRecForm.birthDate}
                   onChange={(e) =>
-                    setNewRecForm((p) => ({ ...p, workplaceName: e.target.value }))
+                    setNewRecForm((p) => ({
+                      ...p,
+                      birthDate: e.target.value,
+                      birthYear:
+                        p.birthYear ||
+                        String(parseBirthYearFromFlexibleInput(undefined, e.target.value) || ''),
+                    }))
                   }
-                  placeholder="新宿店"
-                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-xs text-[#0F172A]"
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
                 />
               </div>
               <div>
@@ -1496,15 +2101,29 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-[#475569]">
-                  {isJp ? '管理番号' : 'Mã quản lý'}
+                  {isJp ? '受入企業名' : 'Công ty tiếp nhận'}
                 </label>
                 <input
                   type="text"
-                  value={newRecForm.managementCode}
+                  value={newRecForm.companyName}
                   onChange={(e) =>
-                    setNewRecForm((p) => ({ ...p, managementCode: e.target.value }))
+                    setNewRecForm((p) => ({ ...p, companyName: e.target.value }))
                   }
-                  placeholder="K-001"
+                  placeholder="株式会社〇〇"
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-xs text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#475569]">
+                  {isJp ? '店舗・配属先' : 'Cửa hàng / Nơi làm việc'}
+                </label>
+                <input
+                  type="text"
+                  value={newRecForm.workplaceName}
+                  onChange={(e) =>
+                    setNewRecForm((p) => ({ ...p, workplaceName: e.target.value }))
+                  }
+                  placeholder="新宿店"
                   className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-xs text-[#0F172A]"
                 />
               </div>
@@ -1700,7 +2319,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       type="button"
                       onClick={async () => {
                         await copyTextSafely(transferModal.candidateNativeMsg);
-                        onNotify(isJp ? '📋 本人向け文面をコピーしました' : '📋 Đã copy tin nhắn cho ứng viên', 'success');
+                        onNotify(
+                          isJp
+                            ? '📋 本人向け文面をコピーしました'
+                            : '📋 Đã copy tin nhắn cho ứng viên',
+                          'success'
+                        );
                       }}
                       className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
                     >
@@ -1731,7 +2355,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       type="button"
                       onClick={async () => {
                         await copyTextSafely(transferModal.eigyoJapaneseMsg);
-                        onNotify(isJp ? '📋 営業向け報告文をコピーしました' : '📋 Đã copy báo cáo cho Eigyo', 'success');
+                        onNotify(
+                          isJp
+                            ? '📋 営業向け報告文をコピーしました'
+                            : '📋 Đã copy báo cáo cho Eigyo',
+                          'success'
+                        );
                       }}
                       className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
                     >
@@ -1765,6 +2394,68 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* WEEKLY SUMMARY REPORT MODAL */}
+      {weeklySummaryModal !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#0F172A]">
+                {isJp
+                  ? '📋 週次フォローサマリー（プレビュー＆編集）'
+                  : '📋 Báo cáo tổng hợp follow tuần (Xem trước & Sửa trước khi gửi)'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setWeeklySummaryModal(null)}
+                className="text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-[#64748B]">
+              {isJp
+                ? 'クリップボードにコピー済みです。必要に応じて追記・修正して再コピーできます。'
+                : 'Nội dung đã được copy sẵn vào bộ nhớ tạm. Bạn có thể sửa trực tiếp bên dưới rồi copy lại.'}
+            </p>
+            <textarea
+              rows={14}
+              value={weeklySummaryModal}
+              onChange={(e) => setWeeklySummaryModal(e.target.value)}
+              className="mt-3 w-full rounded-md border border-[#CBD5E1] bg-[#F8FAFC] p-3 font-mono text-xs leading-relaxed text-[#0F172A] focus:border-emerald-500 focus:bg-white focus:outline-none"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setWeeklySummaryModal(null)}
+                className="rounded-md border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-50 cursor-pointer"
+              >
+                {isJp ? '閉じる' : 'Đóng'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyTextSafely(weeklySummaryModal);
+                  onNotify(
+                    isJp
+                      ? '📋 サマリーを再コピーしました'
+                      : '📋 Đã copy lại báo cáo tuần',
+                    'success'
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {isJp ? 'この内容をコピー' : 'Copy nội dung này'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+function recKey(id: string): string {
+  return id;
+}

@@ -426,6 +426,23 @@ export type WeeklyFollowupReaction =
   | 'needs_interview'
   | 'resigning_excluded';
 
+export type WeeklyFollowupContactState =
+  | 'not_contacted'
+  | 'waiting_reply'
+  | 'reply_confirmed';
+
+export interface WeeklyFollowupHistoryEntry {
+  id: string;
+  sentAt: string; // YYYY-MM-DD HH:mm
+  sentDateYmd: string; // YYYY-MM-DD
+  topicIndex: 0 | 1 | 2 | 3;
+  topicLabel: string;
+  messagePreview?: string;
+  replyConfirmedAt?: string; // YYYY-MM-DD HH:mm
+  reactionStatus?: WeeklyFollowupReaction;
+  replySummary?: string;
+}
+
 export interface WeeklyFollowupRecord {
   id: string;
   managementCode?: string;
@@ -433,6 +450,7 @@ export interface WeeklyFollowupRecord {
   nationality?: string;
   gender?: string;
   birthDate?: string;
+  birthYear?: number;
   address?: string;
   residenceCardNumber?: string;
   visaStatus?: string;
@@ -443,11 +461,15 @@ export interface WeeklyFollowupRecord {
   phone?: string;
   fbName?: string;
   weekdaySchedule: WeeklyFollowupWeekday;
+  contactState?: WeeklyFollowupContactState;
   lastContactDate?: string; // YYYY-MM-DD
   nextScheduledDate?: string; // YYYY-MM-DD (lastContactDate + 7 days)
+  lastSentAt?: string; // YYYY-MM-DD HH:mm
+  lastReplyAt?: string; // YYYY-MM-DD HH:mm
   topicIndex: 0 | 1 | 2 | 3;
   reactionStatus: WeeklyFollowupReaction;
   memo?: string;
+  historyLogs?: WeeklyFollowupHistoryEntry[];
   linkedCandidateId?: string;
   hasFrontCardImage?: boolean;
   hasBackCardImage?: boolean;

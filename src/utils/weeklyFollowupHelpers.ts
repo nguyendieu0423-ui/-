@@ -3,6 +3,8 @@ import type {
   Candidate,
   NyukanBilingualLang,
   ResignationRecord,
+  WeeklyFollowupContactState,
+  WeeklyFollowupHistoryEntry,
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
   WeeklyFollowupWeekday,
@@ -22,6 +24,8 @@ import {
   normalizePersonNameKey,
   parseTabSeparatedMatrix,
 } from './nyukanHelpers';
+
+export const DEFAULT_WEEKLY_SENDER_BIRTH_YEAR = 1999;
 
 export const WEEKLY_WEEKDAY_OPTIONS: WeeklyFollowupWeekday[] = [
   '火曜',
@@ -105,6 +109,24 @@ export const WEEKLY_CHECKIN_TOPICS: WeeklyCheckinTopicInfo[] = [
   },
 ];
 
+export function getJstNowDateTime(): string {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tokyo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const getPart = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value || '00';
+  const hh = getPart('hour') === '24' ? '00' : getPart('hour');
+  return `${getPart('year')}-${getPart('month')}-${getPart('day')} ${hh}:${getPart('minute')}`;
+}
+
 export function normalizeWeeklyWeekday(raw?: unknown): WeeklyFollowupWeekday {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return '未設定';
@@ -115,6 +137,47 @@ export function normalizeWeeklyWeekday(raw?: unknown): WeeklyFollowupWeekday {
   return '未設定';
 }
 
+export function normalizeWeeklyGender(raw?: unknown): '男' | '女' | '' {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (/^(男|男性|m|male|nam)$/.test(s) || s.includes('男')) return '男';
+  if (/^(女|女性|f|female|nữ|nu)$/.test(s) || s.includes('女')) return '女';
+  return '';
+}
+
+export function parseBirthYearFromFlexibleInput(
+  rawYear?: unknown,
+  rawBirthDate?: unknown
+): number | undefined {
+  const tryParse = (val: unknown): number | undefined => {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const y = Math.round(val);
+      if (y >= 1940 && y <= 2020) return y;
+    }
+    const s = String(val || '')
+      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .trim();
+    if (!s) return undefined;
+
+    const fourDigit = s.match(/(?:^|\D)(19\d{2}|20[0-2]\d)(?:\D|$)/);
+    if (fourDigit) {
+      const y = Number(fourDigit[1]);
+      if (y >= 1940 && y <= 2020) return y;
+    }
+
+    const wareki = s.match(/(昭和|平成|令和)\s*(元|\d{1,2})\s*年/);
+    if (wareki) {
+      const eraNum = wareki[2] === '元' ? 1 : Number(wareki[2]);
+      const base = wareki[1] === '昭和' ? 1925 : wareki[1] === '平成' ? 1988 : 2018;
+      const y = base + eraNum;
+      if (y >= 1940 && y <= 2020) return y;
+    }
+    return undefined;
+  };
+
+  return tryParse(rawYear) ?? tryParse(rawBirthDate);
+}
+
 export function normalizeWeeklyFollowupDates(
   record: WeeklyFollowupRecord
 ): WeeklyFollowupRecord {
@@ -122,6 +185,8 @@ export function normalizeWeeklyFollowupDates(
   const explicitNext = normalizeFlexibleDateToYmd(record.nextScheduledDate) || '';
   const nextScheduledDate = lastContactDate ? addDaysToYmd(lastContactDate, 7) : explicitNext;
   const birthDate = normalizeFlexibleDateToYmd(record.birthDate) || record.birthDate || '';
+  const birthYear = parseBirthYearFromFlexibleInput(record.birthYear, birthDate);
+  const gender = normalizeWeeklyGender(record.gender) || record.gender || '';
   const visaExpiry = normalizeFlexibleDateToYmd(record.visaExpiry) || record.visaExpiry || '';
   const residenceCardNumber =
     sanitizeResidenceCardNumber(record.residenceCardNumber) || record.residenceCardNumber || '';
@@ -130,15 +195,26 @@ export function normalizeWeeklyFollowupDates(
     rawTopic === 0 || rawTopic === 1 || rawTopic === 2 || rawTopic === 3 ? rawTopic : 0
   ) as 0 | 1 | 2 | 3;
 
+  let contactState: WeeklyFollowupContactState = record.contactState || 'not_contacted';
+  if (!record.contactState && lastContactDate) {
+    contactState = 'waiting_reply';
+  }
+
   return {
     ...record,
     nationality: record.nationality ? normalizeResignationNationality(record.nationality) : '',
+    gender,
     birthDate,
+    birthYear,
     visaExpiry,
     residenceCardNumber,
     weekdaySchedule: normalizeWeeklyWeekday(record.weekdaySchedule),
+    contactState,
     lastContactDate,
     nextScheduledDate,
+    lastSentAt: record.lastSentAt || (lastContactDate ? `${lastContactDate}` : ''),
+    lastReplyAt: record.lastReplyAt || '',
+    historyLogs: Array.isArray(record.historyLogs) ? record.historyLogs : [],
     topicIndex,
     reactionStatus: record.reactionStatus || 'good',
   };
@@ -154,7 +230,8 @@ function diffDaysYmd(fromYmd: string, toYmd: string): number {
 }
 
 export interface WeeklyFollowupScheduleAssessment {
-  kind: 'excluded' | 'overdue_or_today' | 'upcoming' | 'done_this_week';
+  kind: 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded';
+  isUrgent: boolean;
   daysUntilNext: number | null;
   overdueDays: number;
   sortPriority: number;
@@ -170,6 +247,7 @@ export function computeWeeklyFollowupScheduleStatus(
   if (record.reactionStatus === 'resigning_excluded') {
     return {
       kind: 'excluded',
+      isUrgent: false,
       daysUntilNext: null,
       overdueDays: 0,
       sortPriority: 4,
@@ -183,55 +261,146 @@ export function computeWeeklyFollowupScheduleStatus(
   const nextYmd =
     (lastYmd ? addDaysToYmd(lastYmd, 7) : normalizeFlexibleDateToYmd(record.nextScheduledDate)) || '';
 
-  if (!lastYmd || !nextYmd) {
-    return {
-      kind: 'overdue_or_today',
-      daysUntilNext: 0,
-      overdueDays: 0,
-      sortPriority: 1,
-      badgeJa: '🔴 未連絡（今週要フォロー）',
-      badgeVi: '🔴 Chưa hỏi thăm (Cần liên hệ)',
-      tone: 'rose',
-    };
-  }
+  const daysUntilNext = nextYmd ? diffDaysYmd(todayYmd, nextYmd) : null;
+  const inCurrentCycle = Boolean(lastYmd && nextYmd && daysUntilNext !== null && daysUntilNext > 0);
 
-  const daysUntilNext = diffDaysYmd(todayYmd, nextYmd);
-  if (daysUntilNext <= 0) {
-    const overdueDays = Math.abs(daysUntilNext);
+  if (!inCurrentCycle || record.contactState === 'not_contacted') {
+    const overdueDays =
+      daysUntilNext !== null && daysUntilNext < 0 ? Math.abs(daysUntilNext) : 0;
+    const isDueToday = daysUntilNext === 0 && Boolean(lastYmd);
     return {
-      kind: 'overdue_or_today',
-      daysUntilNext,
+      kind: 'not_contacted',
+      isUrgent: true,
+      daysUntilNext: daysUntilNext ?? 0,
       overdueDays,
       sortPriority: overdueDays > 0 ? 0 : 1,
       badgeJa:
-        overdueDays > 0 ? `🔴 期限超過 (+${overdueDays}日)` : '🔴 本日連絡予定',
+        overdueDays > 0
+          ? `🔴 未連絡・期限超過 (+${overdueDays}日)`
+          : isDueToday
+          ? '🔴 未連絡（本日連絡予定）'
+          : '🔴 未連絡（今週未送信）',
       badgeVi:
-        overdueDays > 0 ? `🔴 Quá hạn +${overdueDays} ngày` : '🔴 Hôm nay cần hỏi thăm',
+        overdueDays > 0
+          ? `🔴 未連絡（Chưa nhắn tuần này · Quá hạn ${overdueDays} ngày）`
+          : isDueToday
+          ? '🔴 未連絡（Chưa nhắn tuần này · Đến hẹn hôm nay）'
+          : '🔴 未連絡（Chưa nhắn tuần này）',
       tone: 'rose',
     };
   }
 
-  if (daysUntilNext <= 3) {
+  if (record.contactState === 'reply_confirmed') {
+    const replyLabel = record.lastReplyAt || lastYmd;
     return {
-      kind: 'upcoming',
+      kind: 'reply_confirmed',
+      isUrgent: false,
       daysUntilNext,
       overdueDays: 0,
-      sortPriority: 2,
-      badgeJa: `🟡 あと${daysUntilNext}日`,
-      badgeVi: `🟡 Còn ${daysUntilNext} ngày`,
-      tone: 'amber',
+      sortPriority: 3,
+      badgeJa: `🟢 返信確認済 (${replyLabel})`,
+      badgeVi: `🟢 返信確認済（Đã nhắn & Đã nhận phản hồi ngày ${replyLabel}）`,
+      tone: 'emerald',
     };
   }
 
+  const sentLabel = record.lastSentAt || lastYmd;
   return {
-    kind: 'done_this_week',
+    kind: 'waiting_reply',
+    isUrgent: false,
     daysUntilNext,
     overdueDays: 0,
-    sortPriority: 3,
-    badgeJa: `🟢 今週完了済（次回あと${daysUntilNext}日）`,
-    badgeVi: `🟢 Đã xong tuần này (lần tới còn ${daysUntilNext} ngày)`,
-    tone: 'emerald',
+    sortPriority: 2,
+    badgeJa: `🟡 連絡済・返信待ち (${sentLabel})`,
+    badgeVi: `🟡 連絡済・返信待ち（Đã nhắn lúc ${sentLabel} — Đang chờ trả lời）`,
+    tone: 'amber',
   };
+}
+
+export function markWeeklyRecordSent(
+  record: WeeklyFollowupRecord,
+  topicIndex: 0 | 1 | 2 | 3,
+  messageText: string,
+  sentAt = getJstNowDateTime()
+): WeeklyFollowupRecord {
+  const sentDateYmd = normalizeFlexibleDateToYmd(sentAt.slice(0, 10)) || getJstTodayYmd();
+  const nextScheduledDate = addDaysToYmd(sentDateYmd, 7);
+  const nextTopic = ((topicIndex + 1) % 4) as 0 | 1 | 2 | 3;
+  const topicMeta = WEEKLY_CHECKIN_TOPICS[topicIndex];
+
+  const newEntry: WeeklyFollowupHistoryEntry = {
+    id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    sentAt,
+    sentDateYmd,
+    topicIndex,
+    topicLabel: `Tuần ${topicIndex + 1}: ${topicMeta.shortVi} (${topicMeta.shortJa})`,
+    messagePreview: messageText.trim().slice(0, 260),
+  };
+
+  const prevLogs = Array.isArray(record.historyLogs) ? record.historyLogs : [];
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    contactState: 'waiting_reply',
+    lastSentAt: sentAt,
+    lastContactDate: sentDateYmd,
+    nextScheduledDate,
+    topicIndex: nextTopic,
+    reactionStatus:
+      record.reactionStatus === 'resigning_excluded' ? 'good' : record.reactionStatus,
+    historyLogs: [newEntry, ...prevLogs].slice(0, 60),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function recordWeeklyFollowupReply(
+  record: WeeklyFollowupRecord,
+  reactionStatus: WeeklyFollowupReaction,
+  replySummary: string,
+  replyAt = getJstNowDateTime()
+): WeeklyFollowupRecord {
+  const cleanSummary = replySummary.trim();
+  const sentDateYmd =
+    normalizeFlexibleDateToYmd(record.lastContactDate) ||
+    normalizeFlexibleDateToYmd(replyAt.slice(0, 10)) ||
+    getJstTodayYmd();
+  const nextScheduledDate = addDaysToYmd(sentDateYmd, 7);
+  const prevLogs = Array.isArray(record.historyLogs) ? [...record.historyLogs] : [];
+
+  const waitingIdx = prevLogs.findIndex((entry) => !entry.replyConfirmedAt);
+  if (waitingIdx >= 0) {
+    prevLogs[waitingIdx] = {
+      ...prevLogs[waitingIdx],
+      replyConfirmedAt: replyAt,
+      reactionStatus,
+      replySummary: cleanSummary || prevLogs[waitingIdx].replySummary || 'Đã phản hồi',
+    };
+  } else {
+    const topicIdx = record.topicIndex ?? 0;
+    const topicMeta = WEEKLY_CHECKIN_TOPICS[topicIdx];
+    prevLogs.unshift({
+      id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sentAt: record.lastSentAt || replyAt,
+      sentDateYmd,
+      topicIndex: topicIdx,
+      topicLabel: `Tuần ${topicIdx + 1}: ${topicMeta.shortVi} (${topicMeta.shortJa})`,
+      replyConfirmedAt: replyAt,
+      reactionStatus,
+      replySummary: cleanSummary || 'Đã phản hồi',
+    });
+  }
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    contactState: 'reply_confirmed',
+    lastContactDate: sentDateYmd,
+    nextScheduledDate,
+    lastSentAt: record.lastSentAt || `${sentDateYmd}`,
+    lastReplyAt: replyAt,
+    reactionStatus,
+    memo: cleanSummary || record.memo,
+    historyLogs: prevLogs.slice(0, 60),
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 /**
@@ -339,36 +508,70 @@ function normalizeHeaderToken(raw: string): string {
     .toLowerCase();
 }
 
+export function inspectMatrixHeaderColumns(matrix: string[][]): {
+  headerIdx: number;
+  hasNameCol: boolean;
+  hasCompanyCol: boolean;
+  hasFacilityOnlyHeaders: boolean;
+} {
+  for (let r = 0; r < Math.min(matrix.length, 15); r += 1) {
+    const normalizedCells = matrix[r].map(normalizeHeaderToken);
+    const hasNameCol = normalizedCells.some(
+      (c) =>
+        /^(氏名|名前|フルネーム|fullname|name|họtên|氏名（英語）)$/.test(c) ||
+        (c.includes('氏名') && !/(代表|担当|会社|企業|営業)/.test(c))
+    );
+    const hasCompanyCol = normalizedCells.some((c) =>
+      /所属機関|企業名|会社名|受入企業|受入機関|所属企業|勤務先会社|company/.test(c)
+    );
+    const hasSupportCol = normalizedCells.some((c) =>
+      /管理番号|企業|会社|所属機関|店舗|曜日|連絡日|在留|fb|facebook|国籍|生年|性別/.test(c)
+    );
+    const hasFacilityOnlyHeaders =
+      !hasNameCol &&
+      normalizedCells.some((c) => /事業所名|店舗名|所在地|法人番号|電話番号/.test(c));
+    if ((hasNameCol && hasSupportCol) || (hasNameCol && normalizedCells.filter(Boolean).length >= 2)) {
+      return { headerIdx: r, hasNameCol: true, hasCompanyCol, hasFacilityOnlyHeaders: false };
+    }
+    if (hasFacilityOnlyHeaders) {
+      return { headerIdx: r, hasNameCol: false, hasCompanyCol, hasFacilityOnlyHeaders: true };
+    }
+  }
+  return {
+    headerIdx: -1,
+    hasNameCol: false,
+    hasCompanyCol: false,
+    hasFacilityOnlyHeaders: false,
+  };
+}
+
 export function buildWeeklyFollowupRecordsFromMatrix(
   matrix: string[][],
-  candidates: Candidate[] = []
+  candidates: Candidate[] = [],
+  options?: { requireNameHeader?: boolean }
 ): WeeklyFollowupRecord[] {
   if (!matrix || matrix.length === 0) return [];
 
-  let headerIdx = -1;
-  for (let r = 0; r < Math.min(matrix.length, 15); r += 1) {
-    const normalizedCells = matrix[r].map(normalizeHeaderToken);
-    const hasName = normalizedCells.some((c) =>
-      /^(氏名|名前|フルネーム|fullname|name|họtên|ten|氏名（英語）)$/.test(c) ||
-      (c.includes('氏名') && !c.includes('会社'))
-    );
-    const hasSupportCol = normalizedCells.some((c) =>
-      /管理番号|企業|会社|店舗|曜日|連絡日|在留|fb|facebook|国籍/.test(c)
-    );
-    if (hasName && hasSupportCol) {
-      headerIdx = r;
-      break;
-    }
-  }
+  const headerCheck = inspectMatrixHeaderColumns(matrix);
+  let headerIdx = headerCheck.headerIdx;
 
   // Fallback header search if only Name column appears cleanly
   if (headerIdx < 0) {
     for (let r = 0; r < Math.min(matrix.length, 10); r += 1) {
-      if (matrix[r].some((cell) => normalizeHeaderToken(cell).includes('氏名'))) {
+      if (
+        matrix[r].some((cell) => {
+          const t = normalizeHeaderToken(cell);
+          return t === '氏名' || (t.includes('氏名') && !/(代表|担当|会社|企業|営業)/.test(t));
+        })
+      ) {
         headerIdx = r;
         break;
       }
     }
+  }
+
+  if (options?.requireNameHeader && headerIdx < 0) {
+    return [];
   }
 
   const headers = headerIdx >= 0 ? matrix[headerIdx].map(normalizeHeaderToken) : [];
@@ -382,12 +585,19 @@ export function buildWeeklyFollowupRecordsFromMatrix(
   };
 
   const colMap = {
-    managementCode: findCol((h) => /管理番号|id|no\.?|番号/.test(h) && !/カード|電話/.test(h)),
-    fullName: findCol((h) => /^(氏名|名前|フルネーム|fullname|name|họtên)$/.test(h) || (h.includes('氏名') && !h.includes('会社'))),
+    managementCode: findCol((h) => /管理番号|id|no\.?|番号/.test(h) && !/カード|電話|法人/.test(h)),
+    fullName: findCol(
+      (h) =>
+        /^(氏名|名前|フルネーム|fullname|name|họtên|氏名（英語）)$/.test(h) ||
+        (h.includes('氏名') && !/(代表|担当|会社|企業|営業)/.test(h))
+    ),
     nationality: findCol((h) => /国籍|quốctịch|nationality|国/.test(h)),
     gender: findCol((h) => /性別|giớitính|gender/.test(h)),
     birthDate: findCol((h) => /生年月日|ngàysinh|dob|birth/.test(h)),
-    companyName: findCol((h) => /企業名|会社名|受入企業|受入機関|所属企業|勤務先会社|company/.test(h)),
+    birthYear: findCol((h) => /^生年|nămsinh|birthyear/.test(h)),
+    companyName: findCol((h) =>
+      /所属機関|企業名|会社名|受入企業|受入機関|所属企業|勤務先会社|company/.test(h)
+    ),
     workplaceName: findCol((h) => /店舗|配属先|就業場所|勤務先|職場|store|workplace/.test(h)),
     industry: findCol((h) => /分野|業種|職種|industry|ngành/.test(h)),
     phone: findCol((h) => /電話|tel|phone|sdt/.test(h)),
@@ -399,6 +609,10 @@ export function buildWeeklyFollowupRecordsFromMatrix(
     address: findCol((h) => /住所|住居地|address/.test(h)),
     memo: findCol((h) => /メモ|備考|note|memo|状況/.test(h)),
   };
+
+  if (options?.requireNameHeader && colMap.fullName < 0) {
+    return [];
+  }
 
   // Positional fallback when matrix has no recognized header row
   const usePositional = colMap.fullName < 0;
@@ -416,6 +630,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
     let nationality = '';
     let gender = '';
     let birthDate = '';
+    let birthYearRaw = '';
     let companyName = '';
     let workplaceName = '';
     let industry = '';
@@ -445,6 +660,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       nationality = get(colMap.nationality);
       gender = get(colMap.gender);
       birthDate = get(colMap.birthDate);
+      birthYearRaw = get(colMap.birthYear);
       companyName = get(colMap.companyName);
       workplaceName = get(colMap.workplaceName);
       industry = get(colMap.industry);
@@ -460,6 +676,8 @@ export function buildWeeklyFollowupRecordsFromMatrix(
 
     if (!fullName || /^氏名|合計|総数|サンプル|example/i.test(fullName)) continue;
 
+    const lastYmd = normalizeFlexibleDateToYmd(lastContactRaw);
+    const parsedYear = parseBirthYearFromFlexibleInput(birthYearRaw, birthDate);
     const draft: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
       id: `wf_${Date.now()}_${r}_${Math.random().toString(36).slice(2, 7)}`,
       managementCode,
@@ -467,6 +685,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       nationality,
       gender,
       birthDate,
+      birthYear: parsedYear,
       address,
       residenceCardNumber,
       visaStatus: '特定技能1号',
@@ -477,7 +696,9 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       phone,
       fbName,
       weekdaySchedule: normalizeWeeklyWeekday(weekdayRaw),
-      lastContactDate: normalizeFlexibleDateToYmd(lastContactRaw),
+      contactState: lastYmd ? 'waiting_reply' : 'not_contacted',
+      lastContactDate: lastYmd,
+      lastSentAt: lastYmd || '',
       topicIndex: 0,
       reactionStatus: 'good',
       memo,
@@ -490,11 +711,15 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       if (!draft.nationality && linked.nationality) {
         draft.nationality = normalizeResignationNationality(linked.nationality);
       }
+      if (!draft.gender && linked.gender) draft.gender = linked.gender;
       if (!draft.phone && linked.phone) draft.phone = linked.phone;
       if (!draft.fbName && linked.fbName) draft.fbName = linked.fbName;
       if (!draft.industry && linked.desiredIndustry) draft.industry = linked.desiredIndustry;
       if (!draft.birthDate && linked.birthDate) {
         draft.birthDate = normalizeFlexibleDateToYmd(linked.birthDate);
+      }
+      if (!draft.birthYear) {
+        draft.birthYear = parseBirthYearFromFlexibleInput(undefined, linked.birthDate || draft.birthDate);
       }
       if (!draft.visaExpiry && linked.visaExpiry) {
         draft.visaExpiry = normalizeFlexibleDateToYmd(linked.visaExpiry);
@@ -511,22 +736,67 @@ export function buildWeeklyFollowupRecordsFromMatrix(
   return records;
 }
 
-export async function parseWeeklyFollowupSpreadsheetFile(
+export interface WeeklyFollowupSheetInspection {
+  sheetIndex: number;
+  sheetName: string;
+  rowCount: number;
+  hasNameCol: boolean;
+  hasCompanyCol: boolean;
+  isCompanyOnlySheet: boolean;
+  score: number;
+  records: WeeklyFollowupRecord[];
+}
+
+export async function inspectWeeklyFollowupSpreadsheetFile(
   file: File,
   candidates: Candidate[] = []
-): Promise<WeeklyFollowupRecord[]> {
+): Promise<{
+  isCsv: boolean;
+  sheets: WeeklyFollowupSheetInspection[];
+  recommendedSheetIndex: number;
+}> {
   if (/\.csv$/i.test(file.name)) {
     const text = await file.text();
     const matrix = parseWeeklyFollowupCsvOrTsv(text);
-    return buildWeeklyFollowupRecordsFromMatrix(matrix, candidates);
+    const headerCheck = inspectMatrixHeaderColumns(matrix);
+    const records = buildWeeklyFollowupRecordsFromMatrix(matrix, candidates);
+    return {
+      isCsv: true,
+      sheets: [
+        {
+          sheetIndex: 0,
+          sheetName: 'CSV',
+          rowCount: records.length,
+          hasNameCol: headerCheck.hasNameCol,
+          hasCompanyCol: headerCheck.hasCompanyCol,
+          isCompanyOnlySheet: false,
+          score: records.length,
+          records,
+        },
+      ],
+      recommendedSheetIndex: 0,
+    };
   }
 
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-  let bestRecords: WeeklyFollowupRecord[] = [];
-  for (const sheetName of wb.SheetNames) {
+  const multiSheet = wb.SheetNames.length > 1;
+
+  const sheets: WeeklyFollowupSheetInspection[] = wb.SheetNames.map((sheetName, sheetIndex) => {
     const sheet = wb.Sheets[sheetName];
-    if (!sheet) continue;
+    if (!sheet) {
+      return {
+        sheetIndex,
+        sheetName,
+        rowCount: 0,
+        hasNameCol: false,
+        hasCompanyCol: false,
+        isCompanyOnlySheet: false,
+        score: -100,
+        records: [],
+      };
+    }
+
     const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
       header: 1,
       defval: '',
@@ -535,12 +805,62 @@ export async function parseWeeklyFollowupSpreadsheetFile(
     const matrix = rawMatrix.map((row) =>
       Array.isArray(row) ? row.map((cell) => String(cell ?? '').trim()) : []
     );
-    const parsed = buildWeeklyFollowupRecordsFromMatrix(matrix, candidates);
-    if (parsed.length > bestRecords.length) {
-      bestRecords = parsed;
+
+    const headerCheck = inspectMatrixHeaderColumns(matrix);
+    const nameSuggestsCompanyList =
+      /事業所|企業一覧|企業リスト|会社一覧|会社マスタ|マスタ|店舗一覧|拠点/i.test(sheetName);
+    const isCompanyOnlySheet =
+      !headerCheck.hasNameCol && (headerCheck.hasFacilityOnlyHeaders || nameSuggestsCompanyList);
+
+    const records = isCompanyOnlySheet
+      ? []
+      : buildWeeklyFollowupRecordsFromMatrix(matrix, candidates, {
+          requireNameHeader: multiSheet && !headerCheck.hasNameCol ? true : false,
+        });
+
+    let score = 0;
+    if (headerCheck.hasNameCol) score += 200;
+    if (headerCheck.hasCompanyCol) score += 80;
+    if (isCompanyOnlySheet) score -= 1000;
+    score += Math.min(records.length, 500);
+
+    return {
+      sheetIndex,
+      sheetName,
+      rowCount: records.length,
+      hasNameCol: headerCheck.hasNameCol,
+      hasCompanyCol: headerCheck.hasCompanyCol,
+      isCompanyOnlySheet,
+      score,
+      records,
+    };
+  });
+
+  let recommendedSheetIndex = 0;
+  let bestScore = -Infinity;
+  sheets.forEach((s, idx) => {
+    if (s.score > bestScore && s.records.length > 0) {
+      bestScore = s.score;
+      recommendedSheetIndex = idx;
+    } else if (bestScore === -Infinity && s.score > bestScore) {
+      bestScore = s.score;
+      recommendedSheetIndex = idx;
     }
-  }
-  return bestRecords;
+  });
+
+  return {
+    isCsv: false,
+    sheets,
+    recommendedSheetIndex,
+  };
+}
+
+export async function parseWeeklyFollowupSpreadsheetFile(
+  file: File,
+  candidates: Candidate[] = []
+): Promise<WeeklyFollowupRecord[]> {
+  const inspected = await inspectWeeklyFollowupSpreadsheetFile(file, candidates);
+  return inspected.sheets[inspected.recommendedSheetIndex]?.records || [];
 }
 
 export function mergeImportedWeeklyFollowupsPreservingExisting(
@@ -590,6 +910,10 @@ export function mergeImportedWeeklyFollowupsPreservingExisting(
         nationality: cur.nationality || inc.nationality || linked?.nationality,
         gender: cur.gender || inc.gender || linked?.gender,
         birthDate: cur.birthDate || inc.birthDate || linked?.birthDate,
+        birthYear:
+          cur.birthYear ||
+          inc.birthYear ||
+          parseBirthYearFromFlexibleInput(undefined, linked?.birthDate),
         address: cur.address || inc.address || linked?.address,
         residenceCardNumber:
           cur.residenceCardNumber || inc.residenceCardNumber || linked?.residenceCardNumber,
@@ -601,8 +925,12 @@ export function mergeImportedWeeklyFollowupsPreservingExisting(
         fbName: inc.fbName || cur.fbName || linked?.fbName,
         weekdaySchedule:
           cur.weekdaySchedule !== '未設定' ? cur.weekdaySchedule : inc.weekdaySchedule,
+        contactState: cur.contactState || inc.contactState,
         lastContactDate: cur.lastContactDate || inc.lastContactDate,
         nextScheduledDate: cur.nextScheduledDate || inc.nextScheduledDate,
+        lastSentAt: cur.lastSentAt || inc.lastSentAt,
+        lastReplyAt: cur.lastReplyAt || inc.lastReplyAt,
+        historyLogs: cur.historyLogs || inc.historyLogs,
         topicIndex: cur.topicIndex,
         reactionStatus: cur.reactionStatus,
         memo: cur.memo || inc.memo,
@@ -630,10 +958,103 @@ export function getWeeklyDefaultLang(record: WeeklyFollowupRecord): NyukanBiling
   return getBilingualLangForNationality(record.nationality);
 }
 
+export function extractVietnameseCallName(fullName?: string): string {
+  const clean = String(fullName || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[（][^）]*[）]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return 'bạn';
+  // If Latin-script multi-word name (e.g. NGUYEN VAN AN / Bùi Thanh Thảo), extract last token
+  const tokens = clean.split(' ').filter((t) => /^[A-Za-zÀ-ỹĐđ'-]+$/.test(t));
+  if (tokens.length >= 2) {
+    const rawLast = tokens[tokens.length - 1];
+    // Convert ALL CAPS (e.g. THAO -> Thao, AN -> An) to Title Case for warm natural Vietnamese
+    if (rawLast === rawLast.toUpperCase()) {
+      return rawLast.charAt(0).toUpperCase() + rawLast.slice(1).toLowerCase();
+    }
+    return rawLast;
+  }
+  return clean;
+}
+
+export interface VietnamesePronounResolution {
+  targetPronoun: 'anh' | 'chị' | 'anh/chị' | 'bạn' | 'em';
+  senderPronoun: 'em' | 'mình';
+  callName: string;
+  addressedTarget: string;
+  candidateBirthYear?: number;
+  senderBirthYear: number;
+  ruleSummary: string;
+}
+
+export function resolveVietnamesePronouns(
+  record: Pick<WeeklyFollowupRecord, 'fullName' | 'birthYear' | 'birthDate' | 'gender'>,
+  senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR
+): VietnamesePronounResolution {
+  const cleanSenderYear =
+    Number.isFinite(senderBirthYear) && senderBirthYear >= 1950 && senderBirthYear <= 2015
+      ? Math.round(senderBirthYear)
+      : DEFAULT_WEEKLY_SENDER_BIRTH_YEAR;
+  const candidateBirthYear = parseBirthYearFromFlexibleInput(
+    record.birthYear,
+    record.birthDate
+  );
+  const gender = normalizeWeeklyGender(record.gender);
+  const callName = extractVietnameseCallName(record.fullName);
+
+  if (candidateBirthYear !== undefined) {
+    if (candidateBirthYear < cleanSenderYear) {
+      const targetPronoun =
+        gender === '男' ? 'anh' : gender === '女' ? 'chị' : 'anh/chị';
+      return {
+        targetPronoun,
+        senderPronoun: 'em',
+        callName,
+        addressedTarget: `${targetPronoun} ${callName}`,
+        candidateBirthYear,
+        senderBirthYear: cleanSenderYear,
+        ruleSummary: `${candidateBirthYear} < ${cleanSenderYear} → ${targetPronoun} ${callName} / em`,
+      };
+    }
+    if (candidateBirthYear === cleanSenderYear) {
+      return {
+        targetPronoun: 'bạn',
+        senderPronoun: 'mình',
+        callName,
+        addressedTarget: `bạn ${callName}`,
+        candidateBirthYear,
+        senderBirthYear: cleanSenderYear,
+        ruleSummary: `${candidateBirthYear} = ${cleanSenderYear} → bạn ${callName} / mình`,
+      };
+    }
+    return {
+      targetPronoun: 'em',
+      senderPronoun: 'mình',
+      callName,
+      addressedTarget: `em ${callName}`,
+      candidateBirthYear,
+      senderBirthYear: cleanSenderYear,
+      ruleSummary: `${candidateBirthYear} > ${cleanSenderYear} → em ${callName} / mình`,
+    };
+  }
+
+  return {
+    targetPronoun: 'bạn',
+    senderPronoun: 'mình',
+    callName,
+    addressedTarget: `bạn ${callName}`,
+    candidateBirthYear: undefined,
+    senderBirthYear: cleanSenderYear,
+    ruleSummary: `Chưa có năm sinh → mặc định bạn ${callName} / mình`,
+  };
+}
+
 export function buildWeeklyCheckinMessage(
   record: WeeklyFollowupRecord,
   topicIndex: 0 | 1 | 2 | 3,
-  langCode: NyukanBilingualLang | 'jp'
+  langCode: NyukanBilingualLang | 'jp',
+  senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR
 ): string {
   const name = record.fullName || record.fbName || 'bạn';
   const workplace = record.workplaceName || record.companyName || '';
@@ -641,16 +1062,23 @@ export function buildWeeklyCheckinMessage(
   const placeSuffixJp = workplace ? `（${workplace}）` : '';
 
   if (langCode === 'vi') {
+    const p = resolveVietnamesePronouns(record, senderBirthYear);
+    const target = p.addressedTarget;
+    const self = p.senderPronoun;
+    const greeting =
+      self === 'em' ? `Em chào ${target} nhé!` : `Chào ${target} nhé!`;
+    const politeTail = self === 'em' ? 'ạ' : 'nhé';
+
     switch (topicIndex) {
       case 0:
-        return `Chào ${name} nhé! Tuần này công việc và sức khỏe của ${name}${placeSuffixVi} thế nào rồi ạ? Thời tiết dạo này thay đổi, ${name} nhớ ăn uống giữ gìn sức khỏe nhé. Nếu có mệt mỏi hay cần hỗ trợ gì cứ nhắn cho bên mình bất cứ lúc nào nha!`;
+        return `${greeting} Tuần này công việc và sức khỏe của ${target}${placeSuffixVi} thế nào rồi ${politeTail}? Thời tiết dạo này thay đổi, ${target} nhớ ăn uống giữ gìn sức khỏe nhé. Nếu có mệt mỏi hay cần hỗ trợ gì cứ nhắn cho ${self} bất cứ lúc nào nha!`;
       case 1:
-        return `Chào ${name}, tuần này công việc${placeSuffixVi} có suôn sẻ không ạ? Mối quan hệ với quản lý và đồng nghiệp ở nơi làm có điều gì cần trao đổi hoặc hỗ trợ thêm không? Nếu có khó khăn gì ${name} cứ chia sẻ thẳng thắn để bên mình hỗ trợ kịp thời nhé!`;
+        return `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, tuần này công việc${placeSuffixVi} có suôn sẻ không ${politeTail}? Mối quan hệ với quản lý và đồng nghiệp ở nơi làm có điều gì cần trao đổi hoặc hỗ trợ thêm không ${politeTail}? Nếu có khó khăn gì ${target} cứ chia sẻ thẳng thắn để ${self} hỗ trợ kịp thời nhé!`;
       case 2:
-        return `Chào ${name} nhé! Tuần này lịch làm việc (shift) và tình hình chấm công/lương thưởng${placeSuffixVi} của ${name} đều ổn chứ ạ? Có bị thiếu giờ làm hay có thắc mắc gì về phiếu lương/chế độ không? Nhắn lại để bên mình kiểm tra giúp ${name} nhé!`;
+        return `${greeting} Tuần này lịch làm việc (shift) và tình hình chấm công/lương thưởng${placeSuffixVi} của ${target} đều ổn chứ ${politeTail}? Có bị thiếu giờ làm hay có thắc mắc gì về phiếu lương/chế độ không? Nhắn lại để ${self} kiểm tra giúp ${target} nhé!`;
       case 3:
       default:
-        return `Chào ${name}, dạo này sinh hoạt hằng ngày ở Nhật và chỗ ở của ${name} mọi thứ ổn định chứ? Sắp tới bên mình có lịch hỏi thăm/mendan định kỳ (面談), nếu ${name} có dự định hoặc vấn đề gì muốn bàn bạc (thủ tục giấy tờ, gia hạn, chuyển việc...) thì báo bên mình sắp xếp nhé!`;
+        return `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, dạo này sinh hoạt hằng ngày ở Nhật và chỗ ở của ${target} mọi thứ ổn định chứ ${politeTail}? Sắp tới bên ${self} có lịch hỏi thăm/mendan định kỳ (面談), nếu ${target} có dự định hoặc vấn đề gì muốn bàn bạc (thủ tục giấy tờ, gia hạn, chuyển việc...) thì báo để ${self} sắp xếp nhé!`;
     }
   }
 
@@ -784,7 +1212,8 @@ export function convertWeeklyFollowupToResignation(
 
 export function buildTransferConfirmationMessages(
   record: WeeklyFollowupRecord,
-  resignationDate: string
+  resignationDate: string,
+  senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR
 ): {
   candidateNativeMsg: string;
   eigyoJapaneseMsg: string;
@@ -799,7 +1228,10 @@ export function buildTransferConfirmationMessages(
 
   let candidateNativeMsg = '';
   if (lang === 'vi') {
-    candidateNativeMsg = `Chào ${name}, bên mình xác nhận lịch nghỉ việc tại ${company}${workplace} vào ngày ${cleanResigDate}. Để kịp làm thủ tục báo cáo Nyukan đúng hạn (trong vòng 14 ngày kể từ ngày nghỉ: hạn chót ${legal14DayDeadline}), ${name} nhớ giữ lại thẻ ngoại kiều rõ 2 mặt và báo giúp bên mình nếu chuyển chỗ ở hoặc cần tìm việc mới nhé!`;
+    const p = resolveVietnamesePronouns(record, senderBirthYear);
+    const selfPrefix = p.senderPronoun === 'em' ? 'Em chào' : 'Chào';
+    const polite = p.senderPronoun === 'em' ? 'ạ' : 'nhé';
+    candidateNativeMsg = `${selfPrefix} ${p.addressedTarget}, bên ${p.senderPronoun} xác nhận lịch nghỉ việc tại ${company}${workplace} vào ngày ${cleanResigDate} ${polite}. Để kịp làm thủ tục báo cáo Nyukan đúng hạn (trong vòng 14 ngày kể từ ngày nghỉ: hạn chót ${legal14DayDeadline}), ${p.addressedTarget} nhớ giữ lại thẻ ngoại kiều rõ 2 mặt và báo giúp bên ${p.senderPronoun} nếu chuyển chỗ ở hoặc cần tìm việc mới nhé!`;
   } else if (lang === 'en') {
     candidateNativeMsg = `Hi ${name}, we confirm your resignation date at ${company}${workplace} is ${cleanResigDate}. Please remember that the Immigration (Nyukan) notification must be submitted within 14 days (${legal14DayDeadline}). Let us know if you need support finding a new job or updating your address.`;
   } else if (lang === 'id') {
@@ -837,29 +1269,206 @@ export function buildTransferConfirmationMessages(
   };
 }
 
+export function formatHistoryLogsTextForExport(
+  logs: WeeklyFollowupHistoryEntry[] | undefined
+): string {
+  if (!logs || logs.length === 0) return '';
+  return logs
+    .map((entry) => {
+      const reactLabel = entry.reactionStatus
+        ? WEEKLY_REACTION_META[entry.reactionStatus]?.labelVi || entry.reactionStatus
+        : 'Đang chờ phản hồi';
+      const replyPart = entry.replyConfirmedAt
+        ? `Phản hồi ${entry.replyConfirmedAt} [${reactLabel}]: ${entry.replySummary || ''}`
+        : 'Chưa ghi nhận phản hồi';
+      return `[Nhắn ${entry.sentAt}] (${entry.topicLabel}) → ${replyPart}`;
+    })
+    .join('\n');
+}
+
 export function exportWeeklyFollowupsToExcel(records: WeeklyFollowupRecord[]): void {
-  const rows = records.map((r) => {
+  const rows = records.map((raw) => {
+    const r = normalizeWeeklyFollowupDates(raw);
     const assessment = computeWeeklyFollowupScheduleStatus(r);
     return {
       管理番号: r.managementCode || '',
       氏名: r.fullName,
+      生年月日: r.birthDate || '',
+      生年: r.birthYear ? String(r.birthYear) : '',
+      性別: r.gender || '',
       国籍: r.nationality || '',
       受入企業: r.companyName || '',
       配属店舗: r.workplaceName || '',
       連絡曜日: r.weekdaySchedule,
-      前回連絡日: r.lastContactDate || '',
+      今週のステータス: assessment.badgeVi,
+      最終連絡日時: r.lastSentAt || r.lastContactDate || '',
       次回予定日: r.nextScheduledDate || '',
-      状態: assessment.badgeJa,
-      反応ステータス: WEEKLY_REACTION_META[r.reactionStatus]?.labelJa || r.reactionStatus,
+      最終返信日時: r.lastReplyAt || '',
+      評価ステータス: WEEKLY_REACTION_META[r.reactionStatus]?.labelVi || r.reactionStatus,
+      最新返信メモ: r.memo || '',
+      過去の連絡返信履歴: formatHistoryLogsTextForExport(r.historyLogs),
       在留カード番号: r.residenceCardNumber || '',
       在留期限: r.visaExpiry || '',
       電話番号: r.phone || '',
       FB名: r.fbName || '',
-      メモ: r.memo || '',
     };
   });
   const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 12 }, // 管理番号
+    { wch: 24 }, // 氏名
+    { wch: 12 }, // 生年月日
+    { wch: 8 }, // 生年
+    { wch: 6 }, // 性別
+    { wch: 14 }, // 国籍
+    { wch: 26 }, // 受入企業
+    { wch: 20 }, // 配属店舗
+    { wch: 10 }, // 連絡曜日
+    { wch: 44 }, // 今週のステータス
+    { wch: 18 }, // 最終連絡日時
+    { wch: 13 }, // 次回予定日
+    { wch: 18 }, // 最終返信日時
+    { wch: 22 }, // 評価ステータス
+    { wch: 32 }, // 最新返信メモ
+    { wch: 56 }, // 過去の連絡返信履歴
+    { wch: 15 }, // 在留カード番号
+    { wch: 12 }, // 在留期限
+    { wch: 15 }, // 電話番号
+    { wch: 20 }, // FB名
+  ];
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, '週1フォロー一覧');
-  XLSX.writeFile(wb, `weekly_followup_${getJstTodayYmd()}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, '週1フォロー履歴レポート');
+  XLSX.writeFile(wb, `weekly_followup_report_${getJstTodayYmd()}.xlsx`);
 }
+
+export function buildWeeklyFollowupSummaryText(
+  records: WeeklyFollowupRecord[],
+  todayYmd = getJstTodayYmd(),
+  lang: 'vi' | 'jp' = 'vi'
+): string {
+  const normalized = records.map((r) => normalizeWeeklyFollowupDates(r));
+  let notContacted = 0;
+  let waitingReply = 0;
+  let replyConfirmed = 0;
+  let excluded = 0;
+
+  let goodCount = 0;
+  let needsFollowupCount = 0;
+  let needsInterviewCount = 0;
+
+  const waitingItems: Array<{
+    name: string;
+    company: string;
+    sentAt: string;
+  }> = [];
+
+  const attentionItems: Array<{
+    name: string;
+    company: string;
+    reaction: 'needs_followup' | 'needs_interview';
+    memo: string;
+  }> = [];
+
+  for (const r of normalized) {
+    const schedule = computeWeeklyFollowupScheduleStatus(r, todayYmd);
+    if (schedule.kind === 'not_contacted') notContacted += 1;
+    else if (schedule.kind === 'waiting_reply') {
+      waitingReply += 1;
+      waitingItems.push({
+        name: r.fullName,
+        company: r.companyName || r.workplaceName || (lang === 'jp' ? '未登録企業' : 'Chưa rõ công ty'),
+        sentAt: r.lastSentAt || r.lastContactDate || '-',
+      });
+    } else if (schedule.kind === 'reply_confirmed') {
+      replyConfirmed += 1;
+    } else {
+      excluded += 1;
+    }
+
+    if (r.reactionStatus !== 'resigning_excluded') {
+      if (r.reactionStatus === 'needs_followup') {
+        needsFollowupCount += 1;
+        attentionItems.push({
+          name: r.fullName,
+          company: r.companyName || r.workplaceName || (lang === 'jp' ? '未登録企業' : 'Chưa rõ công ty'),
+          reaction: 'needs_followup',
+          memo: (r.memo || '').trim(),
+        });
+      } else if (r.reactionStatus === 'needs_interview') {
+        needsInterviewCount += 1;
+        attentionItems.push({
+          name: r.fullName,
+          company: r.companyName || r.workplaceName || (lang === 'jp' ? '未登録企業' : 'Chưa rõ công ty'),
+          reaction: 'needs_interview',
+          memo: (r.memo || '').trim(),
+        });
+      } else if (schedule.kind === 'reply_confirmed') {
+        goodCount += 1;
+      }
+    }
+  }
+
+  const lines: string[] = [];
+  if (lang === 'jp') {
+    lines.push(`【週次フォロー連絡サマリー】(${todayYmd})`);
+    lines.push(`対象総数: ${normalized.length}名（退職予定・対象外: ${excluded}名）`);
+    lines.push('');
+    lines.push('■ 今週の連絡進捗');
+    lines.push(`・🟢 返信確認済: ${replyConfirmed}名（良好・問題なし: ${goodCount}名）`);
+    lines.push(`・🟡 連絡済・返信待ち: ${waitingReply}名`);
+    lines.push(`・🔴 未連絡: ${notContacted}名`);
+    lines.push('');
+    lines.push('■ 注意・要対応ケース');
+    lines.push(`・🟡 要フォロー: ${needsFollowupCount}名 / 🔴 要面談: ${needsInterviewCount}名`);
+    if (attentionItems.length > 0) {
+      attentionItems.forEach((item, idx) => {
+        const tag = item.reaction === 'needs_interview' ? '🔴 要面談' : '🟡 要フォロー';
+        const memoPart = item.memo ? ` — メモ: ${item.memo}` : '';
+        lines.push(`  ${idx + 1}. [${tag}] ${item.name}（${item.company}）${memoPart}`);
+      });
+    } else {
+      lines.push('  ※ 現在、要フォロー・要面談の該当者はいません。');
+    }
+    lines.push('');
+    lines.push(`■ 返信待ちリスト (${waitingItems.length}名)`);
+    if (waitingItems.length > 0) {
+      waitingItems.forEach((item, idx) => {
+        lines.push(`  ${idx + 1}. ${item.name}（${item.company}）— 送信: ${item.sentAt}`);
+      });
+    } else {
+      lines.push('  ※ 現在、返信待ちの対象者はいません。');
+    }
+  } else {
+    lines.push(`【BÁO CÁO TỔNG HỢP FOLLOW TUẦN】(${todayYmd})`);
+    lines.push(`Tổng danh sách: ${normalized.length} người (Đã chuyển nghỉ việc: ${excluded} người)`);
+    lines.push('');
+    lines.push('■ Tiến độ nhắn tin & phản hồi tuần này');
+    lines.push(`・🟢 Đã phản hồi (返信確認済): ${replyConfirmed} người (Ổn định/tốt: ${goodCount} người)`);
+    lines.push(`・🟡 Đã nhắn · Đang chờ trả lời (返信待ち): ${waitingReply} người`);
+    lines.push(`・🔴 Chưa nhắn tuần này (未連絡): ${notContacted} người`);
+    lines.push('');
+    lines.push('■ Trường hợp cần chú ý / can thiệp');
+    lines.push(`・🟡 Cần theo dõi thêm (要フォロー): ${needsFollowupCount} người / 🔴 Cần gặp mặt (要面談): ${needsInterviewCount} người`);
+    if (attentionItems.length > 0) {
+      attentionItems.forEach((item, idx) => {
+        const tag = item.reaction === 'needs_interview' ? '🔴 要面談 (Cần gặp mặt)' : '🟡 要フォロー (Cần theo dõi)';
+        const memoPart = item.memo ? ` — Ghi chú: ${item.memo}` : '';
+        lines.push(`  ${idx + 1}. [${tag}] ${item.name} (${item.company})${memoPart}`);
+      });
+    } else {
+      lines.push('  ※ Hiện chưa có ca nào cần theo dõi đặc biệt / gặp mặt.');
+    }
+    lines.push('');
+    lines.push(`■ Danh sách đang chờ phản hồi (${waitingItems.length} người)`);
+    if (waitingItems.length > 0) {
+      waitingItems.forEach((item, idx) => {
+        lines.push(`  ${idx + 1}. ${item.name} (${item.company}) — Đã nhắn: ${item.sentAt}`);
+      });
+    } else {
+      lines.push('  ※ Không có nhân sự nào đang chờ trả lời.');
+    }
+  }
+
+  return lines.join('\n');
+}
+

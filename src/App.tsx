@@ -4126,7 +4126,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const weeklyFollowupUrgentCount = useMemo(
     () =>
       weeklyFollowups.filter(
-        (item) => computeWeeklyFollowupScheduleStatus(item).kind === 'overdue_or_today'
+        (item) => computeWeeklyFollowupScheduleStatus(item).kind === 'not_contacted'
       ).length,
     [weeklyFollowups, periodicScanTick]
   );
