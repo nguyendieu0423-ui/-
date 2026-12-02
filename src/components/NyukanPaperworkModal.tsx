@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
-  Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -38,6 +37,7 @@ import {
   workbookBufferToPlainText,
 } from '../utils/nyukanHelpers';
 import {
+  BUNDLED_OFFICIAL_TEMPLATE_URLS,
   exportNyukan16BesshiExcel,
   exportNyukan311Excel,
   exportNyukan312And34Bundle,
@@ -52,8 +52,9 @@ import {
 } from '../utils/nyukanTemplateStorage';
 import {
   buildEigyoResignationShareMessage,
+  buildNyukanEigyoPresetMessage,
   DEFAULT_NYUKAN_REASON_CODE,
-  formatDateWareki,
+  formatDateSeireki,
   getJstTodayYmd,
   isValidResidenceCardNumber,
   mapIndustryToDefaultJobCategory,
@@ -62,12 +63,13 @@ import {
   NYUKAN_SUBMISSION_METHODS,
   requiresForm34ForReason,
   sanitizeResidenceCardNumber,
+  type NyukanEigyoPresetId,
 } from '../utils/resignationHelpers';
 import {
-  copyTextSafely,
   extractPlainTextFromLocalDocumentFile,
   formatFriendlyAiError,
 } from '../utils/crmHelpers';
+import { EigyoMessageComposer } from './EigyoMessageComposer';
 import type { UiLang } from '../i18n/crmTranslations';
 
 export type NyukanModalMode = '3-1-2' | '3-1-1-and-1-6';
@@ -185,6 +187,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   const [markCompleteOnExport, setMarkCompleteOnExport] = useState<boolean>(false);
   const [completedStatusNotice, setCompletedStatusNotice] = useState<string>('');
   const [eigyoShareText, setEigyoShareText] = useState<string>('');
+  const [eigyoShareEdited, setEigyoShareEdited] = useState<boolean>(false);
+  const [activeEigyoPreset, setActiveEigyoPreset] = useState<NyukanEigyoPresetId>(
+    initialMode === '3-1-1-and-1-6' ? 'nyukan_change' : 'nyukan_single'
+  );
   const [person, setPerson] = useState<NyukanPersonData>({
     fullName: '',
     gender: '男',
@@ -257,6 +263,14 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setPrintPreviewMode('none');
     setCompletedStatusNotice('');
     setEigyoShareText('');
+    setEigyoShareEdited(false);
+    setActiveEigyoPreset(
+      initialMode === '3-1-1-and-1-6'
+        ? 'nyukan_change'
+        : initialResignations.length > 1
+        ? 'nyukan_batch'
+        : 'nyukan_single'
+    );
 
     // Default Support Org
     const defSupport = supportOrgs.find((s) => s.isDefault) || supportOrgs[0];
@@ -398,6 +412,39 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       return Boolean(matched && normalizeCompanyMatchKey(matched.companyName) === targetNorm);
     });
   }, [resignations, companyFields.companyName, companies]);
+
+  const targetNamesList = useMemo(
+    () =>
+      batchPeople.length > 1
+        ? batchPeople.map((b) => b.fullName).filter(Boolean)
+        : [person.fullName].filter(Boolean),
+    [batchPeople, person.fullName]
+  );
+
+  const defaultEigyoPresetId: NyukanEigyoPresetId = useMemo(() => {
+    if (mode === '3-1-1-and-1-6') return 'nyukan_change';
+    if (targetNamesList.length > 1) return 'nyukan_batch';
+    return 'nyukan_single';
+  }, [mode, targetNamesList.length]);
+
+  const defaultEigyoShareText = useMemo(
+    () =>
+      buildEigyoResignationShareMessage({
+        companyName: companyFields.companyName,
+        peopleNames: targetNamesList,
+        resignationDate: mode === '3-1-2' ? terminationDate : changeDate,
+        isChangeNotice: mode === '3-1-1-and-1-6',
+        formTypeLabel:
+          mode === '3-1-2' ? '参考様式第3-1-2号' : '参考様式第3-1-1号・1-6別紙',
+      }),
+    [companyFields.companyName, targetNamesList, mode, terminationDate, changeDate]
+  );
+
+  useEffect(() => {
+    if (!isOpen || eigyoShareEdited) return;
+    setEigyoShareText(defaultEigyoShareText);
+    setActiveEigyoPreset(defaultEigyoPresetId);
+  }, [isOpen, eigyoShareEdited, defaultEigyoShareText, defaultEigyoPresetId]);
 
   if (!isOpen) return null;
 
@@ -748,13 +795,20 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       batchPeople.length > 1
         ? batchPeople.map((b) => b.fullName).filter(Boolean)
         : [person.fullName].filter(Boolean);
-    const shareMsg = buildEigyoResignationShareMessage({
-      companyName: companyFields.companyName,
-      peopleNames: names,
-      resignationDate: refDate || terminationDate || changeDate,
-      formTypeLabel,
-    });
-    setEigyoShareText(shareMsg);
+    if (!eigyoShareEdited) {
+      const isChange = /3-1-1|変更|1-6|就業場所/.test(formTypeLabel);
+      const shareMsg = buildEigyoResignationShareMessage({
+        companyName: companyFields.companyName,
+        peopleNames: names,
+        resignationDate: refDate || terminationDate || changeDate,
+        formTypeLabel,
+        isChangeNotice: isChange,
+      });
+      setEigyoShareText(shareMsg);
+      setActiveEigyoPreset(
+        isChange ? 'nyukan_change' : names.length > 1 ? 'nyukan_batch' : 'nyukan_single'
+      );
+    }
 
     if (markCompleteOnExport && selectedResigIds.length > 0 && onMarkResignationComplete) {
       await onMarkResignationComplete(selectedResigIds);
@@ -1079,6 +1133,15 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                 ({meta.uploadedAt.slice(0, 10)})
                               </span>
                             </div>
+                          ) : BUNDLED_OFFICIAL_TEMPLATE_URLS[tKey] ? (
+                            <div className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-sky-700">
+                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                {isJp
+                                  ? '法務省(ISA)公式Excel様式 標準搭載済み'
+                                  : 'Đã tích hợp sẵn file Excel mẫu chuẩn Bộ Tư pháp (Nyukan)'}
+                              </span>
+                            </div>
                           ) : (
                             <div className="mt-0.5 text-[10px] text-slate-500">
                               {isJp ? '内蔵標準テンプレート使用中' : 'Đang dùng mẫu tích hợp chuẩn'}
@@ -1320,7 +1383,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     />
                     {person.birthDate && (
                       <div className="mt-0.5 text-[10px] text-[#64748B]">
-                        和暦: {formatDateWareki(person.birthDate, 'compact')}
+                        西暦: {formatDateSeireki(person.birthDate, 'spaced')}
                       </div>
                     )}
                   </div>
@@ -1379,7 +1442,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     />
                     {person.visaExpiry && (
                       <div className="mt-0.5 text-[10px] text-[#64748B]">
-                        和暦: {formatDateWareki(person.visaExpiry, 'compact')}
+                        西暦: {formatDateSeireki(person.visaExpiry, 'spaced')}
                       </div>
                     )}
                   </div>
@@ -2027,45 +2090,72 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 </div>
               </div>
             </div>
-            {/* Eigyo Share Message Panel */}
-            {(eigyoShareText || completedStatusNotice) && (
-              <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 space-y-2.5">
-                {completedStatusNotice && (
-                  <div className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800">
-                    {completedStatusNotice}
-                  </div>
-                )}
-                {eigyoShareText && (
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-emerald-950">
-                        📨 {isJp ? '営業共有用メッセージ（自動生成）' : 'Tin nhắn báo Eigyo (tự động tạo)'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await copyTextSafely(eigyoShareText);
-                          onNotify(
-                            isJp ? '📋 営業共有用メッセージをコピーしました' : '📋 Đã sao chép tin nhắn báo Eigyo',
-                            'success'
-                          );
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-400 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                      >
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        📋 営業共有文をコピー
-                      </button>
-                    </div>
-                    <textarea
-                      rows={4}
-                      value={eigyoShareText}
-                      onChange={(e) => setEigyoShareText(e.target.value)}
-                      className="w-full rounded-lg border border-emerald-200 bg-white p-2.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
+            {/* Always-Visible Eigyo Share Message Composer */}
+            <div className="space-y-2.5">
+              {completedStatusNotice && (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
+                  {completedStatusNotice}
+                </div>
+              )}
+              <EigyoMessageComposer
+                title={
+                  isJp
+                    ? '📨 営業共有用メッセージ（プレビュー＆直接編集）'
+                    : '📨 Tin nhắn báo Eigyo (Xem trước & Chỉnh sửa trực tiếp)'
+                }
+                subtitle={
+                  isJp
+                    ? '出力前後いつでも文面調整・ワンクリック切替・AI書き換えができます。'
+                    : 'Luôn hiển thị sẵn để kiểm tra, chỉnh nhanh 1-click hoặc nhờ AI viết lại trước khi copy.'
+                }
+                value={eigyoShareText}
+                onChange={(nextVal) => {
+                  setEigyoShareText(nextVal);
+                  setEigyoShareEdited(true);
+                }}
+                initialText={defaultEigyoShareText}
+                onReset={() => {
+                  setEigyoShareEdited(false);
+                  setEigyoShareText(defaultEigyoShareText);
+                  setActiveEigyoPreset(defaultEigyoPresetId);
+                }}
+                presets={[
+                  { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
+                  { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
+                  { id: 'nyukan_change', label: '🏢 事業所変更' },
+                  { id: 'nyukan_urgent', label: '⚡ 至急・早め対応依頼' },
+                ]}
+                activePresetId={activeEigyoPreset}
+                onSelectPreset={(presetId) => {
+                  const typedId = presetId as NyukanEigyoPresetId;
+                  setActiveEigyoPreset(typedId);
+                  setEigyoShareEdited(true);
+                  const nextMsg = buildNyukanEigyoPresetMessage(typedId, {
+                    companyName: companyFields.companyName,
+                    peopleNames: targetNamesList,
+                    formTypeLabel:
+                      mode === '3-1-2'
+                        ? '参考様式第3-1-2号'
+                        : '参考様式第3-1-1号・1-6別紙',
+                    currentText: eigyoShareText,
+                  });
+                  setEigyoShareText(nextMsg);
+                }}
+                contextType="nyukan"
+                metadata={{
+                  companyName: companyFields.companyName,
+                  candidateName: person.fullName,
+                  peopleCount: targetNamesList.length || 1,
+                  formTypeLabel:
+                    mode === '3-1-2'
+                      ? '参考様式第3-1-2号・第3-4号'
+                      : '参考様式第3-1-1号・1-6別紙',
+                }}
+                lang={lang}
+                rows={6}
+                onNotify={onNotify}
+              />
+            </div>
           </div>
 
           {/* Footer Action Bar */}
@@ -2073,7 +2163,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-[11px] text-[#64748B]">
-                  ※ 署名欄（届出機関署名）は手書き用に空欄で出力・和暦自動変換。
+                  ※ 公式Excel様式保持・西暦（例：2026年 12月 01日）出力・署名欄空欄。
                 </span>
                 {selectedResigIds.length > 0 && onMarkResignationComplete && (
                   <label className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 cursor-pointer">
@@ -2089,32 +2179,6 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {!eigyoShareText && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const names =
-                        batchPeople.length > 1
-                          ? batchPeople.map((b) => b.fullName).filter(Boolean)
-                          : [person.fullName].filter(Boolean);
-                      setEigyoShareText(
-                        buildEigyoResignationShareMessage({
-                          companyName: companyFields.companyName,
-                          peopleNames: names,
-                          resignationDate: mode === '3-1-2' ? terminationDate : changeDate,
-                          formTypeLabel:
-                            mode === '3-1-2'
-                              ? '参考様式第3-1-2号'
-                              : '参考様式第3-1-1号・1-6別紙',
-                        })
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-[11px] font-semibold text-[#334155] hover:bg-slate-50 cursor-pointer"
-                  >
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    営業共有文を作成
-                  </button>
-                )}
                 {selectedResigIds.length > 0 && onMarkResignationComplete && (
                   <button
                     type="button"

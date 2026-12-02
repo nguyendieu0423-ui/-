@@ -35,6 +35,7 @@ import { GeminiChatbotDrawer } from './components/GeminiChatbotDrawer';
 import { ResignationTab } from './components/ResignationTab';
 import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
+import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
 import {
   cleanCompanyMastersList,
   findMatchingCandidateForResignation,
@@ -91,7 +92,7 @@ import {
   auditCandidatesNationalities,
   buildAnonymousJobPostText,
   buildCandidateAnonJobInviteMessage,
-  buildEigyoFollowUpCopyText,
+  buildEigyoFollowUpPresetMessage,
   buildRirekishoFallbackFromText,
   buildRirekishoStandaloneHtml,
   buildSmartReplyMessages,
@@ -127,6 +128,7 @@ import {
   formatFriendlyAiError,
   formatPublicArea,
   generateDeterministicShortJobCode,
+  getDefaultEigyoFollowUpPresetForCandidate,
   getEffectiveProposedCompany,
   getEigyoProposalFollowUpDays,
   getInitialRirekishoDraftForCandidate,
@@ -134,6 +136,7 @@ import {
   getUrgentFollowUpReason,
   getVisaExpiryBadgeMeta,
   type CandidateNationalityAuditItem,
+  type EigyoFollowUpPresetId,
   isActualProposedRecord,
   isCleanProposedCompanyOption,
   isStale7DayProposal,
@@ -533,6 +536,26 @@ export default function App() {
     person: Candidate;
     scenario: ReplyScenario;
   } | null>(null);
+  const [eigyoFollowUpModal, setEigyoFollowUpModal] = useState<{
+    person: Candidate;
+    msgLang: 'jp' | 'vi';
+    activePresetId: EigyoFollowUpPresetId;
+    initialText: string;
+    text: string;
+  } | null>(null);
+
+  const openEigyoFollowUpModal = (person: Candidate) => {
+    const defaultPreset = getDefaultEigyoFollowUpPresetForCandidate(person);
+    const defaultLang: 'jp' | 'vi' = 'jp';
+    const initialText = buildEigyoFollowUpPresetMessage(person, defaultPreset, defaultLang);
+    setEigyoFollowUpModal({
+      person,
+      msgLang: defaultLang,
+      activePresetId: defaultPreset,
+      initialText,
+      text: initialText,
+    });
+  };
   const [previewModal, setPreviewModal] = useState<{
     company: KyujinCompany;
     slot: KyujinSlot;
@@ -6545,19 +6568,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             ) && (
               <button
                 type="button"
-                onClick={async () => {
-                  const ok = await copyTextSafely(buildEigyoFollowUpCopyText(person, uiLang));
-                  showToast(
-                    ok
-                      ? uiLang === 'jp'
-                        ? '📋 営業確認メッセージをコピーしました！'
-                        : '📋 Đã sao chép tin nhắn hỏi tiến độ Eigyo!'
-                      : t.toasts.copyFailed
-                  );
-                }}
+                onClick={() => openEigyoFollowUpModal(person)}
                 className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {uiLang === 'jp' ? '📋 営業確認コピー' : '📋 Copy hỏi Eigyo'}
+                {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Nhắn hỏi Eigyo'}
               </button>
             )}
 
@@ -8332,22 +8346,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st) && (
                                       <button
                                         type="button"
-                                        onClick={async () => {
-                                          const ok = await copyTextSafely(
-                                            buildEigyoFollowUpCopyText(person, uiLang)
-                                          );
-                                          showToast(
-                                            ok
-                                              ? uiLang === 'jp'
-                                                ? '📋 営業確認メッセージをコピーしました！'
-                                                : '📋 Đã sao chép tin nhắn hỏi tiến độ Eigyo!'
-                                              : t.toasts.copyFailed
-                                          );
-                                        }}
+                                        onClick={() => openEigyoFollowUpModal(person)}
                                         title={
                                           uiLang === 'jp'
-                                            ? '営業確認メッセージをコピー'
-                                            : 'Copy tin nhắn hỏi tiến độ Eigyo'
+                                            ? '営業確認メッセージをプレビュー・編集してコピー'
+                                            : 'Xem trước & chỉnh sửa tin nhắn hỏi tiến độ Eigyo'
                                         }
                                         className="rounded border border-sky-300 bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
                                       >
@@ -10646,6 +10649,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             {item.subtitle}
                           </div>
                         </button>
+                        {(item.category === 'eigyo_proposal_followup' ||
+                          item.category === 'stale_proposed') &&
+                          item.entityId && (() => {
+                            const targetPerson = allPeopleCombined.find((p) => p.id === item.entityId);
+                            if (!targetPerson) return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEigyoFollowUpModal(targetPerson);
+                                }}
+                                className="shrink-0 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                              >
+                                {uiLang === 'jp' ? '📋 営業確認' : '📋 Hỏi Eigyo'}
+                              </button>
+                            );
+                          })()}
                       </div>
                     );
                   })}
@@ -13012,6 +13033,123 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             })()}
           </div>
         </div>
+      )}
+
+      {/* MODAL 4B: EIGYO FOLLOW-UP MESSAGE PREVIEW & AI REWRITE */}
+      {eigyoFollowUpModal && (
+        <EigyoMessagePreviewModal
+          isOpen={Boolean(eigyoFollowUpModal)}
+          onClose={() => setEigyoFollowUpModal(null)}
+          modalTitle={
+            uiLang === 'jp'
+              ? `📨 営業確認メッセージ作成・編集：${getCandidateDisplayName(eigyoFollowUpModal.person, uiLang)}`
+              : `📨 Tin nhắn hỏi tiến độ Eigyo：${getCandidateDisplayName(eigyoFollowUpModal.person, uiLang)}`
+          }
+          modalSubtitle={`${
+            getEffectiveProposedCompany(eigyoFollowUpModal.person) ||
+            (uiLang === 'jp' ? '推薦先企業未設定' : 'Chưa rõ công ty đề xuất')
+          } ・ ${eigyoFollowUpModal.person.progressStatus || '企業提案中'}`}
+          value={eigyoFollowUpModal.text}
+          onChange={(nextText) =>
+            setEigyoFollowUpModal((prev) => (prev ? { ...prev, text: nextText } : prev))
+          }
+          initialText={eigyoFollowUpModal.initialText}
+          onReset={() =>
+            setEigyoFollowUpModal((prev) => {
+              if (!prev) return prev;
+              const defaultPreset = getDefaultEigyoFollowUpPresetForCandidate(prev.person);
+              const resetText = buildEigyoFollowUpPresetMessage(
+                prev.person,
+                defaultPreset,
+                prev.msgLang
+              );
+              return {
+                ...prev,
+                activePresetId: defaultPreset,
+                initialText: resetText,
+                text: resetText,
+              };
+            })
+          }
+          presets={[
+            { id: 'followup_screening', label: '🔍 書類選考の進捗確認' },
+            { id: 'followup_interview_schedule', label: '📅 面接日程の調整確認' },
+            { id: 'followup_result', label: '📝 面接結果の確認' },
+            { id: 'followup_remind', label: '⚡ 丁寧なリマインド（再確認）' },
+          ]}
+          activePresetId={eigyoFollowUpModal.activePresetId}
+          onSelectPreset={(presetId) => {
+            const typedId = presetId as EigyoFollowUpPresetId;
+            setEigyoFollowUpModal((prev) => {
+              if (!prev) return prev;
+              const nextMsg = buildEigyoFollowUpPresetMessage(
+                prev.person,
+                typedId,
+                prev.msgLang
+              );
+              return { ...prev, text: nextMsg, activePresetId: typedId };
+            });
+          }}
+          contextType="followup"
+          metadata={{
+            companyName: getEffectiveProposedCompany(eigyoFollowUpModal.person),
+            candidateName: getCandidateDisplayName(eigyoFollowUpModal.person, 'jp'),
+            status: eigyoFollowUpModal.person.progressStatus,
+            dateStr:
+              eigyoFollowUpModal.person.proposalDate ||
+              eigyoFollowUpModal.person.interviewDate ||
+              eigyoFollowUpModal.person.lastContactDate,
+            daysElapsed: getEigyoProposalFollowUpDays(eigyoFollowUpModal.person) || undefined,
+          }}
+          lang={uiLang}
+          onNotify={(msg) => showToast(msg)}
+          extraHeaderRight={
+            <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[10px] font-semibold">
+              <button
+                type="button"
+                onClick={() =>
+                  setEigyoFollowUpModal((prev) => {
+                    if (!prev || prev.msgLang === 'jp') return prev;
+                    const nextMsg = buildEigyoFollowUpPresetMessage(
+                      prev.person,
+                      prev.activePresetId,
+                      'jp'
+                    );
+                    return { ...prev, msgLang: 'jp', initialText: nextMsg, text: nextMsg };
+                  })
+                }
+                className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                  eigyoFollowUpModal.msgLang === 'jp'
+                    ? 'bg-[#0F172A] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                🇯🇵 日本語
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setEigyoFollowUpModal((prev) => {
+                    if (!prev || prev.msgLang === 'vi') return prev;
+                    const nextMsg = buildEigyoFollowUpPresetMessage(
+                      prev.person,
+                      prev.activePresetId,
+                      'vi'
+                    );
+                    return { ...prev, msgLang: 'vi', initialText: nextMsg, text: nextMsg };
+                  })
+                }
+                className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                  eigyoFollowUpModal.msgLang === 'vi'
+                    ? 'bg-[#0F172A] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                🇻🇳 Tiếng Việt
+              </button>
+            </div>
+          }
+        />
       )}
 
       {/* MODAL 5: CANDIDATE-FACING KYUJIN PREVIEW */}

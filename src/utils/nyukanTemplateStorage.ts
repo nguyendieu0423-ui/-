@@ -9,17 +9,24 @@ import type {
   WorkplaceLocationEntry,
 } from '../types/crm';
 import { STORAGE_KEYS } from '../data/seedData';
-import { BILINGUAL_LANG_OPTIONS } from './nyukanHelpers';
+import { BILINGUAL_LANG_OPTIONS, sanitizePostalCode } from './nyukanHelpers';
 import {
-  formatDateWareki,
+  formatDateSeireki,
   getJstTodayYmd,
   sanitizeResidenceCardNumber,
-  toWarekiParts,
+  toSeirekiParts,
 } from './resignationHelpers';
 
 const IDB_NAME = 'tokutei_crm_nyukan_tpl_idb';
 const IDB_VERSION = 1;
 const IDB_STORE = 'nyukan_templates';
+
+export const BUNDLED_OFFICIAL_TEMPLATE_URLS: Partial<Record<NyukanTemplateType, string>> = {
+  '3-1-2': '/templates/nyukan/001378824_3-1-2.xlsx',
+  '3-1-1': '/templates/nyukan/001340519_3-1-1.xlsx',
+  '3-1-besshi': '/templates/nyukan/001340520_3-1-besshi.xlsx',
+  '3-4': '/templates/nyukan/001340525_3-4.xlsx',
+};
 
 export const ISA_OFFICIAL_FORM_URL =
   'https://www.moj.go.jp/isa/applications/procedures/nyuukokukanri07_00187.html';
@@ -201,24 +208,39 @@ export async function saveOfficialNyukanTemplate(
 export async function getOfficialNyukanTemplateBuffer(
   type: NyukanTemplateType
 ): Promise<ArrayBuffer | null> {
-  if (!isIdbAvailable()) return null;
-  let db: IDBDatabase | null = null;
-  try {
-    db = await openTemplateDb();
-    return await new Promise<ArrayBuffer | null>((resolve) => {
-      const tx = db!.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(type);
-      req.onsuccess = () => {
-        const res = req.result as { buffer?: ArrayBuffer } | undefined;
-        resolve(res?.buffer instanceof ArrayBuffer ? res.buffer : null);
-      };
-      req.onerror = () => resolve(null);
-    });
-  } catch {
-    return null;
-  } finally {
-    if (db) db.close();
+  if (isIdbAvailable()) {
+    let db: IDBDatabase | null = null;
+    try {
+      db = await openTemplateDb();
+      const idbBuf = await new Promise<ArrayBuffer | null>((resolve) => {
+        const tx = db!.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(type);
+        req.onsuccess = () => {
+          const res = req.result as { buffer?: ArrayBuffer } | undefined;
+          resolve(res?.buffer instanceof ArrayBuffer ? res.buffer : null);
+        };
+        req.onerror = () => resolve(null);
+      });
+      if (idbBuf) return idbBuf;
+    } catch {
+      // fall through to bundled official template
+    } finally {
+      if (db) db.close();
+    }
   }
+
+  const bundledUrl = BUNDLED_OFFICIAL_TEMPLATE_URLS[type];
+  if (bundledUrl && typeof fetch === 'function') {
+    try {
+      const resp = await fetch(bundledUrl);
+      if (resp.ok) {
+        return await resp.arrayBuffer();
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return null;
 }
 
 export async function removeOfficialNyukanTemplate(type: NyukanTemplateType): Promise<void> {
@@ -276,7 +298,32 @@ function escapeXmlText(val: string): string {
 function formatJpDateFields(ymd?: string): string {
   const s = String(ymd || '').trim();
   if (!s) return '';
-  return formatDateWareki(s, 'spaced');
+  return formatDateSeireki(s, 'spaced');
+}
+
+function stripLeadingItemNumber(label: string): string {
+  return String(label || '')
+    .replace(/^[（(]\s*[0-9０-９]+\s*[）)]\s*/, '')
+    .replace(/^[0-9０-９]+[\.．、]\s*/, '')
+    .trim();
+}
+
+function cleanOrgAddressWithoutDuplicates(
+  rawAddress?: string,
+  orgName?: string,
+  rawPostal?: string
+): { postal: string; address: string } {
+  const postal = sanitizePostalCode(rawPostal) || sanitizePostalCode(rawAddress);
+  let addr = String(rawAddress || '')
+    .replace(/〒\s*\d{3}\s*[-−ー]\s*\d{4}(?:[a-zA-Z]-\d{4})?/g, ' ')
+    .replace(/^\s*\d{3}-\d{4}\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanOrg = String(orgName || '').trim();
+  if (cleanOrg && addr.startsWith(cleanOrg)) {
+    addr = addr.slice(cleanOrg.length).replace(/^[\s　,，:：]+/, '').trim();
+  }
+  return { postal, address: addr };
 }
 
 export interface ExcelCellPatch {
@@ -306,7 +353,7 @@ function readCellText(ws: XLSX.WorkSheet, r: number, c: number): string {
 }
 
 const KNOWN_LABEL_RX =
-  /^(?:氏名|氏\s*名（ローマ字）|性別|生年月日|国籍・地域|国籍|住居地|居住地|現住所|在留カード番号|在留資格|在留期間|在留期限|特定産業分野|業務区分|法人番号|機関の氏名又は名称|郵便番号|機関の住所|住所|電話番号|担当者|登録番号|雇用契約終了年月日|支援委託契約|受入れ困難事由発生年月日|変更年月日|契約終了事由)/;
+  /^(?:[（(]\s*[0-9０-９]+\s*[）)]\s*)?(?:氏名|氏\s*名|性別|生年月日|国籍・地域|国籍|住居地|居住地|現住所|在留カード番号|在留資格|在留期間|在留期限|特定産業分野|業務区分|法人番号|機関の氏名又は名称|機関の名称|郵便番号|機関の住所|所在地|住所|電話番号|担当者|登録番号|雇用契約終了年月日|委託契約終了年月日|支援委託契約|受入れ困難事由発生年月日|事由発生日|事案の概要|変更年月日|契約終了事由)/;
 
 function findValueTargetAnchor(
   ws: XLSX.WorkSheet,
@@ -387,48 +434,105 @@ export function computeLabelBasedPatches(
     maxCol: number,
     rawYmd?: string
   ) => {
-    const parts = toWarekiParts(rawYmd);
+    const parts = toSeirekiParts(rawYmd);
     if (!parts) return;
     const labelAnchor = resolveAnchor(labelR, labelC);
-    const anchorsRight: Array<{ r: number; c: number; text: string }> = [];
-    const seen = new Set<string>();
+    const merges = Array.isArray(ws['!merges']) ? ws['!merges'] : [];
 
-    for (let c = labelC + 1; c <= Math.min(maxCol, labelC + 18); c += 1) {
+    // Scan columns to the right for explicit "年", "月", "日" label cells
+    let cYear = -1;
+    let cMonth = -1;
+    let cDay = -1;
+    for (let c = labelC + 1; c <= Math.min(maxCol, labelC + 34); c += 1) {
       const a = resolveAnchor(labelR, c);
       if (a.r === labelAnchor.r && a.c === labelAnchor.c) continue;
-      const k = `${a.r}::${a.c}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
+      if (a.r !== labelR || a.c !== c) continue;
       const txt = readCellText(ws, a.r, a.c);
       if (txt && KNOWN_LABEL_RX.test(txt)) break;
-      anchorsRight.push({ ...a, text: txt });
-      if (anchorsRight.length >= 8) break;
-    }
-
-    const yearIdx = anchorsRight.findIndex((x) => /年/.test(x.text) && !/月/.test(x.text));
-    const monthIdx = anchorsRight.findIndex((x) => /月/.test(x.text) && !/日/.test(x.text));
-    const dayIdx = anchorsRight.findIndex((x) => /日/.test(x.text) && !/月/.test(x.text));
-
-    if (yearIdx >= 0 && monthIdx >= 0 && dayIdx >= 0) {
-      const eraCellBefore = yearIdx > 0 ? anchorsRight[yearIdx - 1] : null;
-      const yearCell = anchorsRight[yearIdx];
-      if (eraCellBefore && /(?:令和|平成|昭和|元号)/.test(eraCellBefore.text)) {
-        pushPatch(sheetName, eraCellBefore.r, eraCellBefore.c, parts.era);
-        pushPatch(sheetName, yearCell.r, yearCell.c, `${parts.eraYearStr} 年`);
-      } else if (/(?:令和|平成|昭和)/.test(yearCell.text)) {
-        pushPatch(sheetName, yearCell.r, yearCell.c, `${parts.era} ${parts.eraYearStr} 年`);
-      } else {
-        pushPatch(sheetName, yearCell.r, yearCell.c, `${parts.era}${parts.eraYearStr}年`);
+      if (/^年$/.test(txt) && cYear < 0) cYear = c;
+      else if (/^月$/.test(txt) && cYear >= 0 && cMonth < 0) cMonth = c;
+      else if (/^日$/.test(txt) && cMonth >= 0 && cDay < 0) {
+        cDay = c;
+        break;
       }
-      pushPatch(sheetName, anchorsRight[monthIdx].r, anchorsRight[monthIdx].c, `${parts.month} 月`);
-      pushPatch(sheetName, anchorsRight[dayIdx].r, anchorsRight[dayIdx].c, `${parts.day} 日`);
-      return;
     }
 
+    if (cYear > labelC && cMonth > cYear && cDay > cMonth) {
+      // Find the input anchor immediately to the LEFT of a unit cell (official ISA layout: [box] 年 [box] 月 [box] 日)
+      const findBoxLeftOfUnit = (unitCol: number, minLeftCol: number, fallbackOffset: number) => {
+        const directLeftCol = unitCol - 1;
+        if (directLeftCol >= minLeftCol) {
+          const directAnchor = resolveAnchor(labelR, directLeftCol);
+          const isMerged = merges.some(
+            (m) => labelR >= m.s.r && labelR <= m.e.r && directLeftCol >= m.s.c && directLeftCol <= m.e.c
+          );
+          if (isMerged && directAnchor.c >= minLeftCol && !readCellText(ws, directAnchor.r, directAnchor.c)) {
+            return directAnchor;
+          }
+          // Unmerged narrow columns (like bottom 作成年月日 R117: V..X before Y117="年")
+          const targetC = Math.max(minLeftCol, unitCol - fallbackOffset);
+          return { r: labelR, c: targetC };
+        }
+        return null;
+      };
+
+      const labelEndCol = (() => {
+        const m = merges.find(
+          (mg) => labelR >= mg.s.r && labelR <= mg.e.r && labelC >= mg.s.c && labelC <= mg.e.c
+        );
+        return m ? m.e.c : labelC;
+      })();
+
+      const yearBox = findBoxLeftOfUnit(cYear, labelEndCol + 1, 3);
+      const monthBox = findBoxLeftOfUnit(cMonth, cYear + 1, 2);
+      const dayBox = findBoxLeftOfUnit(cDay, cMonth + 1, 2);
+
+      if (yearBox && monthBox && dayBox) {
+        pushPatch(sheetName, yearBox.r, yearBox.c, parts.year);
+        pushPatch(sheetName, monthBox.r, monthBox.c, parts.month);
+        pushPatch(sheetName, dayBox.r, dayBox.c, parts.day);
+        return;
+      }
+    }
+
+    // Fallback for single-cell or custom templates (Western calendar ONLY, never 令和)
     const target = findValueTargetAnchor(ws, resolveAnchor, labelR, labelC, maxRow, maxCol);
     if (target) {
-      pushPatch(sheetName, target.r, target.c, formatJpDateFields(rawYmd));
+      pushPatch(sheetName, target.r, target.c, formatDateSeireki(rawYmd, 'spaced'));
     }
+  };
+
+  // Helper to locate 12-box Residence Card or 13-box Corporate Number horizontal grids
+  const findCharGridBoxes = (
+    ws: XLSX.WorkSheet,
+    labelR: number,
+    labelC: number,
+    expectedCount: number
+  ): Array<{ r: number; c: number }> => {
+    const merges = Array.isArray(ws['!merges']) ? ws['!merges'] : [];
+    const candidatesByRow = new Map<number, Array<{ r: number; c: number; tall: boolean }>>();
+
+    for (const m of merges) {
+      if (m.s.r >= labelR && m.s.r <= labelR + 2 && m.s.c > labelC && m.e.c - m.s.c <= 2) {
+        const arr = candidatesByRow.get(m.s.r) || [];
+        arr.push({ r: m.s.r, c: m.s.c, tall: m.e.r > m.s.r });
+        candidatesByRow.set(m.s.r, arr);
+      }
+    }
+
+    const validRows = Array.from(candidatesByRow.entries())
+      .map(([rowIdx, boxes]) => ({
+        rowIdx,
+        boxes: boxes.sort((a, b) => a.c - b.c),
+        hasTall: boxes.some((b) => b.tall),
+      }))
+      .filter((entry) => entry.boxes.length >= expectedCount)
+      .sort((a, b) => Number(b.hasTall) - Number(a.hasTall) || a.rowIdx - b.rowIdx);
+
+    if (validRows.length > 0) {
+      return validRows[0].boxes.slice(0, expectedCount).map((b) => ({ r: b.r, c: b.c }));
+    }
+    return [];
   };
 
   for (const sheetName of wb.SheetNames) {
@@ -437,9 +541,60 @@ export function computeLabelBasedPatches(
     const range = XLSX.utils.decode_range(ws['!ref']);
     const resolveAnchor = buildMergeResolver(ws);
 
-    let section: 'person' | 'support' | 'company' = 'person';
+    // Explicit table fill for official 参考様式第3-1号（別紙）(001340520)
+    if (formType === '3-1-besshi' && data.batchPeople && data.batchPeople.length > 0) {
+      const comp = data.company;
+      if (comp?.corporateNumber) pushPatch(sheetName, 3, 2, String(comp.corporateNumber).replace(/\D/g, ''));
+      if (comp?.companyName) pushPatch(sheetName, 4, 2, comp.companyName);
+      if (comp?.address || comp?.postalCode) {
+        const { postal, address } = cleanOrgAddressWithoutDuplicates(
+          comp.address,
+          comp.companyName,
+          comp.postalCode
+        );
+        pushPatch(sheetName, 5, 2, postal ? `〒${postal} ${address}` : address);
+      }
 
-    // Section markers scan + label scan top-to-bottom
+      const termParts = toSeirekiParts(data.terminationDate);
+      const isEmployer = data.reasonCategory === 'employer';
+      const firstCellA12 = readCellText(ws, 11, 0);
+      if (firstCellA12 === '1') {
+        data.batchPeople.slice(0, 21).forEach((p, idx) => {
+          const rIdx = 11 + idx;
+          pushPatch(sheetName, rIdx, 1, '特定技能雇用契約の終了');
+          if (termParts) {
+            pushPatch(sheetName, rIdx, 2, termParts.year);
+            pushPatch(sheetName, rIdx, 4, termParts.month);
+            pushPatch(sheetName, rIdx, 6, termParts.day);
+          }
+          pushPatch(
+            sheetName,
+            rIdx,
+            11,
+            isEmployer ? '特定技能所属機関の都合' : '特定技能外国人の都合'
+          );
+          pushPatch(sheetName, rIdx, 12, data.reasonCode || '10.自己都合退職');
+          pushPatch(sheetName, rIdx, 15, p.fullName);
+          pushPatch(sheetName, rIdx, 16, /女/.test(p.gender) ? '女' : '男');
+          pushPatch(sheetName, rIdx, 17, p.nationality);
+          const bp = toSeirekiParts(p.birthDate);
+          if (bp) {
+            pushPatch(sheetName, rIdx, 18, bp.year);
+            pushPatch(sheetName, rIdx, 20, bp.month);
+            pushPatch(sheetName, rIdx, 22, bp.day);
+          }
+          const safeCard = sanitizeResidenceCardNumber(p.residenceCardNumber);
+          if (safeCard) pushPatch(sheetName, rIdx, 24, safeCard);
+          if (p.industry) pushPatch(sheetName, rIdx, 27, p.industry);
+          if (p.jobCategory) pushPatch(sheetName, rIdx, 30, p.jobCategory);
+        });
+        continue;
+      }
+    }
+
+    let section: 'person' | 'support' | 'company' = 'person';
+    let form34Branch: 'none' | 'employer' | 'foreigner' | 'status' | 'will' | 'action' = 'none';
+
     for (let r = range.s.r; r <= range.e.r; r += 1) {
       const rowTexts: string[] = [];
       for (let c = range.s.c; c <= range.e.c; c += 1) {
@@ -447,19 +602,42 @@ export function computeLabelBasedPatches(
         if (txt) rowTexts.push(txt);
       }
       const rowJoined = rowTexts.join(' ');
-      if (/登録支援機関|c\s*登録支援|（c）|ｃ\s*委託契約/.test(rowJoined)) {
+      if ((/記載要領/.test(rowJoined) || /（注）本書中/.test(rowJoined)) && r > 50) {
+        // Stop before footnotes & instructions section on page 2 (記載要領)
+        break;
+      }
+      if (/登録支援機関|c\s*委託契約|（c）|ｃ\s*委託契約/.test(rowJoined)) {
         section = 'support';
-      } else if (/③\s*届出機関|届出機関の氏名|特定技能所属機関の欄|受入機関/.test(rowJoined)) {
+      } else if (/[③⑤]\s*届出機関|^届出機関$|届出機関の氏名|特定技能所属機関の欄|受入機関/.test(rowJoined)) {
         section = 'company';
+      }
+
+      if (formType === '3-4') {
+        if (/^Ａ\s*特定技能所属機関の都合/.test(rowJoined)) form34Branch = 'employer';
+        else if (/^Ｂ\s*特定技能外国人の都合/.test(rowJoined)) form34Branch = 'foreigner';
+        else if (/^③\s*特定技能外国人の現状/.test(rowJoined)) form34Branch = 'status';
+        else if (/^Ａ\s*活動継続の意思/.test(rowJoined)) form34Branch = 'will';
+        else if (/^Ｂ\s*措置内容/.test(rowJoined)) form34Branch = 'action';
+      }
+
+      // Bottom creation/submission date row: "年  月  日" on R117 (3-1-2), R67 (3-1-1), R120 (3-4)
+      if (/^年$/.test(readCellText(ws, r, 24)) && /^月$/.test(readCellText(ws, r, 28)) && /^日$/.test(readCellText(ws, r, 32))) {
+        const subParts = toSeirekiParts(data.submissionDate || getJstTodayYmd());
+        if (subParts) {
+          pushPatch(sheetName, r, 21, subParts.year);
+          pushPatch(sheetName, r, 26, subParts.month);
+          pushPatch(sheetName, r, 30, subParts.day);
+        }
       }
 
       for (let c = range.s.c; c <= range.e.c; c += 1) {
         const anchor = resolveAnchor(r, c);
         if (anchor.r !== r || anchor.c !== c) continue;
-        const cellText = readCellText(ws, r, c);
-        if (!cellText) continue;
+        const rawCellText = readCellText(ws, r, c);
+        if (!rawCellText) continue;
+        const cellText = stripLeadingItemNumber(rawCellText);
 
-        // Top submission date (届出日) if present in header area
+        // Top submission date (届出日) if present
         if (/^(?:届出日|作成日|提出日)/.test(cellText)) {
           patchDateTarget(
             sheetName,
@@ -474,50 +652,101 @@ export function computeLabelBasedPatches(
           continue;
         }
 
-        // Checkboxes (☐ -> ☑)
-        if (/[☐□]/.test(cellText)) {
+        // Checkboxes (☐ / □ -> ☑), supporting both inline text AND adjacent column labels (e.g. B33="□", C33="特定技能雇用契約の終了")
+        if (/[☐□]/.test(rawCellText)) {
+          const inlineLabel = rawCellText.replace(/[☐□]/g, '').trim();
+          const adjacentLabel = inlineLabel || readCellText(ws, r, c + 1);
           let shouldCheck = false;
+          let customLabelReplacement: string | null = null;
+
           if (formType === '3-1-2') {
-            if (
-              /特定技能雇用契約の終了|Ａ\s*契約の終了|A\s*契約の終了|[☐□]\s*[１1][\s.．、]*特定技能雇用契約/.test(
-                cellText
-              )
-            ) {
-              shouldCheck = true;
-            }
-            if (
-              data.reasonCategory !== 'employer' &&
-              /外国人の都合による終了|外国人本人の都合/.test(cellText)
-            ) {
-              shouldCheck = true;
-            }
-            if (
-              data.reasonCategory === 'employer' &&
-              /受入機関.*都合|特定技能所属機関.*都合/.test(cellText)
-            ) {
+            if (/^特定技能雇用契約の終了$|Ａ\s*契約の終了|A\s*契約の終了|[１12２3３]?[\s.．、]*特定技能雇用契約の終了/.test(adjacentLabel)) {
               shouldCheck = true;
             }
             const rc = data.reasonCode || '10.自己都合退職';
             const rcNum = rc.match(/^(\d{2})/)?.[1];
             const rcKeyword = rc.replace(/^\d+\.?/, '').replace(/（.*）$/, '').trim();
-            if (
-              (rcNum && new RegExp(`(?:^|\\D)${rcNum}[\\.．\\s]`).test(cellText)) ||
-              (rcKeyword && cellText.includes(rcKeyword))
-            ) {
+            const isPeriodExpiry = rcNum === '01';
+
+            if (isPeriodExpiry && /^01\.雇用契約の期間満了/.test(adjacentLabel)) {
               shouldCheck = true;
+            } else if (!isPeriodExpiry) {
+              if (
+                data.reasonCategory !== 'employer' &&
+                /外国人の都合による終了|外国人本人の都合/.test(adjacentLabel)
+              ) {
+                shouldCheck = true;
+              }
+              if (
+                data.reasonCategory === 'employer' &&
+                /特定技能所属機関の都合による終了|受入機関.*都合/.test(adjacentLabel)
+              ) {
+                shouldCheck = true;
+              }
+              if (
+                (rcNum && new RegExp(`^${rcNum}[\\.．\\s]`).test(adjacentLabel)) ||
+                (rcKeyword && adjacentLabel.includes(rcKeyword))
+              ) {
+                shouldCheck = true;
+              }
             }
           } else if (formType === '3-1-1') {
-            if (/II\s*[\.．]?\s*就業の場所|Ⅱ\s*[\.．]?\s*就業の場所|^就業の場所$/.test(cellText)) {
+            if (/II\s*[\.．]?\s*就業の場所|Ⅱ\s*[\.．]?\s*就業の場所|^就業の場所$/.test(adjacentLabel)) {
               shouldCheck = true;
             }
+          } else if (formType === '3-4') {
+            const rc = data.reasonCode || '10.自己都合退職';
+            const rcNum = rc.match(/^(\d{2})/)?.[1];
+            const isEmployer = data.reasonCategory === 'employer';
+
+            if (r < 42) {
+              if (isEmployer && /特定技能所属機関の都合/.test(adjacentLabel)) shouldCheck = true;
+              if (!isEmployer && /特定技能外国人の都合/.test(adjacentLabel)) shouldCheck = true;
+            } else if (form34Branch === 'employer' && isEmployer) {
+              if (rcNum === '02' && /経営上の都合/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum === '03' && /基準不適合/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum === '04' && /死亡/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum !== '02' && rcNum !== '03' && rcNum !== '04' && /^その他/.test(adjacentLabel)) {
+                shouldCheck = true;
+                if (data.reasonDetailNote) {
+                  customLabelReplacement = `その他（${data.reasonDetailNote.slice(0, 24)}）`;
+                }
+              }
+            } else if (form34Branch === 'foreigner' && !isEmployer) {
+              if (rcNum === '06' && /^死亡$/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum === '07' && /病気・怪我/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum === '08' && /行方不明/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum === '09' && /重責解雇/.test(adjacentLabel)) shouldCheck = true;
+              else if (!['06', '07', '08', '09'].includes(rcNum || '') && /^その他/.test(adjacentLabel)) {
+                shouldCheck = true;
+                customLabelReplacement = 'その他（自己都合退職（本人からの申出による退職））';
+              }
+            } else if (form34Branch === 'status') {
+              if (rcNum === '08' && /連絡不可能/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum !== '08' && /連絡可能/.test(adjacentLabel)) shouldCheck = true;
+            } else if (form34Branch === 'will') {
+              if (rcNum === '08' && /確認不可能/.test(adjacentLabel)) shouldCheck = true;
+              else if (rcNum !== '08' && /活動継続の意思なし（転職希望）/.test(adjacentLabel)) shouldCheck = true;
+            } else if (form34Branch === 'action') {
+              if (rcNum === '08' && /雇用契約解除予定/.test(adjacentLabel)) shouldCheck = true;
+              else if (
+                rcNum !== '08' &&
+                (/転職支援実施予定/.test(adjacentLabel) || /雇用契約解除予定/.test(adjacentLabel))
+              ) {
+                shouldCheck = true;
+              }
+            }
           }
+
           if (shouldCheck) {
-            pushPatch(sheetName, r, c, cellText.replace(/[☐□]/g, '☑'));
+            pushPatch(sheetName, r, c, rawCellText.replace(/[☐□]/g, '☑'));
+            if (customLabelReplacement && !inlineLabel) {
+              pushPatch(sheetName, r, c + 1, customLabelReplacement);
+            }
             continue;
           }
         }
 
-        // Gender inline checkboxes or text
         const target = findValueTargetAnchor(ws, resolveAnchor, r, c, range.e.r, range.e.c);
         if (!target) continue;
 
@@ -527,18 +756,16 @@ export function computeLabelBasedPatches(
         const safeCardNo = sanitizeResidenceCardNumber(person?.residenceCardNumber);
 
         if (person && section === 'person') {
-          if (/氏名（ローマ字）|^氏\s*名$/.test(cellText)) {
+          if (/氏名\s*[（(]ローマ字[）)]|^氏\s*名$/.test(cellText)) {
             pushPatch(sheetName, target.r, target.c, person.fullName);
           } else if (/^性\s*別$/.test(cellText)) {
             const gLabel = /女/.test(person.gender) ? '女' : /男/.test(person.gender) ? '男' : person.gender;
             const curVal = readCellText(ws, target.r, target.c);
             if (curVal.includes('男') && curVal.includes('女')) {
-              pushPatch(
-                sheetName,
-                target.r,
-                target.c,
-                /女/.test(gLabel) ? curVal.replace(/[☐□]?\s*女/, '☑ 女') : curVal.replace(/[☐□]?\s*男/, '☑ 男')
-              );
+              const marked = /女/.test(gLabel)
+                ? curVal.replace(/[☐□☑]?\s*女/, '☑ 女')
+                : curVal.replace(/[☐□☑]?\s*男/, '☑ 男');
+              pushPatch(sheetName, target.r, target.c, marked);
             } else if (gLabel) {
               pushPatch(sheetName, target.r, target.c, gLabel);
             }
@@ -552,11 +779,16 @@ export function computeLabelBasedPatches(
             }
           } else if (/在留カード番号/.test(cellText)) {
             if (safeCardNo) {
-              pushPatch(sheetName, target.r, target.c, safeCardNo);
+              const boxes = findCharGridBoxes(ws, r, c, 12);
+              if (boxes.length === 12) {
+                boxes.forEach((box, idx) => pushPatch(sheetName, box.r, box.c, safeCardNo[idx]));
+              } else {
+                pushPatch(sheetName, target.r, target.c, safeCardNo);
+              }
             }
-          } else if (/^在留資格$/.test(cellText) || /\(\d\)\s*在留資格/.test(cellText)) {
+          } else if (/^在留資格$/.test(cellText)) {
             pushPatch(sheetName, target.r, target.c, person.visaStatus || '特定技能1号');
-          } else if (/^在留期間$/.test(cellText) || /\(\d\)\s*在留期間/.test(cellText)) {
+          } else if (/^在留期間$/.test(cellText)) {
             if (person.visaPeriod) {
               pushPatch(sheetName, target.r, target.c, person.visaPeriod);
             } else if (person.visaExpiry) {
@@ -584,19 +816,34 @@ export function computeLabelBasedPatches(
           );
         } else if (/雇用契約終了年月日|契約終了年月日/.test(cellText) && data.terminationDate) {
           patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, data.terminationDate);
-        } else if (/受入れ困難事由発生年月日|事由発生年月日/.test(cellText) && (data.occurrenceDate || data.terminationDate)) {
-          patchDateTarget(
-            sheetName,
-            ws,
-            resolveAnchor,
-            r,
-            c,
-            range.e.r,
-            range.e.c,
-            data.occurrenceDate || data.terminationDate
-          );
-        } else if (/受入れが困難となった理由|困難となった理由|具体的理由/.test(cellText) && data.reasonDetailNote) {
-          pushPatch(sheetName, target.r, target.c, data.reasonDetailNote);
+        } else if (/受入れ困難事由発生年月日|事由発生日/.test(cellText) && (data.occurrenceDate || data.terminationDate)) {
+          const isTargetBranch =
+            formType !== '3-4' ||
+            (data.reasonCategory === 'employer' && form34Branch === 'employer') ||
+            (data.reasonCategory !== 'employer' && form34Branch === 'foreigner');
+          if (isTargetBranch) {
+            patchDateTarget(
+              sheetName,
+              ws,
+              resolveAnchor,
+              r,
+              c,
+              range.e.r,
+              range.e.c,
+              data.occurrenceDate || data.terminationDate
+            );
+          }
+        } else if (/事案の概要|受入れが困難となった理由|困難となった理由|具体的理由/.test(cellText)) {
+          const isTargetBranch =
+            formType !== '3-4' ||
+            (data.reasonCategory === 'employer' && form34Branch === 'employer') ||
+            (data.reasonCategory !== 'employer' && form34Branch === 'foreigner');
+          if (isTargetBranch) {
+            const summary20 = (data.reasonDetailNote || '自己都合退職の申出による受入れ困難')
+              .replace(/\s+/g, '')
+              .slice(0, 20);
+            pushPatch(sheetName, target.r, target.c, summary20);
+          }
         } else if (/転職支援|講じた措置|支援措置/.test(cellText) && data.transferSupportMeasures) {
           pushPatch(sheetName, target.r, target.c, data.transferSupportMeasures);
         } else if (/^変更年月日$/.test(cellText) && data.changeDate) {
@@ -608,35 +855,69 @@ export function computeLabelBasedPatches(
           if (/登録番号/.test(cellText) && sup.registrationNumber) {
             pushPatch(sheetName, target.r, target.c, sup.registrationNumber);
           } else if (/法人番号/.test(cellText) && sup.corporateNumber) {
-            pushPatch(sheetName, target.r, target.c, sup.corporateNumber);
-          } else if (/機関の氏名又は名称|名称/.test(cellText) && sup.organizationName) {
+            const corpDigits = String(sup.corporateNumber).replace(/\D/g, '').slice(0, 13);
+            const boxes = findCharGridBoxes(ws, r, c, 13);
+            if (boxes.length === 13) {
+              boxes.forEach((box, idx) => {
+                if (corpDigits[idx]) pushPatch(sheetName, box.r, box.c, corpDigits[idx]);
+              });
+            } else if (corpDigits) {
+              pushPatch(sheetName, target.r, target.c, corpDigits);
+            }
+          } else if (/機関の氏名又は名称|機関の名称/.test(cellText) && sup.organizationName) {
             pushPatch(sheetName, target.r, target.c, sup.organizationName);
           } else if (/郵便番号/.test(cellText) && sup.postalCode) {
-            pushPatch(sheetName, target.r, target.c, sup.postalCode);
-          } else if (/機関の住所|所在地|^住所/.test(cellText) && sup.address) {
-            pushPatch(sheetName, target.r, target.c, sup.address);
-          } else if (/電話番号|連絡先/.test(cellText) && sup.phone) {
+            pushPatch(sheetName, target.r, target.c, sanitizePostalCode(sup.postalCode) || sup.postalCode);
+          } else if (/機関の住所|所在地|^住所/.test(cellText) && (sup.address || sup.postalCode)) {
+            const existingAddrTxt = readCellText(ws, target.r, target.c);
+            const { postal, address } = cleanOrgAddressWithoutDuplicates(
+              sup.address,
+              sup.organizationName,
+              sup.postalCode
+            );
+            const formatted = existingAddrTxt.includes('〒')
+              ? `${postal ? `〒${postal}` : '〒　　　-'}\n${address}`
+              : address;
+            if (formatted.trim()) pushPatch(sheetName, target.r, target.c, formatted);
+          } else if (/^(?:※\s*)?(?:電話番号|連絡先)$/.test(cellText) && sup.phone) {
             pushPatch(sheetName, target.r, target.c, sup.phone);
           }
         } else if (comp && (section === 'company' || section === 'person')) {
           if (/法人番号/.test(cellText) && comp.corporateNumber) {
-            pushPatch(sheetName, target.r, target.c, comp.corporateNumber);
+            const corpDigits = String(comp.corporateNumber).replace(/\D/g, '').slice(0, 13);
+            const boxes = findCharGridBoxes(ws, r, c, 13);
+            if (boxes.length === 13) {
+              boxes.forEach((box, idx) => {
+                if (corpDigits[idx]) pushPatch(sheetName, box.r, box.c, corpDigits[idx]);
+              });
+            } else if (corpDigits) {
+              pushPatch(sheetName, target.r, target.c, corpDigits);
+            }
           } else if (/機関の氏名又は名称|届出機関名/.test(cellText) && comp.companyName) {
             pushPatch(sheetName, target.r, target.c, comp.companyName);
           } else if (/郵便番号/.test(cellText) && comp.postalCode) {
-            pushPatch(sheetName, target.r, target.c, comp.postalCode);
-          } else if (/機関の住所|住所（本店）|^住所/.test(cellText) && comp.address) {
-            pushPatch(sheetName, target.r, target.c, comp.address);
-          } else if (/担当者/.test(cellText) && comp.contactPerson) {
+            pushPatch(sheetName, target.r, target.c, sanitizePostalCode(comp.postalCode) || comp.postalCode);
+          } else if (/機関の住所|住所（本店）|^住所/.test(cellText) && (comp.address || comp.postalCode)) {
+            const existingAddrTxt = readCellText(ws, target.r, target.c);
+            const { postal, address } = cleanOrgAddressWithoutDuplicates(
+              comp.address,
+              comp.companyName,
+              comp.postalCode
+            );
+            const formatted = existingAddrTxt.includes('〒')
+              ? `${postal ? `〒${postal}` : '〒　　　-'}\n${address}`
+              : address;
+            if (formatted.trim()) pushPatch(sheetName, target.r, target.c, formatted);
+          } else if (/^担当者$/.test(cellText) && comp.contactPerson) {
             pushPatch(sheetName, target.r, target.c, comp.contactPerson);
-          } else if (/電話番号|連絡先/.test(cellText) && comp.phone) {
+          } else if (/^(?:※\s*)?(?:電話番号|連絡先)$/.test(cellText) && comp.phone) {
             pushPatch(sheetName, target.r, target.c, comp.phone);
           }
         }
       }
     }
 
-    // Table fill: 3-1号別紙 (batchPeople)
+    // Fallback Table fill: 3-1号別紙 (for custom uploaded templates with generic column names)
     if (formType === '3-1-besshi' && data.batchPeople && data.batchPeople.length > 0) {
       let headerRow = -1;
       let nameCol = -1;
@@ -674,7 +955,10 @@ export function computeLabelBasedPatches(
           if (genderCol >= 0) pushPatch(sheetName, rowIdx, genderCol, p.gender);
           if (birthCol >= 0) pushPatch(sheetName, rowIdx, birthCol, formatJpDateFields(p.birthDate));
           if (natCol >= 0) pushPatch(sheetName, rowIdx, natCol, p.nationality);
-          if (cardCol >= 0) pushPatch(sheetName, rowIdx, cardCol, p.residenceCardNumber);
+          if (cardCol >= 0) {
+            const safeC = sanitizeResidenceCardNumber(p.residenceCardNumber);
+            if (safeC) pushPatch(sheetName, rowIdx, cardCol, safeC);
+          }
           if (indCol >= 0) pushPatch(sheetName, rowIdx, indCol, p.industry);
         });
       }
@@ -729,12 +1013,12 @@ function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: 
 
   // Replace existing <c r="CELL"...>...</c> or self-closing <c r="CELL".../>
   const existingCellRx = new RegExp(
-    `<c\\b[^>]*\\br="${cellRef}"([^>]*)(?:/>|>[\\s\\S]*?</c>)`
+    `<c\\b([^>]*?\\br="${cellRef}"(?:[^>/]|/(?!>))*)(?:/>|>(?:(?!</c>)[\\s\\S])*</c>)`
   );
   const existingMatch = xml.match(existingCellRx);
   if (existingMatch) {
-    const attrString = existingMatch[1] || '';
-    const styleMatch = attrString.match(/\bs="[^"]*"/);
+    const openTagAttrs = existingMatch[1] || '';
+    const styleMatch = openTagAttrs.match(/\bs="[^"]*"/);
     const styleAttr = styleMatch ? ` ${styleMatch[0]}` : '';
     return xml.replace(existingCellRx, inlineCellTag(styleAttr));
   }
@@ -747,7 +1031,7 @@ function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: 
     const inner = rowMatch[2];
     const newCell = inlineCellTag('');
     // Insert at sorted column position
-    const cellRegex = /<c\b[^>]*\br="([A-Z]+)\d+"[^>]*(?:\/>|>[\s\S]*?<\/c>)/g;
+    const cellRegex = /<c\b[^>]*?\br="([A-Z]+)\d+"(?:[^>/]|\/(?!>))*(?:\/>|>(?:(?!<\/c>)[\s\S])*<\/c>)/g;
     let insertPos = inner.length;
     let m: RegExpExecArray | null;
     while ((m = cellRegex.exec(inner)) !== null) {
@@ -1071,6 +1355,9 @@ export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<str
       if (besshiTpl) {
         const besshiPatches = computeLabelBasedPatches(besshiTpl, '3-1-besshi', {
           batchPeople: form.batchPeople,
+          terminationDate: form.terminationDate,
+          reasonCode: form.reasonCode,
+          reasonCategory: form.reasonCategory,
           company: form.company,
           supportOrg: form.supportOrg,
         });
@@ -1158,6 +1445,7 @@ export async function exportNyukan34Excel(form: Nyukan34FormData): Promise<strin
       occurrenceDate: form.occurrenceDate,
       submissionDate: form.submissionDate,
       reasonCode: form.reasonCode,
+      reasonCategory: /^0[2-5]/.test(form.reasonCode || '') ? 'employer' : 'foreigner',
       reasonDetailNote: form.reasonDetailNote,
       transferSupportMeasures: form.transferSupportMeasures,
       company: form.company,

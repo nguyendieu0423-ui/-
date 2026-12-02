@@ -89,6 +89,38 @@ export function formatDateWareki(
   return `${parts.era}${parts.eraYearStr}年${parts.month}月${parts.day}日`;
 }
 
+export function toSeirekiParts(rawYmd?: string): {
+  year: string;
+  month: string;
+  day: string;
+  monthNum: number;
+  dayNum: number;
+} | null {
+  const ymd = normalizeFlexibleDateToYmd(rawYmd);
+  if (!ymd) return null;
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return {
+    year: m[1],
+    month: m[2],
+    day: m[3],
+    monthNum: Number(m[2]),
+    dayNum: Number(m[3]),
+  };
+}
+
+export function formatDateSeireki(
+  rawYmd?: string,
+  style: 'compact' | 'spaced' = 'spaced'
+): string {
+  const parts = toSeirekiParts(rawYmd);
+  if (!parts) return String(rawYmd || '').trim();
+  if (style === 'spaced') {
+    return `${parts.year}年 ${parts.month}月 ${parts.day}日`;
+  }
+  return `${parts.year}年${parts.monthNum}月${parts.dayNum}日`;
+}
+
 export function sanitizeResidenceCardNumber(raw?: unknown): string {
   const cleaned = String(raw || '')
     .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
@@ -747,47 +779,139 @@ export function addDaysToYmd(rawYmd?: string, days = 14): string {
   return subtractDaysFromYmd(rawYmd, -days);
 }
 
+export type NyukanEigyoPresetId =
+  | 'nyukan_single'
+  | 'nyukan_batch'
+  | 'nyukan_change'
+  | 'nyukan_urgent';
+
 export function buildEigyoResignationShareMessage(params: {
   companyName?: string;
   peopleNames: string[];
   resignationDate?: string;
   formTypeLabel?: string; // e.g. '第3-1-2号（雇用契約終了届）'
+  isChangeNotice?: boolean;
   extraNotes?: string;
+  isUrgent?: boolean;
 }): string {
   const comp = String(params.companyName || '').trim() || '貴社';
   const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
-  const resigYmd = normalizeFlexibleDateToYmd(params.resignationDate);
-  const statutoryDeadline = resigYmd ? addDaysToYmd(resigYmd, 14) : '';
-  const fmtSlash = (ymd: string) => (ymd ? ymd.replace(/-/g, '/') : '未設定');
-  const formLabel = params.formTypeLabel || '参考様式第3-1-2号（雇用契約終了に係る届出書）';
+  const rawForm = String(params.formTypeLabel || '').trim();
+  const isChange =
+    Boolean(params.isChangeNotice) || /3-1-1|変更|1-6|就業場所/.test(rawForm);
 
-  if (names.length <= 1) {
+  const urgentLines = params.isUrgent
+    ? ['※提出期限が迫っておりますため、恐れ入りますがお早めにご対応いただけますと幸いです。']
+    : [];
+
+  const steps = [
+    '①こちらの書類を先方へ共有',
+    '②ご担当者・署名・署名日をご記入',
+    '③所管の入管へ2週間以内に提出',
+    '',
+    ...urgentLines,
+    'こちらお願いいたします。',
+  ];
+
+  if (!isChange && names.length <= 1) {
     const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
     return [
       'お疲れ様です。',
-      `${comp}の${personLabel}（退職日：${fmtSlash(resigYmd)}）の${formLabel}を作成いたしました。`,
-      statutoryDeadline
-        ? `【入管届出期限】${fmtSlash(statutoryDeadline)}（退職日から14日以内）`
-        : '【入管届出期限】退職確定日から14日以内',
-      params.extraNotes ? `補足：${params.extraNotes}` : '',
-      'ご確認および入管・企業様への提出手配をお願いいたします。',
-    ]
-      .filter(Boolean)
-      .join('\n');
+      `${comp} ${personLabel}、退職となりますので、`,
+      ...steps,
+    ].join('\n');
   }
+
+  const count = Math.max(names.length, 1);
+  const docKind = isChange
+    ? /1-6|就業場所/.test(rawForm)
+      ? '就業場所変更'
+      : '契約変更'
+    : /3-4|受入れ困難/.test(rawForm)
+    ? '退職・受入れ困難'
+    : '退職';
 
   return [
     'お疲れ様です。',
-    `${comp}の${names.length}名（${names.join('、')}）の${formLabel}書類一式を作成いたしました。`,
-    resigYmd ? `・退職日（事由日）：${fmtSlash(resigYmd)}` : '',
-    statutoryDeadline
-      ? `・入管届出期限：${fmtSlash(statutoryDeadline)}（事由発生日から14日以内）`
-      : '',
-    params.extraNotes ? `・補足：${params.extraNotes}` : '',
-    'ご確認のほどよろしくお願いいたします。',
-  ]
-    .filter(Boolean)
-    .join('\n');
+    `${comp} ${count}名の${docKind}書類お願いいたします。`,
+    ...steps,
+  ].join('\n');
+}
+
+export function buildNyukanEigyoPresetMessage(
+  presetId: NyukanEigyoPresetId,
+  params: {
+    companyName?: string;
+    peopleNames: string[];
+    formTypeLabel?: string;
+    currentText?: string;
+  }
+): string {
+  const comp = String(params.companyName || '').trim() || '貴社';
+  const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
+
+  if (presetId === 'nyukan_single') {
+    const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
+    return [
+      'お疲れ様です。',
+      `${comp} ${personLabel}、退職となりますので、`,
+      '①こちらの書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      '③所管の入管へ2週間以内に提出',
+      '',
+      'こちらお願いいたします。',
+    ].join('\n');
+  }
+
+  if (presetId === 'nyukan_batch') {
+    const count = Math.max(names.length, 2);
+    return [
+      'お疲れ様です。',
+      `${comp} ${count}名の退職書類お願いいたします。`,
+      '①こちらの書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      '③所管の入管へ2週間以内に提出',
+      '',
+      'こちらお願いいたします。',
+    ].join('\n');
+  }
+
+  if (presetId === 'nyukan_change') {
+    const count = Math.max(names.length, 1);
+    return [
+      'お疲れ様です。',
+      `${comp} ${count}名の就業場所変更書類お願いいたします。`,
+      '①こちらの書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      '③所管の入管へ2週間以内に提出',
+      '',
+      'こちらお願いいたします。',
+    ].join('\n');
+  }
+
+  // nyukan_urgent: preserve current message core (or build default) and add polite urgent request
+  const urgentSentence =
+    '※提出期限が迫っておりますため、恐れ入りますがお早めにご対応いただけますと幸いです。';
+  const baseText = String(params.currentText || '').trim();
+  if (baseText) {
+    if (baseText.includes('提出期限が迫っておりますため')) {
+      return baseText;
+    }
+    if (baseText.includes('こちらお願いいたします。')) {
+      return baseText.replace(
+        'こちらお願いいたします。',
+        `${urgentSentence}\nこちらお願いいたします。`
+      );
+    }
+    return `${baseText}\n\n${urgentSentence}\nよろしくお願いいたします。`;
+  }
+
+  return buildEigyoResignationShareMessage({
+    companyName: params.companyName,
+    peopleNames: params.peopleNames,
+    formTypeLabel: params.formTypeLabel,
+    isUrgent: true,
+  });
 }
 
 export function extractResignationDateFromText(text?: string): string {

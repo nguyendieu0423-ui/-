@@ -46,6 +46,7 @@ import {
   assessVisaExpiryForResignation,
   auditResignationsNationalities,
   buildEigyoResignationShareMessage,
+  buildNyukanEigyoPresetMessage,
   buildResignationDateConfirmMessages,
   buildResignationReminderMessages,
   DEFAULT_NYUKAN_REASON_CODE,
@@ -63,6 +64,7 @@ import {
   requiresForm34ForReason,
   subtractDaysFromYmd,
   suggestNationalityFromName,
+  type NyukanEigyoPresetId,
   type ResignationImportPreviewRow,
   type ResignationNationalityAuditItem,
 } from '../utils/resignationHelpers';
@@ -77,6 +79,7 @@ import {
 } from '../utils/nyukanHelpers';
 import { CompanyMasterModal } from './CompanyMasterModal';
 import { NyukanPaperworkModal, type NyukanModalMode } from './NyukanPaperworkModal';
+import { EigyoMessagePreviewModal } from './EigyoMessageComposer';
 import {
   copyTextSafely,
   extractResidenceCardAndDesignationViaServer,
@@ -454,6 +457,14 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
 
   const [reminderTarget, setReminderTarget] = useState<ResignationRecord | null>(null);
   const [dateConfirmTarget, setDateConfirmTarget] = useState<ResignationRecord | null>(null);
+  const [eigyoPreviewModal, setEigyoPreviewModal] = useState<{
+    companyName: string;
+    peopleNames: string[];
+    formTypeLabel: string;
+    initialText: string;
+    text: string;
+    activePresetId: NyukanEigyoPresetId;
+  } | null>(null);
 
   const c = RESIG_COPY[lang];
 
@@ -1731,22 +1742,25 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
 
                     <button
                       type="button"
-                      onClick={async () => {
+                      onClick={() => {
+                        const compName = matchedCompany?.companyName || rec.previousCompany || '貴社';
+                        const formLabel = needsForm34
+                          ? '参考様式第3-1-2号・第3-4号'
+                          : '参考様式第3-1-2号（雇用契約終了届）';
                         const msg = buildEigyoResignationShareMessage({
-                          companyName: matchedCompany?.companyName || rec.previousCompany,
+                          companyName: compName,
                           peopleNames: [rec.fullName],
                           resignationDate: rec.resignationDate,
-                          formTypeLabel: needsForm34
-                            ? '参考様式第3-1-2号・第3-4号'
-                            : '参考様式第3-1-2号（雇用契約終了届）',
+                          formTypeLabel: formLabel,
                         });
-                        await copyTextSafely(msg);
-                        onNotify(
-                          lang === 'jp'
-                            ? `📋 ${rec.fullName}さんの営業共有文をコピーしました`
-                            : `📋 Đã sao chép tin nhắn báo Eigyo cho ${rec.fullName}`,
-                          'success'
-                        );
+                        setEigyoPreviewModal({
+                          companyName: compName,
+                          peopleNames: [rec.fullName],
+                          formTypeLabel: formLabel,
+                          initialText: msg,
+                          text: msg,
+                          activePresetId: 'nyukan_single',
+                        });
                       }}
                       className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#334155] hover:bg-slate-50 cursor-pointer"
                     >
@@ -2834,6 +2848,65 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
         getIdToken={getIdToken}
         onNotify={onNotify}
       />
+
+      {/* Eigyo Share Message Preview & AI Rewrite Modal */}
+      {eigyoPreviewModal && (
+        <EigyoMessagePreviewModal
+          isOpen={Boolean(eigyoPreviewModal)}
+          onClose={() => setEigyoPreviewModal(null)}
+          modalTitle={
+            lang === 'jp'
+              ? `📨 営業共有メッセージ（プレビュー＆編集）`
+              : `📨 Xem trước & Chỉnh sửa tin nhắn gửi Eigyo`
+          }
+          modalSubtitle={`${eigyoPreviewModal.companyName} — ${eigyoPreviewModal.peopleNames.join(', ')}`}
+          value={eigyoPreviewModal.text}
+          onChange={(nextText) =>
+            setEigyoPreviewModal((prev) => (prev ? { ...prev, text: nextText } : prev))
+          }
+          initialText={eigyoPreviewModal.initialText}
+          onReset={() =>
+            setEigyoPreviewModal((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    text: prev.initialText,
+                    activePresetId: 'nyukan_single',
+                  }
+                : prev
+            )
+          }
+          presets={[
+            { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
+            { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
+            { id: 'nyukan_change', label: '🏢 事業所変更' },
+            { id: 'nyukan_urgent', label: '⚡ 至急・早め対応依頼' },
+          ]}
+          activePresetId={eigyoPreviewModal.activePresetId}
+          onSelectPreset={(presetId) => {
+            const typedId = presetId as NyukanEigyoPresetId;
+            setEigyoPreviewModal((prev) => {
+              if (!prev) return prev;
+              const nextMsg = buildNyukanEigyoPresetMessage(typedId, {
+                companyName: prev.companyName,
+                peopleNames: prev.peopleNames,
+                formTypeLabel: prev.formTypeLabel,
+                currentText: prev.text,
+              });
+              return { ...prev, text: nextMsg, activePresetId: typedId };
+            });
+          }}
+          contextType="nyukan"
+          metadata={{
+            companyName: eigyoPreviewModal.companyName,
+            candidateName: eigyoPreviewModal.peopleNames[0],
+            peopleCount: eigyoPreviewModal.peopleNames.length,
+            formTypeLabel: eigyoPreviewModal.formTypeLabel,
+          }}
+          lang={lang}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* Nationality Audit Review Modal */}
       {natAuditModalOpen && (

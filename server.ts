@@ -2104,6 +2104,92 @@ Không tự bịa đặt giá trị không đọc được (trả chuỗi rỗng
     }
   });
 
+  app.post('/api/gemini/rewrite-eigyo-message', optionalAuth, async (req, res) => {
+    try {
+      const currentText = typeof req.body?.currentText === 'string' ? req.body.currentText.trim() : '';
+      const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
+      const contextType = req.body?.contextType === 'nyukan' ? 'nyukan' : 'followup';
+      const metadata =
+        req.body?.metadata && typeof req.body.metadata === 'object'
+          ? (req.body.metadata as Record<string, unknown>)
+          : {};
+
+      if (!instruction) {
+        res.status(400).json({ error: 'Vui lòng nhập yêu cầu chỉnh sửa (修正の要望を入力してください).' });
+        return;
+      }
+      if (!currentText) {
+        res.status(400).json({ error: 'Nội dung tin nhắn hiện tại đang trống.' });
+        return;
+      }
+      if (currentText.length > 4000 || instruction.length > 1000) {
+        res.status(400).json({ error: 'Nội dung quá dài.' });
+        return;
+      }
+
+      const contextMetaSummary = [
+        metadata.companyName ? `会社名/企業: ${String(metadata.companyName).slice(0, 120)}` : '',
+        metadata.candidateName ? `候補者名/対象者: ${String(metadata.candidateName).slice(0, 120)}` : '',
+        metadata.peopleCount ? `対象人数: ${String(metadata.peopleCount)}名` : '',
+        metadata.status ? `現在ステータス: ${String(metadata.status).slice(0, 60)}` : '',
+        metadata.dateStr ? `提案日・面接日・退職日: ${String(metadata.dateStr).slice(0, 40)}` : '',
+        metadata.daysElapsed ? `経過日数: ${String(metadata.daysElapsed)}日` : '',
+        metadata.formTypeLabel ? `書類種別: ${String(metadata.formTypeLabel).slice(0, 80)}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const prompt = `あなたは日本の特定技能人材紹介会社における、営業担当者（Eigyo）への業務連絡メッセージの文章作成プロフェッショナルです。
+以下の「現在の文面」を、ユーザーの「修正指示（日本語またはベトナム語）」に従って自然に書き換えてください。
+
+【絶対ルール】
+1. 現在の文面に含まれる会社名・候補者名・人数・日付などの固有情報は、ユーザーが変更または省略を明示的に指示しない限り正確に保持してください。
+2. ユーザーの指示がベトナム語・日本語のどちらであっても意図を正確に汲み取り、基本的には自然で丁寧な日本のビジネスチャット文面（Slack / LINE WORKS / メール用）で作成してください（ユーザーが「ベトナム語で」「viết bằng tiếng Việt」等と指示した場合のみベトナム語で作成）。
+3. 入管届出書類（コンテキスト: nyukan）の場合は、先方への共有・署名記入・提出の要点が明確に伝わる簡潔な構成を維持し、ユーザーが日付の追記を求めない限り不要な推測日付を入れないでください。
+4. 挨拶や解説・前置き・引用符（「」や\`\`\`）は一切出力せず、そのままコピー＆送信できる「書き換え後の文面本体」のみを JSON の rewrittenText に返してください。
+
+【対象コンテキスト】${contextType === 'nyukan' ? '入管届出書類（退職届・変更届等）の営業共有メッセージ' : '営業推薦・選考進捗フォローの営業確認メッセージ'}
+${contextMetaSummary ? `【参考メタ情報】\n${contextMetaSummary}\n` : ''}
+【現在の文面】
+${currentText}
+
+【ユーザーの修正指示】
+${instruction}`;
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              rewrittenText: {
+                type: Type.STRING,
+                description: '書き換え後の送信可能なメッセージ本文のみ',
+              },
+            },
+            required: ['rewrittenText'],
+          },
+        },
+      });
+
+      const parsed = safeParseGeminiJson<{ rewrittenText?: string }>(response.text, {});
+      const rewrittenText = String(parsed.rewrittenText || response.text || '').trim();
+      if (!rewrittenText) {
+        res.status(502).json({ error: 'AI không trả về nội dung chỉnh sửa.' });
+        return;
+      }
+
+      res.json({ rewrittenText });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(err, 'Eigyo message rewrite failed');
+      console.error('[/api/gemini/rewrite-eigyo-message] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
   // =========================================================================
   // MULTI-TURN GEMINI CHATBOT ENDPOINT
   // =========================================================================

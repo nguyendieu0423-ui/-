@@ -1723,6 +1723,104 @@ export const buildEigyoFollowUpCopyText = (
   ].join('\n');
 };
 
+export type EigyoFollowUpPresetId =
+  | 'followup_screening'
+  | 'followup_interview_schedule'
+  | 'followup_result'
+  | 'followup_remind';
+
+export const getDefaultEigyoFollowUpPresetForCandidate = (
+  person: Partial<Candidate> = {}
+): EigyoFollowUpPresetId => {
+  const status = String(person.progressStatus || '').trim();
+  const days = getEigyoProposalFollowUpDays(person);
+  if (status === '結果待ち') return 'followup_result';
+  if (status === '面接調整中') return 'followup_interview_schedule';
+  if (days >= 4) return 'followup_remind';
+  return 'followup_screening';
+};
+
+export const buildEigyoFollowUpPresetMessage = (
+  person: Partial<Candidate> = {},
+  presetId: EigyoFollowUpPresetId,
+  lang: 'vi' | 'jp' = 'jp'
+): string => {
+  const name = !isInvalidDisplayName(person.name)
+    ? String(person.name).trim()
+    : !isInvalidDisplayName(person.fbName)
+    ? String(person.fbName).trim()
+    : '候補者';
+  const company = getEffectiveProposedCompany(person) || 'ご提案企業';
+  const status = String(person.progressStatus || '企業提案中').trim();
+  const days = getEigyoProposalFollowUpDays(person);
+  const dateStr = person.proposalDate || person.interviewDate || person.lastContactDate || '';
+  const metaLine = `・現在ステータス：${status}${dateStr ? `（更新日：${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`;
+
+  if (lang === 'vi') {
+    if (presetId === 'followup_screening') {
+      return `Chào team Eigyo, nhờ team kiểm tra giúp tiến độ duyệt hồ sơ (書類選考) của bạn ${name} tại công ty ${company}${
+        dateStr ? ` (ngày đề xuất: ${dateStr})` : ''
+      }. Khi nào công ty xem xong CV nhờ báo lại giúp mình để tiện chăm sóc ứng viên nhé!`;
+    }
+    if (presetId === 'followup_interview_schedule') {
+      return `Chào team Eigyo, nhờ team xác nhận giúp lịch phỏng vấn (面接日程) của bạn ${name} với công ty ${company}${
+        person.interviewDate ? ` (mốc hiện tại: ${person.interviewDate})` : ''
+      }. Nếu có khung giờ cụ thể hoặc link phỏng vấn từ công ty nhờ chia sẻ giúp mình nhé!`;
+    }
+    if (presetId === 'followup_result') {
+      return `Chào team Eigyo, bạn ${name} đã phỏng vấn tại công ty ${company}${
+        person.interviewDate ? ` (${person.interviewDate})` : ''
+      }. Không biết phía công ty đã có kết quả phỏng vấn chưa ạ? Nhờ team hỏi lại giúp mình nhé!`;
+    }
+    return `Chào team Eigyo, hồ sơ của bạn ${name} tại công ty ${company} (trạng thái: ${status}${
+      days > 0 ? `, đã qua ${days} ngày` : ''
+    }) hiện vẫn đang chờ phản hồi nên mình xin phép nhắn nhắc nhẹ lại. Nhờ team hỗ trợ check lại với phía công ty giúp mình khi tiện nhé, cảm ơn team nhiều!`;
+  }
+
+  if (presetId === 'followup_screening') {
+    return [
+      'お疲れ様です。',
+      '下記の候補者につきまして、先方企業様での書類選考の進捗状況はいかがでしょうか。',
+      `・候補者名：${name} さん`,
+      `・推薦先企業：${company}`,
+      metaLine,
+      '確認状況が分かり次第、ご共有いただけますと幸いです。よろしくお願いいたします。',
+    ].join('\n');
+  }
+
+  if (presetId === 'followup_interview_schedule') {
+    return [
+      'お疲れ様です。',
+      '下記の候補者の面接日程調整について、先方企業様からの候補日時は決まりましたでしょうか。',
+      `・候補者名：${name} さん`,
+      `・推薦先企業：${company}`,
+      person.interviewDate ? `・面接関連メモ：${person.interviewDate}` : metaLine,
+      '候補日や実施方法（オンライン／対面）が分かりましたら、お知らせいただけますと幸いです。よろしくお願いいたします。',
+    ].join('\n');
+  }
+
+  if (presetId === 'followup_result') {
+    return [
+      'お疲れ様です。',
+      '先日の面接を受けました下記候補者の選考結果につきまして、企業様からのご回答状況はいかがでしょうか。',
+      `・候補者名：${name} さん`,
+      `・推薦先企業：${company}`,
+      person.interviewDate ? `・面接日：${person.interviewDate}` : metaLine,
+      '合否や先方での検討状況が分かりましたら、ご共有いただけますと幸いです。よろしくお願いいたします。',
+    ].join('\n');
+  }
+
+  // followup_remind
+  return [
+    'お疲れ様です。お忙しいところ恐れ入ります。',
+    `先般ご共有いたしました下記候補者の件${days > 0 ? `（${days}日経過）` : ''}につきまして、その後の進捗確認のため改めてご連絡いたしました。`,
+    `・候補者名：${name} さん`,
+    `・推薦先企業：${company}`,
+    metaLine,
+    'お手数をおかけいたしますが、先方企業様のご状況をご確認いただけますでしょうか。よろしくお願いいたします。',
+  ].join('\n');
+};
+
 export const detectKyujinShiftType = (shiftText = '', fullText = ''): string => {
   const combined = `${shiftText} ${fullText}`.trim();
   if (!combined) return '';
