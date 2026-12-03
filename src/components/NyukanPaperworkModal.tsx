@@ -3727,23 +3727,6 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void triggerSafePrint('1-6-form')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-white px-3 py-2 font-semibold text-blue-900 hover:bg-blue-50 cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                  🖨️ PDF/印刷 (1-6 雇用条件書)
-                </button>
-                <button
-                  type="button"
-                  disabled={isExporting}
-                  onClick={() => void handleExportForm16Docx()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-3 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
-                >
-                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                  📥 1-6 雇用条件書 (.docx)
-                </button>
-                <button
-                  type="button"
                   onClick={() => void triggerSafePrint('1-6')}
                   className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
                 >
