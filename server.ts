@@ -2516,6 +2516,148 @@ ${instruction}`;
     }
   });
 
+  app.post('/api/gemini/analyze-candidate-reply', optionalAuth, async (req, res) => {
+    try {
+      const candidateName =
+        typeof req.body?.candidateName === 'string' ? req.body.candidateName.trim() : 'Ứng viên';
+      const replyText =
+        typeof req.body?.replyText === 'string' ? req.body.replyText.trim() : '';
+      const observedSpeed =
+        typeof req.body?.observedSpeed === 'string' ? req.body.observedSpeed.trim() : 'auto';
+
+      if (!replyText) {
+        res.status(400).json({ error: 'Vui lòng nhập nội dung tin nhắn trả lời của ứng viên.' });
+        return;
+      }
+      if (replyText.length > 5000) {
+        res.status(400).json({ error: 'Nội dung tin nhắn quá dài (tối đa 5000 ký tự).' });
+        return;
+      }
+
+      const speedNote =
+        observedSpeed === 'fast'
+          ? 'Đã quan sát: phản hồi nhanh (< 2 giờ).'
+          : observedSpeed === 'normal'
+          ? 'Đã quan sát: phản hồi trong ngày.'
+          : observedSpeed === 'slow'
+          ? 'Đã quan sát: phản hồi chậm (> 2 ngày hoặc hay seen không trả lời).'
+          : 'Tự suy luận tốc độ & thái độ từ văn phong.';
+
+      const prompt = `Bạn là chuyên gia tâm lý tuyển dụng Tokutei Ginou (特定技能) tại Nhật Bản. Hãy phân tích đoạn tin nhắn trả lời sau đây của ứng viên "${candidateName}" và đánh giá tính cách, mức độ nghiêm túc, rủi ro bỏ ngang/hủy kèo theo đúng 4 tiêu chí.
+${speedNote}
+
+【Nội dung tin nhắn trả lời của ứng viên】
+${replyText}
+
+Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Việt (Vi) ngắn gọn, thực tế, sắc bén.`;
+
+      const ai = getGeminiClient();
+      const response = await generateContentWithFallback(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              personalityTypeJa: { type: Type.STRING },
+              personalityTypeVi: { type: Type.STRING },
+              riskLevel: { type: Type.STRING },
+              criteria1Rating: { type: Type.STRING },
+              criteria1BadgeJa: { type: Type.STRING },
+              criteria1BadgeVi: { type: Type.STRING },
+              criteria1DetailJa: { type: Type.STRING },
+              criteria1DetailVi: { type: Type.STRING },
+              criteria2Rating: { type: Type.STRING },
+              criteria2BadgeJa: { type: Type.STRING },
+              criteria2BadgeVi: { type: Type.STRING },
+              criteria2DetailJa: { type: Type.STRING },
+              criteria2DetailVi: { type: Type.STRING },
+              criteria3BadgeJa: { type: Type.STRING },
+              criteria3BadgeVi: { type: Type.STRING },
+              criteria3DetailJa: { type: Type.STRING },
+              criteria3DetailVi: { type: Type.STRING },
+              approachJa: { type: Type.STRING },
+              approachVi: { type: Type.STRING },
+              suggestedReply: { type: Type.STRING },
+            },
+            required: [
+              'personalityTypeJa',
+              'personalityTypeVi',
+              'riskLevel',
+              'criteria1Rating',
+              'criteria1BadgeJa',
+              'criteria1BadgeVi',
+              'criteria1DetailJa',
+              'criteria1DetailVi',
+              'criteria2Rating',
+              'criteria2BadgeJa',
+              'criteria2BadgeVi',
+              'criteria2DetailJa',
+              'criteria2DetailVi',
+              'criteria3BadgeJa',
+              'criteria3BadgeVi',
+              'criteria3DetailJa',
+              'criteria3DetailVi',
+              'approachJa',
+              'approachVi',
+              'suggestedReply',
+            ],
+          },
+        },
+      });
+
+      const parsed = safeParseGeminiJson<Record<string, unknown>>(response.text, {});
+      const normalizeHighMedLow = (v: unknown): 'high' | 'medium' | 'low' =>
+        v === 'high' || v === 'low' || v === 'medium' ? v : 'medium';
+      const riskLevel = normalizeHighMedLow(parsed.riskLevel);
+
+      res.json({
+        insight: {
+          analyzedAt: new Date().toISOString(),
+          sourceMode: 'gemini',
+          personalityTypeJa: String(parsed.personalityTypeJa || 'AI診断結果'),
+          personalityTypeVi: String(parsed.personalityTypeVi || 'Kết quả phân tích AI'),
+          riskLevel,
+          criteria1SpeedPoliteness: {
+            rating: normalizeHighMedLow(parsed.criteria1Rating),
+            badgeJa: String(parsed.criteria1BadgeJa || ''),
+            badgeVi: String(parsed.criteria1BadgeVi || ''),
+            detailJa: String(parsed.criteria1DetailJa || ''),
+            detailVi: String(parsed.criteria1DetailVi || ''),
+          },
+          criteria2Clarity: {
+            rating: normalizeHighMedLow(parsed.criteria2Rating),
+            badgeJa: String(parsed.criteria2BadgeJa || ''),
+            badgeVi: String(parsed.criteria2BadgeVi || ''),
+            detailJa: String(parsed.criteria2DetailJa || ''),
+            detailVi: String(parsed.criteria2DetailVi || ''),
+          },
+          criteria3HesitationRisk: {
+            rating: riskLevel,
+            badgeJa: String(parsed.criteria3BadgeJa || ''),
+            badgeVi: String(parsed.criteria3BadgeVi || ''),
+            detailJa: String(parsed.criteria3DetailJa || ''),
+            detailVi: String(parsed.criteria3DetailVi || ''),
+          },
+          criteria4Advice: {
+            approachJa: String(parsed.approachJa || ''),
+            approachVi: String(parsed.approachVi || ''),
+            suggestedReply: String(parsed.suggestedReply || ''),
+          },
+          rawSample: replyText.slice(0, 600),
+        },
+      });
+    } catch (err) {
+      const mapped = formatServerGeminiErrorResponse(
+        err,
+        'Candidate reply personality analysis failed'
+      );
+      console.error('[/api/gemini/analyze-candidate-reply] Error:', mapped.error);
+      res.status(mapped.httpStatus).json({ error: mapped.error, code: mapped.code });
+    }
+  });
+
   // =========================================================================
   // MULTI-TURN GEMINI CHATBOT ENDPOINT
   // =========================================================================

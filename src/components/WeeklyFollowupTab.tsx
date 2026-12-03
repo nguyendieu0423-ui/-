@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Brain,
+  Building2,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -11,6 +13,7 @@ import {
   CreditCard,
   Download,
   Eye,
+  FileCheck2,
   FileSpreadsheet,
   History,
   Link2,
@@ -18,6 +21,7 @@ import {
   LogOut,
   MessageCircle,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Save,
@@ -29,7 +33,10 @@ import {
 } from 'lucide-react';
 import type {
   Candidate,
+  CandidateReplyInsight,
   NyukanBilingualLang,
+  NyukanCompanyMaster,
+  RegisteredSupportOrgMaster,
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
   WeeklyFollowupWeekday,
@@ -60,6 +67,7 @@ import {
   formatFriendlyAiError,
 } from '../utils/crmHelpers';
 import {
+  assessWeeklyVisaRenewalAlert,
   buildTransferConfirmationMessages,
   buildWeeklyCheckinMessage,
   buildWeeklyFollowupRecordsFromMatrix,
@@ -82,12 +90,21 @@ import {
   WEEKLY_WEEKDAY_OPTIONS,
   type WeeklyFollowupSheetInspection,
 } from '../utils/weeklyFollowupHelpers';
+import {
+  buildSelfSupportTransitionMessages,
+  exportNyukan33Excel,
+  printNyukan33Form,
+  printSupportHandoverConfirmation,
+} from '../utils/selfSupportHelpers';
+import { ReplyPersonalityModal } from './ReplyPersonalityModal';
 import type { UiLang } from '../i18n/crmTranslations';
 
 interface WeeklyFollowupTabProps {
   lang?: UiLang;
   records: WeeklyFollowupRecord[];
   candidates?: Candidate[];
+  companyMasters?: NyukanCompanyMaster[];
+  supportOrgs?: RegisteredSupportOrgMaster[];
   getIdToken?: () => Promise<string | null>;
   onSaveRecords: (next: WeeklyFollowupRecord[]) => void;
   onSaveSingleRecord: (record: WeeklyFollowupRecord, isNew?: boolean) => void;
@@ -134,6 +151,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   lang = 'vi',
   records,
   candidates = [],
+  companyMasters = [],
+  supportOrgs = [],
   getIdToken,
   onSaveRecords,
   onSaveSingleRecord,
@@ -172,7 +191,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
   const [weekdayFilter, setWeekdayFilter] = useState<'all' | WeeklyFollowupWeekday>('all');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded'
+    'all' | 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded' | 'self_support'
   >('all');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -263,6 +282,23 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     eigyoJapaneseMsg: string;
   } | null>(null);
 
+  // Switch to Company Self-Support (自社支援へ切替 - 3-3号 & 引き継ぎ確認書) modal
+  const [selfSupportModal, setSelfSupportModal] = useState<{
+    record: WeeklyFollowupRecord;
+    supportEndDate: string;
+    recipientName: string;
+    handoverNote: string;
+    confirmed: boolean;
+    candidateNativeMsg: string;
+    eigyoJapaneseMsg: string;
+  } | null>(null);
+
+  // Reply personality diagnostics modal
+  const [replyDiagModal, setReplyDiagModal] = useState<{
+    record: WeeklyFollowupRecord;
+    initialText: string;
+  } | null>(null);
+
   const normalizedRecords = useMemo(
     () => records.map((r) => normalizeWeeklyFollowupDates(r)),
     [records]
@@ -274,6 +310,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     let waitingReply = 0;
     let replyConfirmed = 0;
     let excluded = 0;
+    let selfSupport = 0;
     const byWeekday: Record<WeeklyFollowupWeekday, number> = {
       火曜: 0,
       水曜: 0,
@@ -287,6 +324,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       if (st.kind === 'not_contacted') notContacted += 1;
       else if (st.kind === 'waiting_reply') waitingReply += 1;
       else if (st.kind === 'reply_confirmed') replyConfirmed += 1;
+      else if (st.kind === 'self_support') selfSupport += 1;
       else excluded += 1;
     }
     return {
@@ -295,6 +333,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       waitingReply,
       replyConfirmed,
       excluded,
+      selfSupport,
       byWeekday,
     };
   }, [normalizedRecords, todayYmd]);
@@ -740,32 +779,46 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const getActiveTopic = (rec: WeeklyFollowupRecord): 0 | 1 | 2 | 3 =>
     cardTopicOverrides[rec.id] !== undefined ? cardTopicOverrides[rec.id] : rec.topicIndex;
 
-  const getActiveMessageText = (rec: WeeklyFollowupRecord): string => {
+  const getActiveMessageText = (
+    rec: WeeklyFollowupRecord,
+    linkedCandidate?: Candidate
+  ): string => {
     if (cardMessageDrafts[rec.id] !== undefined) return cardMessageDrafts[rec.id];
     return buildWeeklyCheckinMessage(
       rec,
       getActiveTopic(rec),
       getActiveLang(rec),
-      senderBirthYear
+      senderBirthYear,
+      linkedCandidate
     );
   };
 
   const handleSelectTopicOrLang = (
     rec: WeeklyFollowupRecord,
     nextTopic: 0 | 1 | 2 | 3,
-    nextLang: NyukanBilingualLang | 'jp'
+    nextLang: NyukanBilingualLang | 'jp',
+    linkedCandidate?: Candidate
   ) => {
     setCardTopicOverrides((prev) => ({ ...prev, [rec.id]: nextTopic }));
     setCardLangOverrides((prev) => ({ ...prev, [rec.id]: nextLang }));
     setCardMessageDrafts((prev) => ({
       ...prev,
-      [rec.id]: buildWeeklyCheckinMessage(rec, nextTopic, nextLang, senderBirthYear),
+      [rec.id]: buildWeeklyCheckinMessage(
+        rec,
+        nextTopic,
+        nextLang,
+        senderBirthYear,
+        linkedCandidate
+      ),
     }));
   };
 
-  const handleCopyAndMarkCompleted = async (rec: WeeklyFollowupRecord) => {
+  const handleCopyAndMarkCompleted = async (
+    rec: WeeklyFollowupRecord,
+    linkedCandidate?: Candidate
+  ) => {
     const topicUsed = getActiveTopic(rec);
-    const text = getActiveMessageText(rec);
+    const text = getActiveMessageText(rec, linkedCandidate);
     await copyTextSafely(text);
     const updated = markWeeklyRecordSent(rec, topicUsed, text);
     onSaveSingleRecord(updated, false);
@@ -786,7 +839,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const handleRecordReplyClick = (rec: WeeklyFollowupRecord) => {
     const selectedReaction =
       replyReactionDrafts[rec.id] ||
-      (rec.reactionStatus === 'resigning_excluded' ? 'good' : rec.reactionStatus);
+      (rec.reactionStatus === 'resigning_excluded' ||
+      rec.reactionStatus === 'self_support_switched'
+        ? 'good'
+        : rec.reactionStatus);
     const summaryText =
       replyDrafts[rec.id] !== undefined ? replyDrafts[rec.id] : rec.memo || '';
     const updated = recordWeeklyFollowupReply(rec, selectedReaction, summaryText);
@@ -825,6 +881,70 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       candidateNativeMsg: msgs.candidateNativeMsg,
       eigyoJapaneseMsg: msgs.eigyoJapaneseMsg,
     });
+  };
+
+  const handleOpenSelfSupportModal = (rec: WeeklyFollowupRecord) => {
+    const endDate = rec.supportEndDate || todayYmd;
+    const recipient = rec.supportEndRecipientName || '';
+    const note = rec.supportEndHandoverNote || '';
+    const alreadySwitched = rec.reactionStatus === 'self_support_switched';
+    const msgs = alreadySwitched
+      ? buildSelfSupportTransitionMessages({
+          record: rec,
+          supportEndDate: endDate,
+          recipientName: recipient,
+          handoverNote: note,
+          senderBirthYear,
+        })
+      : { candidateNativeMsg: '', eigyoJapaneseMsg: '' };
+    setSelfSupportModal({
+      record: rec,
+      supportEndDate: endDate,
+      recipientName: recipient,
+      handoverNote: note,
+      confirmed: alreadySwitched,
+      candidateNativeMsg: msgs.candidateNativeMsg,
+      eigyoJapaneseMsg: msgs.eigyoJapaneseMsg,
+    });
+  };
+
+  const handleConfirmSelfSupport = () => {
+    if (!selfSupportModal) return;
+    const cleanEndDate =
+      normalizeFlexibleDateToYmd(selfSupportModal.supportEndDate) || todayYmd;
+    const legalDeadline = addDaysToYmd(cleanEndDate, 14);
+    const updated: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
+      ...selfSupportModal.record,
+      reactionStatus: 'self_support_switched',
+      supportEndDate: cleanEndDate,
+      supportEndLegalDeadline: legalDeadline,
+      supportEndRecipientName: selfSupportModal.recipientName.trim(),
+      supportEndHandoverNote: selfSupportModal.handoverNote.trim(),
+      updatedAt: new Date().toISOString(),
+    });
+    onSaveSingleRecord(updated, false);
+
+    const msgs = buildSelfSupportTransitionMessages({
+      record: updated,
+      supportEndDate: cleanEndDate,
+      recipientName: selfSupportModal.recipientName.trim(),
+      handoverNote: selfSupportModal.handoverNote.trim(),
+      senderBirthYear,
+    });
+    setSelfSupportModal({
+      ...selfSupportModal,
+      record: updated,
+      supportEndDate: cleanEndDate,
+      confirmed: true,
+      candidateNativeMsg: msgs.candidateNativeMsg,
+      eigyoJapaneseMsg: msgs.eigyoJapaneseMsg,
+    });
+    onNotify(
+      isJp
+        ? `🏢 「${updated.fullName}」を自社支援切替に更新しました（3-3号期限: ${legalDeadline} · 退職者管理には登録されません）`
+        : `🏢 Đã chuyển "${updated.fullName}" sang Tự shien (Hạn 3-3: ${legalDeadline} · Không tạo hồ sơ nghỉ việc)`,
+      'success'
+    );
   };
 
   const handleCopyWeeklySummary = async () => {
@@ -978,8 +1098,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           </div>
         )}
 
-        {/* KPI BAR (3 DISTINCT CONTACT STATES + EXCLUDED) */}
-        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {/* KPI BAR (3 CONTACT STATES + EXCLUDED + SELF-SUPPORT) */}
+        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
           <button
             type="button"
             onClick={() =>
@@ -1059,6 +1179,27 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             </div>
             <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
               {summaryStats.excluded}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setStatusFilter((prev) =>
+                prev === 'self_support' ? 'all' : 'self_support'
+              )
+            }
+            className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+              statusFilter === 'self_support'
+                ? 'border-indigo-400 bg-indigo-50'
+                : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-indigo-200'
+            }`}
+          >
+            <div className="text-[11px] font-semibold text-indigo-800">
+              {isJp ? '🏢 自社支援切替（支援終了）' : '🏢 Tự shien (Kết thúc ủy thác)'}
+            </div>
+            <div className="mt-1 font-mono text-xl font-bold text-[#0F172A] tabular-nums">
+              {summaryStats.selfSupport}
             </div>
           </button>
         </div>
@@ -1170,19 +1311,27 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         <div className="space-y-3">
           {visibleItems.map(({ record, schedule }) => {
             const linkedCand = matchWeeklyRecordToCandidate(record, candidates);
-            const visaAlert = assessVisaExpiryForResignation(record.visaExpiry);
+            const visaAlert = assessVisaExpiryForResignation(
+              record.visaExpiry || linkedCand?.visaExpiry
+            );
+            const weeklyVisaAutoAlert = assessWeeklyVisaRenewalAlert(
+              record,
+              linkedCand,
+              todayYmd
+            );
             const activeTopic = getActiveTopic(record);
             const activeLang = getActiveLang(record);
-            const messageText = getActiveMessageText(record);
+            const messageText = getActiveMessageText(record, linkedCand);
             const isOcrBusy = ocrLoadingId === record.id;
             const pronounInfo = resolveVietnamesePronouns(record, senderBirthYear);
             const historyLogs = record.historyLogs || [];
             const isHistoryOpen = Boolean(expandedHistoryIds[record.id]);
+            const isExcludedOrSelfSupport =
+              record.reactionStatus === 'resigning_excluded' ||
+              record.reactionStatus === 'self_support_switched';
             const selectedReaction =
               replyReactionDrafts[record.id] ||
-              (record.reactionStatus === 'resigning_excluded'
-                ? 'good'
-                : record.reactionStatus);
+              (isExcludedOrSelfSupport ? 'good' : record.reactionStatus);
             const replyInputValue =
               replyDrafts[record.id] !== undefined
                 ? replyDrafts[recKey(record.id)]
@@ -1195,6 +1344,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 ? 'border-amber-200 bg-amber-50 text-amber-800'
                 : schedule.tone === 'emerald'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : schedule.tone === 'indigo'
+                ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
                 : 'border-slate-300 bg-slate-100 text-slate-600';
 
             return (
@@ -1203,6 +1354,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 className={`rounded-lg border bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition-colors ${
                   record.reactionStatus === 'resigning_excluded'
                     ? 'border-slate-300 bg-slate-50/60 opacity-85'
+                    : record.reactionStatus === 'self_support_switched'
+                    ? 'border-indigo-200 bg-indigo-50/20'
                     : schedule.tone === 'rose'
                     ? 'border-rose-200'
                     : 'border-[#E2E8F0]'
@@ -1230,7 +1383,20 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       >
                         {isJp ? schedule.badgeJa : schedule.badgeVi}
                       </span>
-                      {visaAlert && (
+                      {weeklyVisaAutoAlert.isAlert && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+                            weeklyVisaAutoAlert.tone === 'rose'
+                              ? 'border-rose-300 bg-rose-50 text-rose-700'
+                              : weeklyVisaAutoAlert.tone === 'sky'
+                              ? 'border-sky-300 bg-sky-50 text-sky-800'
+                              : 'border-amber-300 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {isJp ? weeklyVisaAutoAlert.badgeJa : weeklyVisaAutoAlert.badgeVi}
+                        </span>
+                      )}
+                      {!weeklyVisaAutoAlert.isAlert && visaAlert && (
                         <span
                           className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${
                             visaAlert.status === 'expired' || visaAlert.status === 'critical'
@@ -1240,6 +1406,35 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         >
                           <AlertTriangle className="h-3 w-3" />
                           {visaAlert.label}
+                        </span>
+                      )}
+                      {record.reactionStatus === 'self_support_switched' &&
+                        record.supportEndLegalDeadline && (
+                          <span className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800 whitespace-nowrap shrink-0 tabular-nums">
+                            {record.supportEndHandoverCompleted
+                              ? `✅ 3-3済 (${record.supportEndDate || ''})`
+                              : `⏰ 3-3期限: ${record.supportEndLegalDeadline}`}
+                          </span>
+                        )}
+                      {record.replyPersonalityInsight && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                            record.replyPersonalityInsight.riskLevel === 'high'
+                              ? 'border-rose-300 bg-rose-50 text-rose-700'
+                              : record.replyPersonalityInsight.riskLevel === 'medium'
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                          }`}
+                          title={
+                            isJp
+                              ? record.replyPersonalityInsight.criteria4Advice.approachJa
+                              : record.replyPersonalityInsight.criteria4Advice.approachVi
+                          }
+                        >
+                          🧠{' '}
+                          {isJp
+                            ? record.replyPersonalityInsight.personalityTypeJa
+                            : record.replyPersonalityInsight.personalityTypeVi}
                         </span>
                       )}
                       {linkedCand && onOpenCandidateProfile && (
@@ -1444,6 +1639,26 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
                     <button
                       type="button"
+                      disabled={record.reactionStatus === 'resigning_excluded'}
+                      onClick={() => handleOpenSelfSupportModal(record)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                        record.reactionStatus === 'self_support_switched'
+                          ? 'border-indigo-400 bg-indigo-600 text-white hover:bg-indigo-700'
+                          : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                      }`}
+                    >
+                      <Building2 className="h-3.5 w-3.5" />
+                      {record.reactionStatus === 'self_support_switched'
+                        ? isJp
+                          ? '🏢 自社支援済・3-3出力'
+                          : '🏢 Tự shien · Xuất 3-3'
+                        : isJp
+                        ? '🏢 自社支援へ切替'
+                        : '🏢 Chuyển sang Tự shien'}
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         void deleteResidenceCardMedia(getWeeklyCardMediaKey(record.id));
                         onDeleteRecord(record);
@@ -1519,10 +1734,28 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                     <Save className="h-3.5 w-3.5" />
                     {isJp ? '💾 返信を記録' : '💾 Lưu phản hồi'}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const latestReply = historyLogs
+                        .map((h) => h.replySummary)
+                        .filter(Boolean)
+                        .join('\n');
+                      const sample = [replyInputValue, latestReply].filter(Boolean).join('\n');
+                      setReplyDiagModal({ record, initialText: sample });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Brain className="h-3.5 w-3.5" />
+                    {isJp
+                      ? '🧠 返信から性格・志望度を分析'
+                      : '🧠 Phân tích tính cách & độ quyết tâm'}
+                  </button>
                 </div>
 
                 {/* 4-TOPIC ROTATING CHECK-IN COMPOSER */}
-                {record.reactionStatus !== 'resigning_excluded' && (
+                {!isExcludedOrSelfSupport && (
                   <div className="mt-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1">
@@ -1533,7 +1766,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                               key={topic.index}
                               type="button"
                               onClick={() =>
-                                handleSelectTopicOrLang(record, topic.index, activeLang)
+                                handleSelectTopicOrLang(
+                                  record,
+                                  topic.index,
+                                  activeLang,
+                                  linkedCand
+                                )
                               }
                               className={`rounded px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                                 isCur
@@ -1555,7 +1793,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             handleSelectTopicOrLang(
                               record,
                               activeTopic,
-                              e.target.value as NyukanBilingualLang | 'jp'
+                              e.target.value as NyukanBilingualLang | 'jp',
+                              linkedCand
                             )
                           }
                           className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] cursor-pointer"
@@ -1569,7 +1808,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            handleSelectTopicOrLang(record, activeTopic, activeLang)
+                            handleSelectTopicOrLang(record, activeTopic, activeLang, linkedCand)
                           }
                           title={isJp ? '初期文面に戻す' : 'Khôi phục mẫu gốc'}
                           className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-medium text-[#475569] hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
@@ -1580,7 +1819,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                     </div>
 
                     <textarea
-                      rows={2}
+                      rows={weeklyVisaAutoAlert.isAlert ? 4 : 2}
                       value={messageText}
                       onChange={(e) =>
                         setCardMessageDrafts((prev) => ({
@@ -1633,7 +1872,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => void handleCopyAndMarkCompleted(record)}
+                          onClick={() => void handleCopyAndMarkCompleted(record, linkedCand)}
                           className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1646,8 +1885,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   </div>
                 )}
 
-                {/* HISTORY LOG FOR EXCLUDED RECORD OR EXPANDED HISTORY DRAWER */}
-                {record.reactionStatus === 'resigning_excluded' && historyLogs.length > 0 && (
+                {/* HISTORY LOG FOR EXCLUDED / SELF-SUPPORT RECORD OR EXPANDED HISTORY DRAWER */}
+                {isExcludedOrSelfSupport && historyLogs.length > 0 && (
                   <div className="mt-2">
                     <button
                       type="button"
@@ -2451,6 +2690,336 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* COMPANY SELF-SUPPORT SWITCH (🏢 自社支援へ切替 & 第3-3号) MODAL */}
+      {selfSupportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-[#E2E8F0] bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
+                <Building2 className="h-4 w-4 text-indigo-600" />
+                {isJp
+                  ? `自社支援へ切替（支援委託終了 · ${selfSupportModal.record.fullName}）`
+                  : `Chuyển sang Công ty Tự Shien (${selfSupportModal.record.fullName})`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSelfSupportModal(null)}
+                className="rounded p-1 text-[#64748B] hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 rounded-md border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-900">
+              {isJp
+                ? '※ 本人への就労継続のため「退職者管理」には登録しません。週次フォローのみ「自社支援切替（支援終了）」へ切り替え、参考様式第3-3号（14日以内届出）および引き継ぎ確認書を出力できます。'
+                : '※ Vì nhân sự vẫn tiếp tục làm việc (chỉ chuyển sang công ty tự shien), hệ thống KHÔNG tạo hồ sơ bên Nghỉ việc. Chỉ dừng nhắc lịch hỏi thăm tuần và xuất mẫu Nyukan 3-3号 (hạn 14 ngày) + Giấy bàn giao.'}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-[#334155]">
+                  {isJp ? '支援委託終了日 *' : 'Ngày kết thúc ủy thác shien *'}
+                </label>
+                <input
+                  type="date"
+                  value={selfSupportModal.supportEndDate}
+                  onChange={(e) =>
+                    setSelfSupportModal((prev) =>
+                      prev ? { ...prev, supportEndDate: e.target.value } : prev
+                    )
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums"
+                />
+              </div>
+
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs text-[#475569]">
+                <div>
+                  🏢 {selfSupportModal.record.companyName || '—'}
+                  {selfSupportModal.record.workplaceName
+                    ? ` (${selfSupportModal.record.workplaceName})`
+                    : ''}
+                </div>
+                <div className="mt-1 font-mono tabular-nums">
+                  ⏰ {isJp ? '参考様式第3-3号 届出期限(14日以内):' : 'Hạn nộp Nyukan 3-3号 (14 ngày):'}{' '}
+                  <strong className="text-indigo-700">
+                    {addDaysToYmd(selfSupportModal.supportEndDate || todayYmd, 14)}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155]">
+                  {isJp ? '企業側・引き継ぎ担当者名' : 'Người phụ trách tiếp nhận (phía công ty)'}
+                </label>
+                <input
+                  type="text"
+                  value={selfSupportModal.recipientName}
+                  onChange={(e) =>
+                    setSelfSupportModal((prev) =>
+                      prev ? { ...prev, recipientName: e.target.value } : prev
+                    )
+                  }
+                  placeholder={isJp ? '例：山田 太郎' : 'VD: Yamada Taro'}
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155]">
+                  {isJp ? '引き継ぎ・申し送り事項' : 'Ghi chú bàn giao (Visa / Sinh hoạt...)'}
+                </label>
+                <input
+                  type="text"
+                  value={selfSupportModal.handoverNote}
+                  onChange={(e) =>
+                    setSelfSupportModal((prev) =>
+                      prev ? { ...prev, handoverNote: e.target.value } : prev
+                    )
+                  }
+                  placeholder={
+                    isJp
+                      ? '例：次回ビザ更新期限・定期面談資料共有済'
+                      : 'VD: Đã bàn giao lịch gia hạn visa & hồ sơ mendan'
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A]"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelfSupportModal(null)}
+                className="rounded-md border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold text-[#475569] cursor-pointer"
+              >
+                {isJp ? '閉じる' : 'Đóng'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSelfSupport}
+                className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                {selfSupportModal.confirmed
+                  ? isJp
+                    ? '切替内容・期限を更新'
+                    : 'Cập nhật ngày / thông tin bàn giao'
+                  : isJp
+                  ? '切替確定・書類＆連絡文を作成'
+                  : 'Xác nhận Tự shien · Tạo giấy tờ & tin nhắn'}
+              </button>
+            </div>
+
+            {selfSupportModal.confirmed && (
+              <div className="mt-4 space-y-4 border-t border-[#E2E8F0] pt-4">
+                {/* Export & Print buttons for 3-3号 & Handover */}
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                  <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                    {isJp
+                      ? '📄 入管届出（第3-3号）・支援引き継ぎ確認書の出力'
+                      : '📄 Xuất mẫu Nyukan (3-3号) & Giấy bàn giao Tự Shien'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exportNyukan33Excel({
+                          record: selfSupportModal.record,
+                          supportEndDate: selfSupportModal.supportEndDate,
+                          recipientName: selfSupportModal.recipientName,
+                          handoverNote: selfSupportModal.handoverNote,
+                          companyMasters,
+                          supportOrgs,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {isJp
+                        ? '参考様式第3-3号 Excel (.xlsx)'
+                        : 'Xuất Excel 第3-3号 (.xlsx)'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printNyukan33Form({
+                          record: selfSupportModal.record,
+                          supportEndDate: selfSupportModal.supportEndDate,
+                          recipientName: selfSupportModal.recipientName,
+                          handoverNote: selfSupportModal.handoverNote,
+                          companyMasters,
+                          supportOrgs,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Printer className="h-3.5 w-3.5 text-indigo-600" />
+                      {isJp ? '参考様式第3-3号 PDF/印刷' : 'In PDF 第3-3号'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printSupportHandoverConfirmation({
+                          record: selfSupportModal.record,
+                          supportEndDate: selfSupportModal.supportEndDate,
+                          recipientName: selfSupportModal.recipientName,
+                          handoverNote: selfSupportModal.handoverNote,
+                          companyMasters,
+                          supportOrgs,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      {isJp ? '支援引き継ぎ確認書 PDF/印刷' : 'In Giấy xác nhận bàn giao'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextDone = !selfSupportModal.record.supportEndHandoverCompleted;
+                        const updatedRec: WeeklyFollowupRecord = {
+                          ...selfSupportModal.record,
+                          supportEndHandoverCompleted: nextDone,
+                          updatedAt: new Date().toISOString(),
+                        };
+                        onSaveSingleRecord(updatedRec, false);
+                        setSelfSupportModal((p) => (p ? { ...p, record: updatedRec } : p));
+                        onNotify(
+                          nextDone
+                            ? isJp
+                              ? '✅ 第3-3号届出・引き継ぎ完了として記録しました'
+                              : '✅ Đã đánh dấu hoàn tất nộp 3-3号 & bàn giao'
+                            : isJp
+                            ? '↩️ 完了マークを解除しました'
+                            : '↩️ Đã bỏ đánh dấu hoàn tất',
+                          'success'
+                        );
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        selfSupportModal.record.supportEndHandoverCompleted
+                          ? 'border-emerald-400 bg-emerald-600 text-white'
+                          : 'border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <FileCheck2 className="h-3.5 w-3.5" />
+                      {selfSupportModal.record.supportEndHandoverCompleted
+                        ? isJp
+                          ? '✅ 3-3号・引継完了済'
+                          : '✅ Đã xong 3-3 & bàn giao'
+                        : isJp
+                        ? '3-3号届出・引き継ぎ完了にする'
+                        : 'Đánh dấu đã nộp 3-3号'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2 Copyable Messages */}
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#0F172A]">
+                      {isJp
+                        ? '① 本人向け案内メッセージ（自社支援切替のご案内）'
+                        : '① Tin nhắn gửi ứng viên (Thông báo chuyển sang công ty tự shien)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyTextSafely(selfSupportModal.candidateNativeMsg);
+                        onNotify(
+                          isJp
+                            ? '📋 本人向け文面をコピーしました'
+                            : '📋 Đã copy tin nhắn cho ứng viên',
+                          'success'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {isJp ? 'コピー' : 'Copy'}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={selfSupportModal.candidateNativeMsg}
+                    onChange={(e) =>
+                      setSelfSupportModal((p) =>
+                        p ? { ...p, candidateNativeMsg: e.target.value } : p
+                      )
+                    }
+                    className="mt-1.5 w-full rounded-md border border-[#CBD5E1] p-2.5 text-xs text-[#0F172A]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#0F172A]">
+                      {isJp
+                        ? '② 営業・受入企業向け連絡文（日本語・3-3号14日期限＆引継書案内付）'
+                        : '② Tin nhắn gửi Eigyo / Công ty (Tiếng Nhật · Kèm nhắc hạn 14 ngày 3-3号)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyTextSafely(selfSupportModal.eigyoJapaneseMsg);
+                        onNotify(
+                          isJp
+                            ? '📋 営業・企業向け文面をコピーしました'
+                            : '📋 Đã copy tin nhắn cho Eigyo / Công ty',
+                          'success'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {isJp ? 'コピー' : 'Copy'}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={selfSupportModal.eigyoJapaneseMsg}
+                    onChange={(e) =>
+                      setSelfSupportModal((p) =>
+                        p ? { ...p, eigyoJapaneseMsg: e.target.value } : p
+                      )
+                    }
+                    className="mt-1.5 w-full rounded-md border border-[#CBD5E1] p-2.5 text-xs text-[#0F172A]"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* REPLY PERSONALITY & INTENT DIAGNOSTIC MODAL */}
+      {replyDiagModal && (
+        <ReplyPersonalityModal
+          isOpen={Boolean(replyDiagModal)}
+          uiLang={lang}
+          candidateName={replyDiagModal.record.fullName}
+          initialText={replyDiagModal.initialText}
+          existingInsight={replyDiagModal.record.replyPersonalityInsight}
+          getIdToken={getIdToken}
+          onClose={() => setReplyDiagModal(null)}
+          onSaveInsight={(insight: CandidateReplyInsight) => {
+            onSaveSingleRecord(
+              {
+                ...replyDiagModal.record,
+                replyPersonalityInsight: insight,
+                updatedAt: new Date().toISOString(),
+              },
+              false
+            );
+            setReplyDiagModal(null);
+          }}
+          onNotify={(msg) => onNotify(msg, 'success')}
+        />
       )}
     </div>
   );

@@ -68,6 +68,12 @@ export const WEEKLY_REACTION_META: Record<
     badgeClass: 'bg-slate-100 text-slate-600 border-slate-300',
     icon: '📤',
   },
+  self_support_switched: {
+    labelJa: '🏢 自社支援切替（支援終了）',
+    labelVi: '🏢 Chuyển tự shien (Kết thúc ủy thác)',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    icon: '🏢',
+  },
 };
 
 export interface WeeklyCheckinTopicInfo {
@@ -200,6 +206,11 @@ export function normalizeWeeklyFollowupDates(
     contactState = 'waiting_reply';
   }
 
+  const supportEndDate = normalizeFlexibleDateToYmd(record.supportEndDate) || '';
+  const supportEndLegalDeadline = supportEndDate
+    ? addDaysToYmd(supportEndDate, 14)
+    : normalizeFlexibleDateToYmd(record.supportEndLegalDeadline) || '';
+
   return {
     ...record,
     nationality: record.nationality ? normalizeResignationNationality(record.nationality) : '',
@@ -217,6 +228,8 @@ export function normalizeWeeklyFollowupDates(
     historyLogs: Array.isArray(record.historyLogs) ? record.historyLogs : [],
     topicIndex,
     reactionStatus: record.reactionStatus || 'good',
+    supportEndDate,
+    supportEndLegalDeadline,
   };
 }
 
@@ -230,20 +243,33 @@ function diffDaysYmd(fromYmd: string, toYmd: string): number {
 }
 
 export interface WeeklyFollowupScheduleAssessment {
-  kind: 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded';
+  kind: 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded' | 'self_support';
   isUrgent: boolean;
   daysUntilNext: number | null;
   overdueDays: number;
   sortPriority: number;
   badgeJa: string;
   badgeVi: string;
-  tone: 'slate' | 'rose' | 'amber' | 'emerald';
+  tone: 'slate' | 'rose' | 'amber' | 'emerald' | 'indigo';
 }
 
 export function computeWeeklyFollowupScheduleStatus(
   record: WeeklyFollowupRecord,
   todayYmd = getJstTodayYmd()
 ): WeeklyFollowupScheduleAssessment {
+  if (record.reactionStatus === 'self_support_switched') {
+    return {
+      kind: 'self_support',
+      isUrgent: false,
+      daysUntilNext: null,
+      overdueDays: 0,
+      sortPriority: 5,
+      badgeJa: '🏢 自社支援切替（支援終了）',
+      badgeVi: '🏢 自社支援切替（Đã chuyển công ty tự shien）',
+      tone: 'indigo',
+    };
+  }
+
   if (record.reactionStatus === 'resigning_excluded') {
     return {
       kind: 'excluded',
@@ -1050,16 +1076,163 @@ export function resolveVietnamesePronouns(
   };
 }
 
+export interface WeeklyVisaRenewalAlert {
+  isAlert: boolean;
+  isApplying: boolean;
+  daysLeft: number | null;
+  visaExpiryYmd: string;
+  tone: 'none' | 'sky' | 'amber' | 'rose';
+  badgeJa: string;
+  badgeVi: string;
+}
+
+export function assessWeeklyVisaRenewalAlert(
+  record: Pick<WeeklyFollowupRecord, 'visaExpiry' | 'visaStatus' | 'memo'>,
+  linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>,
+  todayYmd = getJstTodayYmd()
+): WeeklyVisaRenewalAlert {
+  const combinedStatusText = `${record.visaStatus || ''} ${record.memo || ''} ${
+    linkedCandidate?.visaStatus || ''
+  }`;
+  const isApplying =
+    /申請中|特例期間|đang\s*(?:gia\s*hạn|xin\s*visa|chờ\s*thẻ|nộp\s*hồ\s*sơ)/i.test(
+      combinedStatusText
+    );
+  const visaExpiryYmd =
+    normalizeFlexibleDateToYmd(record.visaExpiry || linkedCandidate?.visaExpiry) || '';
+  const daysLeft = visaExpiryYmd ? diffDaysYmd(todayYmd, visaExpiryYmd) : null;
+
+  if (isApplying) {
+    return {
+      isAlert: true,
+      isApplying: true,
+      daysLeft,
+      visaExpiryYmd,
+      tone: 'sky',
+      badgeJa: `🛂 ビザ申請中リマインド自動追記`,
+      badgeVi: `🛂 Tự nhắc kiểm tra tiến độ gia hạn (申請中)`,
+    };
+  }
+
+  if (daysLeft !== null && daysLeft <= 90) {
+    if (daysLeft < 0) {
+      const absD = Math.abs(daysLeft);
+      return {
+        isAlert: true,
+        isApplying: false,
+        daysLeft,
+        visaExpiryYmd,
+        tone: 'rose',
+        badgeJa: `🪪 在留期限超過 ${absD}日（自動リマインド追記）`,
+        badgeVi: `🪪 Quá hạn thẻ ${absD} ngày (Tự chèn nhắc gia hạn)`,
+      };
+    }
+    return {
+      isAlert: true,
+      isApplying: false,
+      daysLeft,
+      visaExpiryYmd,
+      tone: daysLeft <= 30 ? 'rose' : 'amber',
+      badgeJa: `🪪 在留期限90日以内（残り${daysLeft}日 · 自動リマインド追記）`,
+      badgeVi: `🪪 Thẻ còn ${daysLeft} ngày (≤90 ngày · Tự chèn nhắc gia hạn)`,
+    };
+  }
+
+  return {
+    isAlert: false,
+    isApplying: false,
+    daysLeft,
+    visaExpiryYmd,
+    tone: 'none',
+    badgeJa: '',
+    badgeVi: '',
+  };
+}
+
+function buildVisaRenewalReminderSuffix(
+  record: WeeklyFollowupRecord,
+  langCode: NyukanBilingualLang | 'jp',
+  senderBirthYear: number,
+  visaAlert: WeeklyVisaRenewalAlert
+): string {
+  if (!visaAlert.isAlert) return '';
+  const expiryLabel = visaAlert.visaExpiryYmd || '';
+  const daysLeft = visaAlert.daysLeft;
+
+  if (langCode === 'vi') {
+    const p = resolveVietnamesePronouns(record, senderBirthYear);
+    const target = p.addressedTarget;
+    const self = p.senderPronoun;
+    if (visaAlert.isApplying) {
+      return `\n\n📌 Nhắc nhỏ thêm: Hiện thẻ ngoại kiều của ${target} đang trong thời gian gia hạn (申請中), khi nào có kết quả hoặc nhận thẻ mới từ Nyukan thì ${target} nhớ chụp 2 mặt gửi lại để bên ${self} cập nhật hồ sơ nhé!`;
+    }
+    if (daysLeft !== null && daysLeft < 0) {
+      return `\n\n📌 Nhắc nhỏ thêm: Theo hồ sơ thì thẻ ngoại kiều của ${target} ghi hạn ${expiryLabel} (đã qua ${Math.abs(daysLeft)} ngày). Nếu ${target} đã nộp gia hạn hoặc đã nhận thẻ mới thì chụp giúp bên ${self} thẻ mới hoặc giấy biên nhận (申請中) nhé!`;
+    }
+    return `\n\n📌 Nhắc nhỏ thêm: Thẻ ngoại kiều của ${target} còn khoảng ${daysLeft ?? ''} ngày nữa là hết hạn (${expiryLabel}). ${target} nhớ kiểm tra tiến độ làm hồ sơ gia hạn visa với công ty để kịp nộp trước hạn nhé, có gì cần hỗ trợ cứ nhắn lại cho ${self}!`;
+  }
+
+  if (langCode === 'en') {
+    if (visaAlert.isApplying) {
+      return `\n\n📌 Quick reminder: Since your visa renewal is currently in progress (申請中), please send us a photo of both sides once you receive your new Residence Card so we can update your records.`;
+    }
+    return `\n\n📌 Quick reminder: Your Residence Card expires on ${expiryLabel}${
+      daysLeft !== null && daysLeft >= 0 ? ` (in ${daysLeft} days)` : ''
+    }. Please check your visa renewal document progress early and let us know if you need any support!`;
+  }
+
+  if (langCode === 'id') {
+    if (visaAlert.isApplying) {
+      return `\n\n📌 Pengingat: Karena perpanjangan visa Anda sedang dalam proses (申請中), mohon kirimkan foto kartu baru setelah terbit agar data kami tetap terbaru.`;
+    }
+    return `\n\n📌 Pengingat: Masa berlaku Residence Card Anda akan berakhir pada ${expiryLabel}${
+      daysLeft !== null && daysLeft >= 0 ? ` (${daysLeft} hari lagi)` : ''
+    }. Mohon pastikan persiapan dokumen perpanjangan visa berjalan lancar ya.`;
+  }
+
+  if (langCode === 'ne') {
+    if (visaAlert.isApplying) {
+      return `\n\n📌 जानकारी: तपाईंको भिसा नवीकरण प्रक्रिया (申請中) मा रहेकाले नयाँ कार्ड प्राप्त भएपछि दुवै साइडको फोटो पठाइदिनुहोला।`;
+    }
+    return `\n\n📌 जानकारी: तपाईंको रेसिडेन्स कार्डको म्याद ${expiryLabel} मा सकिँदैछ, कृपया समयमै भिसा नवीकरण प्रक्रियाको प्रगति जाँच गर्नुहोला।`;
+  }
+
+  if (langCode === 'my') {
+    if (visaAlert.isApplying) {
+      return `\n\n📌 သတိပေးချက်: ဗီဇာသက်တမ်းတိုး (申請中) အခြေအနေဖြစ်သောကြောင့် ကတ်အသစ်ရရှိပါက ဓာတ်ပုံပို့ပေးပါနော်။`;
+    }
+    return `\n\n📌 သတိပေးချက်: နေထိုင်ခွင့်ကတ်သက်တမ်း (${expiryLabel}) ကုန်ဆုံးရန် နီးကပ်နေပါသဖြင့် ဗီဇာသက်တမ်းတိုး စာရွက်စာတမ်းအခြေအနေကို စစ်ဆေးထားပေးပါနော်။`;
+  }
+
+  if (langCode === 'zh') {
+    if (visaAlert.isApplying) {
+      return `\n\n📌 温馨提示：您的在留卡目前处于更新申请中（申請中），拿到新卡后请记得拍照发给我们更新资料哦！`;
+    }
+    return `\n\n📌 温馨提示：您的在留卡有效期至 ${expiryLabel}（剩余不足90天），请记得确认签证更新手续进度，如有需要协助请随时联系我们。`;
+  }
+
+  // Japanese ('jp')
+  if (visaAlert.isApplying) {
+    return `\n\n📌 あわせてのご確認：現在ビザ更新「申請中」となっておりますので、新しい在留カードが届きましたら両面のお写真をお送りいただけますと幸いです。`;
+  }
+  return `\n\n📌 あわせてのご確認：在留カードの期限（${expiryLabel}${
+    daysLeft !== null && daysLeft >= 0 ? `・残り${daysLeft}日` : ''
+  }）が近づいておりますので、更新書類の準備状況を一度ご確認くださいね。`;
+}
+
 export function buildWeeklyCheckinMessage(
   record: WeeklyFollowupRecord,
   topicIndex: 0 | 1 | 2 | 3,
   langCode: NyukanBilingualLang | 'jp',
-  senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR
+  senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
+  linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>
 ): string {
   const name = record.fullName || record.fbName || 'bạn';
   const workplace = record.workplaceName || record.companyName || '';
   const placeSuffixVi = workplace ? ` tại ${workplace}` : '';
   const placeSuffixJp = workplace ? `（${workplace}）` : '';
+
+  let baseMsg = '';
 
   if (langCode === 'vi') {
     const p = resolveVietnamesePronouns(record, senderBirthYear);
@@ -1071,99 +1244,121 @@ export function buildWeeklyCheckinMessage(
 
     switch (topicIndex) {
       case 0:
-        return `${greeting} Tuần này công việc và sức khỏe của ${target}${placeSuffixVi} thế nào rồi ${politeTail}? Thời tiết dạo này thay đổi, ${target} nhớ ăn uống giữ gìn sức khỏe nhé. Nếu có mệt mỏi hay cần hỗ trợ gì cứ nhắn cho ${self} bất cứ lúc nào nha!`;
+        baseMsg = `${greeting} Tuần này công việc và sức khỏe của ${target}${placeSuffixVi} thế nào rồi ${politeTail}? Thời tiết dạo này thay đổi, ${target} nhớ ăn uống giữ gìn sức khỏe nhé. Nếu có mệt mỏi hay cần hỗ trợ gì cứ nhắn cho ${self} bất cứ lúc nào nha!`;
+        break;
       case 1:
-        return `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, tuần này công việc${placeSuffixVi} có suôn sẻ không ${politeTail}? Mối quan hệ với quản lý và đồng nghiệp ở nơi làm có điều gì cần trao đổi hoặc hỗ trợ thêm không ${politeTail}? Nếu có khó khăn gì ${target} cứ chia sẻ thẳng thắn để ${self} hỗ trợ kịp thời nhé!`;
+        baseMsg = `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, tuần này công việc${placeSuffixVi} có suôn sẻ không ${politeTail}? Mối quan hệ với quản lý và đồng nghiệp ở nơi làm có điều gì cần trao đổi hoặc hỗ trợ thêm không ${politeTail}? Nếu có khó khăn gì ${target} cứ chia sẻ thẳng thắn để ${self} hỗ trợ kịp thời nhé!`;
+        break;
       case 2:
-        return `${greeting} Tuần này lịch làm việc (shift) và tình hình chấm công/lương thưởng${placeSuffixVi} của ${target} đều ổn chứ ${politeTail}? Có bị thiếu giờ làm hay có thắc mắc gì về phiếu lương/chế độ không? Nhắn lại để ${self} kiểm tra giúp ${target} nhé!`;
+        baseMsg = `${greeting} Tuần này lịch làm việc (shift) và tình hình chấm công/lương thưởng${placeSuffixVi} của ${target} đều ổn chứ ${politeTail}? Có bị thiếu giờ làm hay có thắc mắc gì về phiếu lương/chế độ không? Nhắn lại để ${self} kiểm tra giúp ${target} nhé!`;
+        break;
       case 3:
       default:
-        return `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, dạo này sinh hoạt hằng ngày ở Nhật và chỗ ở của ${target} mọi thứ ổn định chứ ${politeTail}? Sắp tới bên ${self} có lịch hỏi thăm/mendan định kỳ (面談), nếu ${target} có dự định hoặc vấn đề gì muốn bàn bạc (thủ tục giấy tờ, gia hạn, chuyển việc...) thì báo để ${self} sắp xếp nhé!`;
+        baseMsg = `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, dạo này sinh hoạt hằng ngày ở Nhật và chỗ ở của ${target} mọi thứ ổn định chứ ${politeTail}? Sắp tới bên ${self} có lịch hỏi thăm/mendan định kỳ (面談), nếu ${target} có dự định hoặc vấn đề gì muốn bàn bạc (thủ tục giấy tờ, gia hạn, chuyển việc...) thì báo để ${self} sắp xếp nhé!`;
+        break;
     }
-  }
-
-  if (langCode === 'my') {
+  } else if (langCode === 'my') {
     switch (topicIndex) {
       case 0:
-        return `မင်္ဂလာပါ ${name}။ ဒီအပတ်${workplace ? ` (${workplace})` : ''}မှာ အလုပ်နဲ့ ကျန်းမာရေး အခြေအနေ ဘယ်လိုရှိပါသလဲ။ ရာသီဥတု အပြောင်းအလဲရှိလို့ ကျန်းမာရေး ဂရုစိုက်ပါနော်။ အခက်အခဲရှိရင် အချိန်မရွေး ဆက်သွယ်နိုင်ပါတယ်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ်${workplace ? ` (${workplace})` : ''}မှာ အလုပ်နဲ့ ကျန်းမာရေး အခြေအနေ ဘယ်လိုရှိပါသလဲ။ ရာသီဥတု အပြောင်းအလဲရှိလို့ ကျန်းမာရေး ဂရုစိုက်ပါနော်။ အခက်အခဲရှိရင် အချိန်မရွေး ဆက်သွယ်နိုင်ပါတယ်။`;
+        break;
       case 1:
-        return `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ခွင်${workplace ? ` (${workplace})` : ''}မှာ အဆင်ပြေပါသလား။ မန်နေဂျာနဲ့ လုပ်ဖော်ကိုင်ဖက်တွေနဲ့ ဆက်ဆံရေးရော ဘယ်လိုရှိပါသလဲ။ တစ်ခုခု အကူအညီလိုရင် ပြောပြပေးပါနော်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ခွင်${workplace ? ` (${workplace})` : ''}မှာ အဆင်ပြေပါသလား။ မန်နေဂျာနဲ့ လုပ်ဖော်ကိုင်ဖက်တွေနဲ့ ဆက်ဆံရေးရော ဘယ်လိုရှိပါသလဲ။ တစ်ခုခု အကူအညီလိုရင် ပြောပြပေးပါနော်။`;
+        break;
       case 2:
-        return `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ချိန် (Shift) နဲ့ လစာပိုင်း အခြေအနေ အားလုံး အဆင်ပြေပါသလား။ မေးမြန်းချင်တာရှိရင် အချိန်မရွေး စာပို့နိုင်ပါတယ်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ချိန် (Shift) နဲ့ လစာပိုင်း အခြေအနေ အားလုံး အဆင်ပြေပါသလား။ မေးမြန်းချင်တာရှိရင် အချိန်မရွေး စာပို့နိုင်ပါတယ်။`;
+        break;
       case 3:
       default:
-        return `မင်္ဂလာပါ ${name}။ ဂျပန်မှာ နေထိုင်စားသောက်မှု အဆင်ပြေပါသလား။ ပုံမှန် မေးမြန်းဆွေးနွေးမှု (面談) အတွက် သိလိုတာရှိရင် ဆက်သွယ်ပေးပါနော်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဂျပန်မှာ နေထိုင်စားသောက်မှု အဆင်ပြေပါသလား။ ပုံမှန် မေးမြန်းဆွေးနွေးမှု (面談) အတွက် သိလိုတာရှိရင် ဆက်သွယ်ပေးပါနော်။`;
+        break;
     }
-  }
-
-  if (langCode === 'ne') {
+  } else if (langCode === 'ne') {
     switch (topicIndex) {
       case 0:
-        return `नमस्ते ${name} जी! यो हप्ता${workplace ? ` (${workplace})` : ''} मा तपाईंको स्वास्थ्य र काम कस्तो चलिरहेको छ? मौसम परिवर्तन भइरहेकाले स्वास्थ्यको ख्याल राख्नुहोला। कुनै समस्या वा सहयोग चाहिएमा जतिबेला पनि म्यासेज गर्नुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! यो हप्ता${workplace ? ` (${workplace})` : ''} मा तपाईंको स्वास्थ्य र काम कस्तो चलिरहेको छ? मौसम परिवर्तन भइरहेकाले स्वास्थ्यको ख्याल राख्नुहोला। कुनै समस्या वा सहयोग चाहिएमा जतिबेला पनि म्यासेज गर्नुहोला।`;
+        break;
       case 1:
-        return `नमस्ते ${name} जी! यो हप्ता काम${workplace ? ` (${workplace})` : ''} मा सब ठीक छ नि? म्यानेजर र सहकर्मीहरूसँगको व्यवहारमा कुनै कठिनाइ त छैन? केही कुरा भन्नु छ भने निस्फिक्री बताउनुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! यो हप्ता काम${workplace ? ` (${workplace})` : ''} मा सब ठीक छ नि? म्यानेजर र सहकर्मीहरूसँगको व्यवहारमा कुनै कठिनाइ त छैन? केही कुरा भन्नु छ भने निस्फिक्री बताउनुहोला।`;
+        break;
       case 2:
-        return `नमस्ते ${name} जी! यो हप्ता कामको सिफ्ट (Shift) र तलब सम्बन्धी सबै कुरा ठीक छ नि? समय वा तलब बारेमा कुनै जिज्ञासा भए म्यासेज गर्नुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! यो हप्ता कामको सिफ्ट (Shift) र तलब सम्बन्धी सबै कुरा ठीक छ नि? समय वा तलब बारेमा कुनै जिज्ञासा भए म्यासेज गर्नुहोला।`;
+        break;
       case 3:
       default:
-        return `नमस्ते ${name} जी! जापानको दैनिक जीवन र बसाइँ कस्तो चलिरहेको छ? नियमित सम्पर्क/अन्तर्वार्ता (面談) वा कागजातको बारेमा सल्लाह गर्नुपरेमा हामीलाई खबर गर्नुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! जापानको दैनिक जीवन र बसाइँ कस्तो चलिरहेको छ? नियमित सम्पर्क/अन्तर्वार्ता (面談) वा कागजातको बारेमा सल्लाह गर्नुपरेमा हामीलाई खबर गर्नुहोला।`;
+        break;
     }
-  }
-
-  if (langCode === 'id') {
+  } else if (langCode === 'id') {
     switch (topicIndex) {
       case 0:
-        return `Halo ${name}! Bagaimana kabar kesehatan dan pekerjaan minggu ini${workplace ? ` di ${workplace}` : ''}? Jangan lupa jaga kesehatan ya. Kalau ada keluhan atau butuh bantuan, silakan hubungi kami kapan saja.`;
+        baseMsg = `Halo ${name}! Bagaimana kabar kesehatan dan pekerjaan minggu ini${workplace ? ` di ${workplace}` : ''}? Jangan lupa jaga kesehatan ya. Kalau ada keluhan atau butuh bantuan, silakan hubungi kami kapan saja.`;
+        break;
       case 1:
-        return `Halo ${name}, bagaimana situasi kerja${workplace ? ` di ${workplace}` : ''} minggu ini? Apakah komunikasi dengan atasan dan rekan kerja lancar? Jika ada kendala, beri tahu kami ya.`;
+        baseMsg = `Halo ${name}, bagaimana situasi kerja${workplace ? ` di ${workplace}` : ''} minggu ini? Apakah komunikasi dengan atasan dan rekan kerja lancar? Jika ada kendala, beri tahu kami ya.`;
+        break;
       case 2:
-        return `Halo ${name}! Minggu ini jadwal shift dan kondisi gaji${workplace ? ` di ${workplace}` : ''} aman semua? Kalau ada pertanyaan mengenai jam kerja atau slip gaji, kabari kami ya.`;
+        baseMsg = `Halo ${name}! Minggu ini jadwal shift dan kondisi gaji${workplace ? ` di ${workplace}` : ''} aman semua? Kalau ada pertanyaan mengenai jam kerja atau slip gaji, kabari kami ya.`;
+        break;
       case 3:
       default:
-        return `Halo ${name}, bagaimana kehidupan sehari-hari dan tempat tinggal saat ini? Kalau ada hal yang ingin didiskusikan untuk follow-up rutin (面談) atau dokumen, silakan kabari kami ya.`;
+        baseMsg = `Halo ${name}, bagaimana kehidupan sehari-hari dan tempat tinggal saat ini? Kalau ada hal yang ingin didiskusikan untuk follow-up rutin (面談) atau dokumen, silakan kabari kami ya.`;
+        break;
     }
-  }
-
-  if (langCode === 'zh') {
+  } else if (langCode === 'zh') {
     switch (topicIndex) {
       case 0:
-        return `${name} 你好！这周${workplace ? `在 ${workplace} ` : ''}工作和身体状况怎么样？最近天气变化比较大，请注意休息和保暖。如果有什么需要帮忙的地方，随时联系我们！`;
+        baseMsg = `${name} 你好！这周${workplace ? `在 ${workplace} ` : ''}工作和身体状况怎么样？最近天气变化比较大，请注意休息和保暖。如果有什么需要帮忙的地方，随时联系我们！`;
+        break;
       case 1:
-        return `${name} 你好！这周工作${workplace ? `（${workplace}）` : ''}进展顺利吗？和店长、同事的相处还习惯吗？如果有任何困扰或需要沟通的地方，请随时告诉我们。`;
+        baseMsg = `${name} 你好！这周工作${workplace ? `（${workplace}）` : ''}进展顺利吗？和店长、同事的相处还习惯吗？如果有任何困扰或需要沟通的地方，请随时告诉我们。`;
+        break;
       case 2:
-        return `${name} 你好！这周的排班（Shift）和工资明细都正常吗？如果工时或工资单方面有任何疑问，欢迎随时发消息给我确认。`;
+        baseMsg = `${name} 你好！这周的排班（Shift）和工资明细都正常吗？如果工时或工资单方面有任何疑问，欢迎随时发消息给我确认。`;
+        break;
       case 3:
       default:
-        return `${name} 你好！最近在日本的日常生活和住宿都还顺利吗？如果需要安排定期面谈或咨询签证、手续相关事宜，请随时联系我们。`;
+        baseMsg = `${name} 你好！最近在日本的日常生活和住宿都还顺利吗？如果需要安排定期面谈或咨询签证、手续相关事宜，请随时联系我们。`;
+        break;
     }
-  }
-
-  if (langCode === 'en') {
+  } else if (langCode === 'en') {
     switch (topicIndex) {
       case 0:
-        return `Hi ${name}! How are your health and work going this week${workplace ? ` at ${workplace}` : ''}? Please take care of yourself, and feel free to message us anytime if you need support.`;
+        baseMsg = `Hi ${name}! How are your health and work going this week${workplace ? ` at ${workplace}` : ''}? Please take care of yourself, and feel free to message us anytime if you need support.`;
+        break;
       case 1:
-        return `Hi ${name}, how is everything at work${workplace ? ` (${workplace})` : ''} this week? Is communication with your manager and coworkers going smoothly? Let us know if anything comes up!`;
+        baseMsg = `Hi ${name}, how is everything at work${workplace ? ` (${workplace})` : ''} this week? Is communication with your manager and coworkers going smoothly? Let us know if anything comes up!`;
+        break;
       case 2:
-        return `Hi ${name}! Are your work shifts and salary details going smoothly this week${workplace ? ` at ${workplace}` : ''}? Please let us know if you have any questions about working hours or payslips.`;
+        baseMsg = `Hi ${name}! Are your work shifts and salary details going smoothly this week${workplace ? ` at ${workplace}` : ''}? Please let us know if you have any questions about working hours or payslips.`;
+        break;
       case 3:
       default:
-        return `Hi ${name}, how is daily life and housing in Japan going recently? If there is anything you would like to discuss during our regular check-in (mendan), just let us know!`;
+        baseMsg = `Hi ${name}, how is daily life and housing in Japan going recently? If there is anything you would like to discuss during our regular check-in (mendan), just let us know!`;
+        break;
+    }
+  } else {
+    // Japanese ('jp')
+    switch (topicIndex) {
+      case 0:
+        baseMsg = `${name}さん、こんにちは！今週の体調やお仕事${placeSuffixJp}はいかがでしょうか？季節の変わり目ですので体調に気をつけてくださいね。困ったことがあればいつでも連絡してください。`;
+        break;
+      case 1:
+        baseMsg = `${name}さん、お疲れ様です！今週の職場${placeSuffixJp}や業務は順調ですか？店長や職場の皆さんとの関係で気になることがあれば、遠慮なく教えてくださいね。`;
+        break;
+      case 2:
+        baseMsg = `${name}さん、こんにちは！今週のシフト状況やお給料の件は問題ありませんか？勤務時間や給与明細について確認したいことがあればいつでもご連絡ください。`;
+        break;
+      case 3:
+      default:
+        baseMsg = `${name}さん、お疲れ様です！日本での生活や住まいの状況はお変わりないですか？定期フォロー（面談）や手続きのご相談があればいつでもお知らせください。`;
+        break;
     }
   }
 
-  // Japanese ('jp')
-  switch (topicIndex) {
-    case 0:
-      return `${name}さん、こんにちは！今週の体調やお仕事${placeSuffixJp}はいかがでしょうか？季節の変わり目ですので体調に気をつけてくださいね。困ったことがあればいつでも連絡してください。`;
-    case 1:
-      return `${name}さん、お疲れ様です！今週の職場${placeSuffixJp}や業務は順調ですか？店長や職場の皆さんとの関係で気になることがあれば、遠慮なく教えてくださいね。`;
-    case 2:
-      return `${name}さん、こんにちは！今週のシフト状況やお給料の件は問題ありませんか？勤務時間や給与明細について確認したいことがあればいつでもご連絡ください。`;
-    case 3:
-    default:
-      return `${name}さん、お疲れ様です！日本での生活や住まいの状況はお変わりないですか？定期フォロー（面談）や手続きのご相談があればいつでもお知らせください。`;
-  }
+  const visaAlert = assessWeeklyVisaRenewalAlert(record, linkedCandidate);
+  const visaSuffix = buildVisaRenewalReminderSuffix(record, langCode, senderBirthYear, visaAlert);
+  return `${baseMsg}${visaSuffix}`;
 }
 
 export function convertWeeklyFollowupToResignation(
@@ -1351,6 +1546,7 @@ export function buildWeeklyFollowupSummaryText(
   let waitingReply = 0;
   let replyConfirmed = 0;
   let excluded = 0;
+  let selfSupportCount = 0;
 
   let goodCount = 0;
   let needsFollowupCount = 0;
@@ -1381,11 +1577,16 @@ export function buildWeeklyFollowupSummaryText(
       });
     } else if (schedule.kind === 'reply_confirmed') {
       replyConfirmed += 1;
+    } else if (schedule.kind === 'self_support') {
+      selfSupportCount += 1;
     } else {
       excluded += 1;
     }
 
-    if (r.reactionStatus !== 'resigning_excluded') {
+    if (
+      r.reactionStatus !== 'resigning_excluded' &&
+      r.reactionStatus !== 'self_support_switched'
+    ) {
       if (r.reactionStatus === 'needs_followup') {
         needsFollowupCount += 1;
         attentionItems.push({
@@ -1411,7 +1612,9 @@ export function buildWeeklyFollowupSummaryText(
   const lines: string[] = [];
   if (lang === 'jp') {
     lines.push(`【週次フォロー連絡サマリー】(${todayYmd})`);
-    lines.push(`対象総数: ${normalized.length}名（退職予定・対象外: ${excluded}名）`);
+    lines.push(
+      `対象総数: ${normalized.length}名（退職予定: ${excluded}名 / 自社支援切替: ${selfSupportCount}名）`
+    );
     lines.push('');
     lines.push('■ 今週の連絡進捗');
     lines.push(`・🟢 返信確認済: ${replyConfirmed}名（良好・問題なし: ${goodCount}名）`);
@@ -1440,7 +1643,9 @@ export function buildWeeklyFollowupSummaryText(
     }
   } else {
     lines.push(`【BÁO CÁO TỔNG HỢP FOLLOW TUẦN】(${todayYmd})`);
-    lines.push(`Tổng danh sách: ${normalized.length} người (Đã chuyển nghỉ việc: ${excluded} người)`);
+    lines.push(
+      `Tổng danh sách: ${normalized.length} người (Nghỉ việc: ${excluded} · Tự shien: ${selfSupportCount})`
+    );
     lines.push('');
     lines.push('■ Tiến độ nhắn tin & phản hồi tuần này');
     lines.push(`・🟢 Đã phản hồi (返信確認済): ${replyConfirmed} người (Ổn định/tốt: ${goodCount} người)`);

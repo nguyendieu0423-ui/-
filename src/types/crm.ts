@@ -109,8 +109,47 @@ export interface Candidate {
     date: string;
   }>;
   savedRirekisho?: SavedRirekishoRecord;
+  naiteiAcceptedDate?: string; // YYYY-MM-DD (内定応諾日)
+  replyPersonalityInsight?: CandidateReplyInsight;
   _isSchool?: boolean;
 }
+
+export interface CandidateReplyInsight {
+  analyzedAt: string;
+  sourceMode: 'rules' | 'gemini';
+  personalityTypeJa: string;
+  personalityTypeVi: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  criteria1SpeedPoliteness: {
+    rating: 'high' | 'medium' | 'low';
+    badgeJa: string;
+    badgeVi: string;
+    detailJa: string;
+    detailVi: string;
+  };
+  criteria2Clarity: {
+    rating: 'high' | 'medium' | 'low';
+    badgeJa: string;
+    badgeVi: string;
+    detailJa: string;
+    detailVi: string;
+  };
+  criteria3HesitationRisk: {
+    rating: 'low' | 'medium' | 'high';
+    badgeJa: string;
+    badgeVi: string;
+    detailJa: string;
+    detailVi: string;
+  };
+  criteria4Advice: {
+    approachJa: string;
+    approachVi: string;
+    suggestedReply: string;
+  };
+  rawSample?: string;
+}
+
+export type KpiMonthlyTargetMap = Record<string, number>;
 
 export type KyujinEmploymentType =
   | 'Tokutei Ginou (特定技能)'
@@ -424,7 +463,8 @@ export type WeeklyFollowupReaction =
   | 'good'
   | 'needs_followup'
   | 'needs_interview'
-  | 'resigning_excluded';
+  | 'resigning_excluded'
+  | 'self_support_switched';
 
 export type WeeklyFollowupContactState =
   | 'not_contacted'
@@ -474,6 +514,12 @@ export interface WeeklyFollowupRecord {
   hasFrontCardImage?: boolean;
   hasBackCardImage?: boolean;
   transferredResignationId?: string;
+  supportEndDate?: string; // YYYY-MM-DD (支援委託終了日)
+  supportEndLegalDeadline?: string; // YYYY-MM-DD (supportEndDate + 14日)
+  supportEndRecipientName?: string; // 引き継ぎ先（受入企業担当者名）
+  supportEndHandoverNote?: string;
+  supportEndHandoverCompleted?: boolean;
+  replyPersonalityInsight?: CandidateReplyInsight;
   updatedAt?: string;
 }
 
@@ -490,6 +536,7 @@ export interface DailyFocusItem {
     | 'resignation_unconfirmed'
     | 'contract_change'
     | 'contract_change_unconfirmed'
+    | 'self_support_3_3'
     | 'visa_submission'
     | 'stale_proposed';
   urgency: 'critical' | 'warning';

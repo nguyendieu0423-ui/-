@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
   Bell,
+  Brain,
   Calendar,
   CheckSquare,
   ClipboardPaste,
@@ -38,6 +39,9 @@ import { WeeklyFollowupTab } from './components/WeeklyFollowupTab';
 import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
+import { MonthlyKpiPanel } from './components/MonthlyKpiPanel';
+import { ReplyPersonalityModal } from './components/ReplyPersonalityModal';
+import { DEFAULT_KPI_MONTHLY_TARGETS } from './utils/kpiEvaluationHelpers';
 import {
   cleanCompanyMastersList,
   findMatchingCandidateForResignation,
@@ -72,6 +76,7 @@ import {
 } from './data/seedData';
 import type {
   Candidate,
+  CandidateReplyInsight,
   CandidateViewMode,
   CareFilterType,
   ChannelType,
@@ -79,6 +84,7 @@ import type {
   DailyFocusCompletionMap,
   DailyFocusItem,
   JitaiSubFilter,
+  KpiMonthlyTargetMap,
   KyujinCompany,
   KyujinSlot,
   MainTabId,
@@ -371,6 +377,21 @@ function readFallbackNyukanSupportOrgs(): RegisteredSupportOrgMaster[] {
   return [];
 }
 
+function readFallbackKpiMonthlyTargets(): KpiMonthlyTargetMap {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.KPI_MONTHLY_TARGETS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...DEFAULT_KPI_MONTHLY_TARGETS, ...parsed };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_KPI_MONTHLY_TARGETS };
+}
+
 export default function App() {
   const [candidates, setCandidates] = useState<Candidate[]>(() => readFallbackCandidates());
   const [schoolStudents, setSchoolStudents] = useState<Candidate[]>(() =>
@@ -438,12 +459,21 @@ export default function App() {
   }, [candidateViewMode]);
 
   const [drawerCandidateId, setDrawerCandidateId] = useState<string | null>(null);
+  const [kpiMonthlyTargets, setKpiMonthlyTargets] = useState<KpiMonthlyTargetMap>(() =>
+    readFallbackKpiMonthlyTargets()
+  );
+  const [reportViewMode, setReportViewMode] = useState<'all' | 'kpi' | 'analytics'>('all');
+  const [replyDiagCandidate, setReplyDiagCandidate] = useState<{
+    person: Candidate;
+    isSchool: boolean;
+  } | null>(null);
   const [naiteiPromptModal, setNaiteiPromptModal] = useState<{
     personId: string;
     isSchool: boolean;
     candidateName: string;
     targetStatus: string;
     naiteiCompany: string;
+    naiteiAcceptedDate: string;
     expectedJoinDate: string;
     visaSubmissionDeadline: string;
   } | null>(null);
@@ -2732,6 +2762,17 @@ export default function App() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(
+        STORAGE_KEYS.KPI_MONTHLY_TARGETS,
+        JSON.stringify(kpiMonthlyTargets)
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [kpiMonthlyTargets]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(STORAGE_KEYS.GAS_URL, gasWebAppUrl);
     } catch {
       // ignore quota errors
@@ -4350,6 +4391,42 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
       });
 
+    // 0b-4. Self-Support Switch (自社支援切替) Reference 3-3号 14-day legal deadline
+    weeklyFollowups.forEach((rec) => {
+      if (rec.reactionStatus !== 'self_support_switched') return;
+      if (rec.supportEndHandoverCompleted) return;
+      const dl = String(rec.supportEndLegalDeadline || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dl)) return;
+      const [dy, dm, dd] = dl.split('-').map(Number);
+      const diffDays = Math.round((Date.UTC(dy, dm - 1, dd) - todayUtc) / 86400000);
+      if (diffDays <= 14) {
+        const displayName = rec.fullName || rec.fbName || '-';
+        items.push({
+          id: `focus_ss33_${rec.id}`,
+          category: 'self_support_3_3',
+          title:
+            diffDays < 0
+              ? uiLang === 'jp'
+                ? `🏢 [3-3号期限超過 ${Math.abs(diffDays)}日] ${displayName}`
+                : `🏢 [Quá hạn 3-3号 ${Math.abs(diffDays)} ngày] ${displayName}`
+              : diffDays === 0
+              ? uiLang === 'jp'
+                ? `🏢 [3-3号 本日締切] ${displayName}`
+                : `🏢 [Hạn 3-3号 HÔM NAY] ${displayName}`
+              : uiLang === 'jp'
+              ? `🏢 [第3-3号 残り${diffDays}日] ${displayName}`
+              : `🏢 [Còn ${diffDays} ngày nộp 3-3号] ${displayName}`,
+          subtitle:
+            uiLang === 'jp'
+              ? `${rec.companyName || '-'} · 支援終了日: ${rec.supportEndDate || '-'} → 期限: ${dl}`
+              : `${rec.companyName || '-'} · Ngày kết thúc shien: ${rec.supportEndDate || '-'} → Hạn: ${dl}`,
+          urgency: diffDays <= 3 ? 'critical' : 'warning',
+          targetTab: 'weekly_followup',
+          entityId: rec.id,
+        });
+      }
+    });
+
     // 0c. Stale proposed candidates (> 7 days in 企業提案中 / 面接待ち)
     const staleProposedIds = new Set<string>();
     allPeopleCombined
@@ -4534,6 +4611,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     contractChanges,
     contractChangeAlerts,
     urgentContractChangeAlerts,
+    weeklyFollowups,
     urgentFollowUpList,
     t.dailyFocusLabels,
     t.visaSubLabels,
@@ -5013,6 +5091,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         candidateName,
         targetStatus: newStatus,
         naiteiCompany: person.naiteiCompany || getEffectiveProposedCompany(person) || '',
+        naiteiAcceptedDate: person.naiteiAcceptedDate || getJstTodayYmd(),
         expectedJoinDate: person.expectedJoinDate || '',
         visaSubmissionDeadline: person.visaSubmissionDeadline || '',
       });
@@ -5033,18 +5112,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
   const handleConfirmNaiteiPrompt = () => {
     if (!naiteiPromptModal) return;
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getJstTodayYmd();
     const nowIso = new Date().toISOString();
     const {
       personId,
       isSchool,
       targetStatus,
       naiteiCompany,
+      naiteiAcceptedDate,
       expectedJoinDate,
       visaSubmissionDeadline,
     } = naiteiPromptModal;
     const cleanComp = naiteiCompany.trim();
-    const noteLine = `[${todayIso} ${targetStatus}] ${cleanComp || '-'}${
+    const cleanAcceptedDate = naiteiAcceptedDate.trim() || todayIso;
+    const noteLine = `[${todayIso} ${targetStatus}] ${cleanComp || '-'} · 内定応諾日: ${cleanAcceptedDate}${
       expectedJoinDate ? ` · 入社予定: ${expectedJoinDate}` : ''
     }${visaSubmissionDeadline ? ` · ビザ書類期限: ${visaSubmissionDeadline}` : ''}`;
 
@@ -5056,6 +5137,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           progressStatus: targetStatus,
           naiteiCompany: cleanComp || p.naiteiCompany || p.proposedCompany || '',
           proposedCompany: p.proposedCompany || cleanComp,
+          naiteiAcceptedDate: cleanAcceptedDate,
           expectedJoinDate: expectedJoinDate.trim(),
           visaSubmissionDeadline: visaSubmissionDeadline.trim(),
           lastContactDate: todayIso,
@@ -7266,6 +7348,27 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   {t.stale7DaysBadge}
                 </span>
               )}
+              {person.replyPersonalityInsight && (
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                    person.replyPersonalityInsight.riskLevel === 'high'
+                      ? 'border-rose-300 bg-rose-50 text-rose-700'
+                      : person.replyPersonalityInsight.riskLevel === 'medium'
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  }`}
+                  title={
+                    uiLang === 'jp'
+                      ? person.replyPersonalityInsight.criteria4Advice.approachJa
+                      : person.replyPersonalityInsight.criteria4Advice.approachVi
+                  }
+                >
+                  🧠{' '}
+                  {uiLang === 'jp'
+                    ? person.replyPersonalityInsight.personalityTypeJa
+                    : person.replyPersonalityInsight.personalityTypeVi}
+                </span>
+              )}
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider">
               <span
@@ -7363,6 +7466,22 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               className="rounded-md bg-[#16A34A] px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t.suggestReplyBtn}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setReplyDiagCandidate({ person, isSchool })}
+              className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 whitespace-nowrap shrink-0 cursor-pointer"
+              title={
+                uiLang === 'jp'
+                  ? '候補者の返信パターン・性格・内定辞退リスクを診断'
+                  : 'Phân tích tính cách & độ quyết tâm qua tin nhắn ứng viên'
+              }
+            >
+              <Brain className="h-3 w-3" aria-hidden="true" />
+              {uiLang === 'jp'
+                ? '🧠 返信から性格・志望度を分析'
+                : '🧠 Phân tích tính cách'}
             </button>
 
             {(() => {
@@ -10213,6 +10332,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 lang={uiLang}
                 records={weeklyFollowups}
                 candidates={allPeopleCombined}
+                companyMasters={nyukanCompanyMasters}
+                supportOrgs={nyukanSupportOrgs}
                 getIdToken={getFirebaseIdToken}
                 onSaveRecords={handleSaveWeeklyFollowups}
                 onSaveSingleRecord={handleSaveSingleWeeklyFollowup}
@@ -10621,7 +10742,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                 return (
                   <div className="space-y-4">
-                    {/* Report Header + Copy Boss Summary CTA */}
+                    {/* Report Header + View Filter + Copy Boss Summary CTA */}
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
                       <div>
                         <h2 className="text-sm font-bold text-[#0F172A]">
@@ -10633,16 +10754,77 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             : `Tổng ${allPeopleCombined.length} hồ sơ · Đối soát chuẩn 6 kênh (${channelSum} người)`}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyBossReport()}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer whitespace-nowrap"
-                      >
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        {t.report.copyBossSummaryBtn}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-1">
+                          {(
+                            [
+                              { id: 'all', ja: 'すべて表示', vi: 'Tất cả' },
+                              { id: 'kpi', ja: '🎯 月別KPI・評価のみ', vi: '🎯 Chỉ KPI tháng' },
+                              { id: 'analytics', ja: '📊 全体・退職集計のみ', vi: '📊 Báo cáo tổng' },
+                            ] as const
+                          ).map((modeBtn) => (
+                            <button
+                              key={modeBtn.id}
+                              type="button"
+                              onClick={() => setReportViewMode(modeBtn.id)}
+                              className={`rounded px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                                reportViewMode === modeBtn.id
+                                  ? 'bg-[#0F172A] text-white'
+                                  : 'text-[#475569] hover:text-[#0F172A]'
+                              }`}
+                            >
+                              {uiLang === 'jp' ? modeBtn.ja : modeBtn.vi}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyBossReport()}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer whitespace-nowrap"
+                        >
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          {t.report.copyBossSummaryBtn}
+                        </button>
+                      </div>
                     </div>
 
+                    {/* 月別KPI実績・パフォーマンス評価 (430人 / 150pt KPI Tracker & Evaluator) */}
+                    {reportViewMode !== 'analytics' && (
+                      <MonthlyKpiPanel
+                        uiLang={uiLang}
+                        candidates={allPeopleCombined}
+                        weeklyFollowups={weeklyFollowups}
+                        monthlyTargets={kpiMonthlyTargets}
+                        onUpdateMonthlyTarget={(ym, pts) =>
+                          setKpiMonthlyTargets((prev) => ({
+                            ...prev,
+                            [ym]: pts,
+                          }))
+                        }
+                        onUpdateCandidateAcceptedDate={(cand, acceptedYmd) => {
+                          const nowIso = new Date().toISOString();
+                          const updater = (list: Candidate[]) =>
+                            list.map((p) =>
+                              p.id === cand.id
+                                ? { ...p, naiteiAcceptedDate: acceptedYmd, updatedAt: nowIso }
+                                : p
+                            );
+                          if (cand._isSchool) setSchoolStudents(updater);
+                          else setCandidates(updater);
+                          showToast(
+                            uiLang === 'jp'
+                              ? `📅 内定応諾日を更新しました: ${getCandidateDisplayName(cand, uiLang)} (${acceptedYmd || '解除'})`
+                              : `📅 Đã cập nhật ngày nhận Naitei: ${getCandidateDisplayName(cand, uiLang)} (${acceptedYmd || 'Xóa'})`
+                          );
+                        }}
+                        onOpenCandidateProfile={(cand) => setDrawerCandidateId(cand.id)}
+                        onJumpToTab={(tab) => setActiveTab(tab)}
+                        onNotify={(msg) => showToast(msg)}
+                      />
+                    )}
+
+                    {reportViewMode !== 'kpi' && (
+                      <div className="space-y-4">
                     {/* Tier-1: 4 Executive KPI Cards */}
                     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                       <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
@@ -11251,6 +11433,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </button>
                       </div>
                     </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -11520,7 +11704,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               item.category !== 'resignation' &&
                               item.category !== 'resignation_unconfirmed' &&
                               item.category !== 'contract_change' &&
-                              item.category !== 'contract_change_unconfirmed'
+                              item.category !== 'contract_change_unconfirmed' &&
+                              item.category !== 'self_support_3_3'
                             ) {
                               setDrawerCandidateId(item.entityId);
                             }
@@ -12581,6 +12766,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     setEditingPerson({
                       ...editingPerson,
                       data: { ...editingPerson.data, expectedJoinDate: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold">
+                  {uiLang === 'jp'
+                    ? '内定応諾日 (KPI集計基準日)'
+                    : 'Ngày nhận Naitei (Tính KPI tháng)'}
+                </label>
+                <input
+                  type="date"
+                  value={editingPerson.data.naiteiAcceptedDate || ''}
+                  onChange={(e) =>
+                    setEditingPerson({
+                      ...editingPerson,
+                      data: { ...editingPerson.data, naiteiAcceptedDate: e.target.value },
                     })
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 tabular-nums"
@@ -15115,6 +15318,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
               <div>
                 <label className="mb-1 block font-semibold text-[#0F172A]">
+                  {uiLang === 'jp'
+                    ? '内定応諾日（KPI月次集計の基準日）'
+                    : 'Ngày đồng ý nhận Naitei (Mốc tính điểm KPI)'}
+                </label>
+                <input
+                  type="date"
+                  value={naiteiPromptModal.naiteiAcceptedDate}
+                  onChange={(e) =>
+                    setNaiteiPromptModal({
+                      ...naiteiPromptModal,
+                      naiteiAcceptedDate: e.target.value,
+                    })
+                  }
+                  className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[#0F172A] tabular-nums focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[#0F172A]">
                   {t.naiteiModal.joinDateLabel}
                 </label>
                 <input
@@ -15503,6 +15724,35 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </div>
           </div>
         </div>
+      )}
+
+      {/* Candidate Reply Pattern & Personality Diagnostic Modal */}
+      {replyDiagCandidate && (
+        <ReplyPersonalityModal
+          isOpen={Boolean(replyDiagCandidate)}
+          uiLang={uiLang}
+          candidateName={getCandidateDisplayName(replyDiagCandidate.person, uiLang)}
+          initialText={[replyDiagCandidate.person.negotiationLog, replyDiagCandidate.person.memo]
+            .filter(Boolean)
+            .join('\n')}
+          existingInsight={replyDiagCandidate.person.replyPersonalityInsight}
+          getIdToken={getFirebaseIdToken}
+          onClose={() => setReplyDiagCandidate(null)}
+          onSaveInsight={(insight: CandidateReplyInsight) => {
+            const target = replyDiagCandidate;
+            const nowIso = new Date().toISOString();
+            const updater = (list: Candidate[]) =>
+              list.map((p) =>
+                p.id === target.person.id
+                  ? { ...p, replyPersonalityInsight: insight, updatedAt: nowIso }
+                  : p
+              );
+            if (target.isSchool) setSchoolStudents(updater);
+            else setCandidates(updater);
+            setReplyDiagCandidate(null);
+          }}
+          onNotify={(msg) => showToast(msg)}
+        />
       )}
 
       {/* Nyukan 3-1-1号 & 1-6別紙 Modal triggered from Candidate Drawer (conditional mount) */}
