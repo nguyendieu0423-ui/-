@@ -1251,6 +1251,7 @@ const COLUMN_ALIASES: Record<keyof Omit<ResignationRecord, 'id'>, RegExp[]> = {
   birthDate: [/生年月日|ngày\s*sinh|dob|birth/i],
   joinDate: [/入社日|ngày\s*vào\s*công\s*ty/i],
   lastWorkDate: [/最終出社日|ngày\s*làm\s*cuối/i],
+  tenureMonths: [/勤続月数|thâm\s*niên/i],
   paidLeaveDays: [/有給|phép\s*năm/i],
   resignationDate: [/ngày\s*nghỉ\s*việc|退職日|退社日|resignation\s*date|nghỉ\s*việc/i],
   dormitoryMoveOutDate: [/退去日|ngày\s*ra\s*ktx/i],

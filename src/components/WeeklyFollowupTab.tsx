@@ -76,6 +76,7 @@ import {
   applyScannedResidenceCardToWeeklyRecord,
   applyVisaStageTransition,
   assessWeeklyMendanSchedule,
+  assessWeeklyTenureAndJoinStatus,
   assessWeeklyVisaRenewalAlert,
   buildTransferConfirmationMessages,
   buildWeeklyCheckinMessage,
@@ -272,6 +273,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     gender: string;
     birthDate: string;
     birthYear: string;
+    joinDate: string;
     companyName: string;
     workplaceName: string;
     weekdaySchedule: WeeklyFollowupWeekday;
@@ -287,6 +289,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     gender: '',
     birthDate: '',
     birthYear: '',
+    joinDate: '',
     companyName: '',
     workplaceName: '',
     weekdaySchedule: '火曜',
@@ -490,6 +493,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           record.lastMendanNote,
           record.birthDate,
           record.birthYear ? String(record.birthYear) : '',
+          record.joinDate,
         ]
           .filter(Boolean)
           .join(' ')
@@ -880,6 +884,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     }
     const cleanBirthDate = normalizeFlexibleDateToYmd(newRecForm.birthDate);
     const parsedYear = parseBirthYearFromFlexibleInput(newRecForm.birthYear, cleanBirthDate);
+    const cleanJoinDate = normalizeFlexibleDateToYmd(newRecForm.joinDate);
     const draft: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
       id: `wf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       managementCode: newRecForm.managementCode.trim(),
@@ -888,6 +893,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       gender: newRecForm.gender,
       birthDate: cleanBirthDate,
       birthYear: parsedYear,
+      joinDate: cleanJoinDate,
       companyName: newRecForm.companyName.trim(),
       workplaceName: newRecForm.workplaceName.trim(),
       weekdaySchedule: newRecForm.weekdaySchedule,
@@ -913,6 +919,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       gender: '',
       birthDate: '',
       birthYear: '',
+      joinDate: '',
       companyName: '',
       workplaceName: '',
       weekdaySchedule: '火曜',
@@ -1777,6 +1784,13 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             const messageText = getActiveMessageText(record, linkedCand);
             const isOcrBusy = ocrLoadingId === record.id;
             const pronounInfo = resolveVietnamesePronouns(record, senderBirthYear);
+            const effectiveJoinDate =
+              record.joinDate ||
+              (linkedCand?.expectedJoinDate
+                ? normalizeFlexibleDateToYmd(linkedCand.expectedJoinDate)
+                : '') ||
+              '';
+            const tenureInfo = assessWeeklyTenureAndJoinStatus(effectiveJoinDate, todayYmd);
             const historyLogs = record.historyLogs || [];
             const latestHistoryLog = historyLogs[0];
             const latestRepliedLog = historyLogs.find((h) => Boolean(h.replyConfirmedAt || h.replySummary));
@@ -1913,6 +1927,11 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             : record.replyPersonalityInsight.personalityTypeVi}
                         </span>
                       )}
+                      {tenureInfo.isUnder3Months && !isExcludedOrSelfSupport && (
+                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word]">
+                          {isJp ? tenureInfo.newHireBadgeJa : tenureInfo.newHireBadgeVi}
+                        </span>
+                      )}
                       {linkedCand && onOpenCandidateProfile && (
                         <button
                           type="button"
@@ -2033,6 +2052,41 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                           <option value="女">{isJp ? '女 (Nữ)' : 'Nữ (女)'}</option>
                         </select>
                       </label>
+
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] whitespace-nowrap">
+                        <span>{isJp ? '入社日:' : 'Ngày vào cty:'}</span>
+                        <input
+                          type="date"
+                          aria-label={isJp ? '入社日（または入社予定日）' : 'Ngày vào công ty (hoặc dự kiến)'}
+                          value={effectiveJoinDate}
+                          onChange={(e) => {
+                            const val = normalizeFlexibleDateToYmd(e.target.value) || '';
+                            onSaveSingleRecord(
+                              {
+                                ...record,
+                                joinDate: val,
+                                updatedAt: new Date().toISOString(),
+                              },
+                              false
+                            );
+                          }}
+                          className="rounded border border-[#CBD5E1] bg-white px-1 py-0.5 font-mono text-[11px] text-[#0F172A]"
+                        />
+                      </label>
+
+                      {tenureInfo.status !== 'none' && (
+                        <span
+                          className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word] ${
+                            tenureInfo.status === 'scheduled'
+                              ? 'border-sky-200 bg-sky-50 text-sky-800'
+                              : tenureInfo.isUnder3Months
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {isJp ? tenureInfo.badgeJa : tenureInfo.badgeVi}
+                        </span>
+                      )}
 
                       {activeLang === 'vi' && (
                         <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
@@ -2433,7 +2487,13 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                           {record.lastMendanDate || (isJp ? '未実施' : 'Chưa có')}
                         </strong>
                         {record.lastMendanMethod ? ` (${record.lastMendanMethod})` : ''} →{' '}
-                        {isJp ? '次回予測:' : 'Dự kiến (+3T):'}{' '}
+                        {mendanInfo.isSuggestedFromJoin
+                          ? isJp
+                            ? '初回目安(入社+3ヶ月):'
+                            : 'Gợi ý (+3T vào cty):'
+                          : isJp
+                          ? '次回予測:'
+                          : 'Dự kiến (+3T):'}{' '}
                         <strong className="text-[#0F172A]">
                           {mendanInfo.nextMendanDate || '—'}
                         </strong>
@@ -3182,6 +3242,22 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       birthYear:
                         p.birthYear ||
                         String(parseBirthYearFromFlexibleInput(undefined, e.target.value) || ''),
+                    }))
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#475569]">
+                  {isJp ? '入社日 / 入社予定日' : 'Ngày vào công ty (hoặc dự kiến)'}
+                </label>
+                <input
+                  type="date"
+                  value={newRecForm.joinDate}
+                  onChange={(e) =>
+                    setNewRecForm((p) => ({
+                      ...p,
+                      joinDate: e.target.value,
                     }))
                   }
                   className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"

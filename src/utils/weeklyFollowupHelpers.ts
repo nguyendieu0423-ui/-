@@ -356,6 +356,7 @@ export function normalizeWeeklyFollowupDates(
   const nextScheduledDate = lastContactDate ? addDaysToYmd(lastContactDate, 7) : explicitNext;
   const birthDate = normalizeFlexibleDateToYmd(record.birthDate) || record.birthDate || '';
   const birthYear = parseBirthYearFromFlexibleInput(record.birthYear, birthDate);
+  const joinDate = normalizeFlexibleDateToYmd(record.joinDate) || '';
   const gender = normalizeWeeklyGender(record.gender) || record.gender || '';
   const visaExpiry = normalizeFlexibleDateToYmd(record.visaExpiry) || record.visaExpiry || '';
   const residenceCardNumber =
@@ -397,6 +398,7 @@ export function normalizeWeeklyFollowupDates(
     gender,
     birthDate,
     birthYear,
+    joinDate,
     visaExpiry,
     visaAppliedDate,
     visaRenewedAt,
@@ -422,6 +424,100 @@ export function normalizeWeeklyFollowupDates(
     reactionStatus: record.reactionStatus || 'good',
     supportEndDate,
     supportEndLegalDeadline,
+  };
+}
+
+export function calculateTenureMonthsBetweenYmd(
+  startYmd?: string,
+  endYmd?: string
+): number | undefined {
+  const s = normalizeFlexibleDateToYmd(startYmd);
+  const e = normalizeFlexibleDateToYmd(endYmd);
+  if (!s || !e || e < s) return undefined;
+  const [sy, sm, sd] = s.split('-').map(Number);
+  const [ey, em, ed] = e.split('-').map(Number);
+  let totalMonths = (ey - sy) * 12 + (em - sm);
+  if (ed < sd) totalMonths -= 1;
+  return Math.max(0, totalMonths);
+}
+
+export interface WeeklyTenureJoinAssessment {
+  status: 'none' | 'scheduled' | 'joined';
+  joinDateYmd: string;
+  tenureYears: number;
+  tenureMonths: number;
+  totalMonths: number;
+  daysUntilJoin: number | null;
+  isUnder3Months: boolean;
+  suggestedFirstMendanDate: string;
+  badgeJa: string;
+  badgeVi: string;
+  newHireBadgeJa: string;
+  newHireBadgeVi: string;
+}
+
+export function assessWeeklyTenureAndJoinStatus(
+  joinDate?: string,
+  todayYmd = getJstTodayYmd()
+): WeeklyTenureJoinAssessment {
+  const joinYmd = normalizeFlexibleDateToYmd(joinDate) || '';
+  if (!joinYmd) {
+    return {
+      status: 'none',
+      joinDateYmd: '',
+      tenureYears: 0,
+      tenureMonths: 0,
+      totalMonths: 0,
+      daysUntilJoin: null,
+      isUnder3Months: false,
+      suggestedFirstMendanDate: '',
+      badgeJa: '',
+      badgeVi: '',
+      newHireBadgeJa: '',
+      newHireBadgeVi: '',
+    };
+  }
+
+  if (joinYmd > todayYmd) {
+    const daysUntilJoin = Math.max(0, diffDaysYmd(todayYmd, joinYmd));
+    return {
+      status: 'scheduled',
+      joinDateYmd: joinYmd,
+      tenureYears: 0,
+      tenureMonths: 0,
+      totalMonths: 0,
+      daysUntilJoin,
+      isUnder3Months: false,
+      suggestedFirstMendanDate: addMonthsToYmd(joinYmd, 3),
+      badgeJa: `📅 入社予定: ${joinYmd}（あと ${daysUntilJoin}日）`,
+      badgeVi: `📅 Dự kiến vào cty: ${joinYmd} (Còn ${daysUntilJoin} ngày)`,
+      newHireBadgeJa: '',
+      newHireBadgeVi: '',
+    };
+  }
+
+  const totalMonths = calculateTenureMonthsBetweenYmd(joinYmd, todayYmd) ?? 0;
+  const tenureYears = Math.floor(totalMonths / 12);
+  const tenureMonths = totalMonths % 12;
+  const isUnder3Months = totalMonths < 3;
+  const durationJa =
+    tenureYears > 0 ? `${tenureYears}年${tenureMonths}ヶ月` : `${tenureMonths}ヶ月`;
+  const durationVi =
+    tenureYears > 0 ? `${tenureYears} năm ${tenureMonths} tháng` : `${tenureMonths} tháng`;
+
+  return {
+    status: 'joined',
+    joinDateYmd: joinYmd,
+    tenureYears,
+    tenureMonths,
+    totalMonths,
+    daysUntilJoin: null,
+    isUnder3Months,
+    suggestedFirstMendanDate: addMonthsToYmd(joinYmd, 3),
+    badgeJa: `🏢 入社: ${joinYmd}（勤続 ${durationJa}）`,
+    badgeVi: `🏢 Vào làm: ${joinYmd} (Thâm niên ${durationVi})`,
+    newHireBadgeJa: isUnder3Months ? '🆕 入社3ヶ月未満（要手厚いフォロー）' : '',
+    newHireBadgeVi: isUnder3Months ? '🆕 Mới vào <3 tháng (Cần chăm sóc kỹ)' : '',
   };
 }
 
@@ -633,6 +729,7 @@ export function recordWeeklyFollowupReply(
 
 export interface WeeklyMendanScheduleAssessment {
   hasCompletedMendan: boolean;
+  isSuggestedFromJoin: boolean;
   lastMendanDate: string;
   nextMendanDate: string;
   daysUntilNext: number | null;
@@ -644,17 +741,28 @@ export interface WeeklyMendanScheduleAssessment {
 }
 
 export function assessWeeklyMendanSchedule(
-  record: Pick<WeeklyFollowupRecord, 'lastMendanDate' | 'nextMendanDate' | 'reactionStatus'>,
+  record: Pick<
+    WeeklyFollowupRecord,
+    'lastMendanDate' | 'nextMendanDate' | 'joinDate' | 'reactionStatus'
+  >,
   todayYmd = getJstTodayYmd()
 ): WeeklyMendanScheduleAssessment {
   const lastYmd = normalizeFlexibleDateToYmd(record.lastMendanDate) || '';
+  const explicitNextYmd = normalizeFlexibleDateToYmd(record.nextMendanDate) || '';
+  const joinYmd = normalizeFlexibleDateToYmd(record.joinDate) || '';
+  const isSuggestedFromJoin = Boolean(!lastYmd && !explicitNextYmd && joinYmd);
   const nextYmd =
-    normalizeFlexibleDateToYmd(record.nextMendanDate) ||
-    (lastYmd ? addMonthsToYmd(lastYmd, 3) : '');
+    explicitNextYmd ||
+    (lastYmd ? addMonthsToYmd(lastYmd, 3) : joinYmd ? addMonthsToYmd(joinYmd, 3) : '');
 
-  if (!nextYmd || record.reactionStatus === 'resigning_excluded' || record.reactionStatus === 'self_support_switched') {
+  if (
+    !nextYmd ||
+    record.reactionStatus === 'resigning_excluded' ||
+    record.reactionStatus === 'self_support_switched'
+  ) {
     return {
       hasCompletedMendan: Boolean(lastYmd),
+      isSuggestedFromJoin: false,
       lastMendanDate: lastYmd,
       nextMendanDate: nextYmd,
       daysUntilNext: null,
@@ -671,19 +779,25 @@ export function assessWeeklyMendanSchedule(
     const over = Math.abs(daysUntilNext);
     return {
       hasCompletedMendan: Boolean(lastYmd),
+      isSuggestedFromJoin,
       lastMendanDate: lastYmd,
       nextMendanDate: nextYmd,
       daysUntilNext,
       isDueSoonOrOverdue: true,
       isOverdue: true,
-      badgeJa: `🔴 定期面談 期限超過 (+${over}日 · 予定 ${nextYmd})`,
-      badgeVi: `🔴 Quá hạn Mendan định kỳ (+${over} ngày · Hẹn ${nextYmd})`,
+      badgeJa: isSuggestedFromJoin
+        ? `🔴 初回定期面談 超過 (+${over}日 · 入社+3ヶ月目安 ${nextYmd})`
+        : `🔴 定期面談 期限超過 (+${over}日 · 予定 ${nextYmd})`,
+      badgeVi: isSuggestedFromJoin
+        ? `🔴 Quá hạn Mendan lần đầu (+${over} ngày · Gợi ý ${nextYmd})`
+        : `🔴 Quá hạn Mendan định kỳ (+${over} ngày · Hẹn ${nextYmd})`,
       tone: 'rose',
     };
   }
   if (daysUntilNext <= 14) {
     return {
       hasCompletedMendan: Boolean(lastYmd),
+      isSuggestedFromJoin,
       lastMendanDate: lastYmd,
       nextMendanDate: nextYmd,
       daysUntilNext,
@@ -691,11 +805,19 @@ export function assessWeeklyMendanSchedule(
       isOverdue: false,
       badgeJa:
         daysUntilNext === 0
-          ? `🟠 本日 定期面談予定 (${nextYmd})`
+          ? isSuggestedFromJoin
+            ? `🟠 本日 初回面談予定 (入社+3ヶ月: ${nextYmd})`
+            : `🟠 本日 定期面談予定 (${nextYmd})`
+          : isSuggestedFromJoin
+          ? `🟠 初回面談目安まで 残${daysUntilNext}日 (${nextYmd})`
           : `🟠 次回面談まで 残${daysUntilNext}日 (${nextYmd})`,
       badgeVi:
         daysUntilNext === 0
-          ? `🟠 Đến hẹn Mendan hôm nay (${nextYmd})`
+          ? isSuggestedFromJoin
+            ? `🟠 Đến hẹn Mendan lần đầu hôm nay (${nextYmd})`
+            : `🟠 Đến hẹn Mendan hôm nay (${nextYmd})`
+          : isSuggestedFromJoin
+          ? `🟠 Còn ${daysUntilNext} ngày tới Mendan đầu (${nextYmd})`
           : `🟠 Còn ${daysUntilNext} ngày tới Mendan (${nextYmd})`,
       tone: 'amber',
     };
@@ -703,13 +825,18 @@ export function assessWeeklyMendanSchedule(
 
   return {
     hasCompletedMendan: Boolean(lastYmd),
+    isSuggestedFromJoin,
     lastMendanDate: lastYmd,
     nextMendanDate: nextYmd,
     daysUntilNext,
     isDueSoonOrOverdue: false,
     isOverdue: false,
-    badgeJa: `🟢 次回面談予測: ${nextYmd}（残${daysUntilNext}日）`,
-    badgeVi: `🟢 Dự kiến Mendan sau: ${nextYmd} (Còn ${daysUntilNext} ngày)`,
+    badgeJa: isSuggestedFromJoin
+      ? `🟢 初回面談目安(入社+3ヶ月): ${nextYmd}（残${daysUntilNext}日）`
+      : `🟢 次回面談予測: ${nextYmd}（残${daysUntilNext}日）`,
+    badgeVi: isSuggestedFromJoin
+      ? `🟢 Gợi ý Mendan đầu (+3T vào cty): ${nextYmd} (Còn ${daysUntilNext} ngày)`
+      : `🟢 Dự kiến Mendan sau: ${nextYmd} (Còn ${daysUntilNext} ngày)`,
     tone: 'emerald',
   };
 }
@@ -942,6 +1069,9 @@ export function buildWeeklyFollowupRecordsFromMatrix(
     gender: findCol((h) => /性別|giớitính|gender/.test(h)),
     birthDate: findCol((h) => /生年月日|ngàysinh|dob|birth/.test(h)),
     birthYear: findCol((h) => /^生年|nămsinh|birthyear/.test(h)),
+    joinDate: findCol((h) =>
+      /入社予定日|入社日|ngàynhậpcôngty|ngàyvàocôngty|joindate|entrydate/.test(h)
+    ),
     companyName: findCol((h) =>
       /所属機関|企業名|会社名|受入企業|受入機関|所属企業|勤務先会社|company/.test(h)
     ),
@@ -978,6 +1108,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
     let gender = '';
     let birthDate = '';
     let birthYearRaw = '';
+    let joinDateRaw = '';
     let companyName = '';
     let workplaceName = '';
     let industry = '';
@@ -1008,6 +1139,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       gender = get(colMap.gender);
       birthDate = get(colMap.birthDate);
       birthYearRaw = get(colMap.birthYear);
+      joinDateRaw = get(colMap.joinDate);
       companyName = get(colMap.companyName);
       workplaceName = get(colMap.workplaceName);
       industry = get(colMap.industry);
@@ -1025,6 +1157,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
 
     const lastYmd = normalizeFlexibleDateToYmd(lastContactRaw);
     const parsedYear = parseBirthYearFromFlexibleInput(birthYearRaw, birthDate);
+    const parsedJoinDate = normalizeFlexibleDateToYmd(joinDateRaw);
     const draft: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
       id: `wf_${Date.now()}_${r}_${Math.random().toString(36).slice(2, 7)}`,
       managementCode,
@@ -1033,6 +1166,7 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       gender,
       birthDate,
       birthYear: parsedYear,
+      joinDate: parsedJoinDate,
       address,
       residenceCardNumber,
       visaStatus: '特定技能1号',
@@ -1067,6 +1201,9 @@ export function buildWeeklyFollowupRecordsFromMatrix(
       }
       if (!draft.birthYear) {
         draft.birthYear = parseBirthYearFromFlexibleInput(undefined, linked.birthDate || draft.birthDate);
+      }
+      if (!draft.joinDate && linked.expectedJoinDate) {
+        draft.joinDate = normalizeFlexibleDateToYmd(linked.expectedJoinDate);
       }
       if (!draft.visaExpiry && linked.visaExpiry) {
         draft.visaExpiry = normalizeFlexibleDateToYmd(linked.visaExpiry);
@@ -1261,6 +1398,7 @@ export function mergeImportedWeeklyFollowupsPreservingExisting(
           cur.birthYear ||
           inc.birthYear ||
           parseBirthYearFromFlexibleInput(undefined, linked?.birthDate),
+        joinDate: cur.joinDate || inc.joinDate || normalizeFlexibleDateToYmd(linked?.expectedJoinDate),
         address: cur.address || inc.address || linked?.address,
         residenceCardNumber:
           cur.residenceCardNumber || inc.residenceCardNumber || linked?.residenceCardNumber,
@@ -2083,6 +2221,7 @@ export function upsertCandidateIntoWeeklyFollowups(
       gender: cur.gender || candidate.gender || '',
       birthDate: cur.birthDate || birthDateYmd,
       birthYear: cur.birthYear || birthYear,
+      joinDate: cur.joinDate || normalizeFlexibleDateToYmd(candidate.expectedJoinDate) || '',
       residenceCardNumber: cur.residenceCardNumber || candCard,
       visaStatus: cur.visaStatus || candidate.visaStatus || '特定技能1号',
       visaExpiry: cur.visaExpiry || normalizeFlexibleDateToYmd(candidate.visaExpiry) || '',
@@ -2107,6 +2246,7 @@ export function upsertCandidateIntoWeeklyFollowups(
     gender: candidate.gender || '',
     birthDate: birthDateYmd,
     birthYear,
+    joinDate: normalizeFlexibleDateToYmd(candidate.expectedJoinDate) || '',
     address: candidate.address || '',
     residenceCardNumber: candCard,
     visaStatus: candidate.visaStatus || '特定技能1号',
@@ -2161,8 +2301,16 @@ export function convertWeeklyFollowupToResignation(
     ? normalizeResignationNationality(record.nationality)
     : '国籍不明';
 
+  const cleanJoinDate = normalizeFlexibleDateToYmd(record.joinDate) || '';
+  const tenureMonths = calculateTenureMonthsBetweenYmd(
+    cleanJoinDate,
+    cleanLastWorkDate || cleanResigDate
+  );
+
   const noteParts = [
     record.workplaceName ? `配属店舗: ${record.workplaceName}` : '',
+    cleanJoinDate ? `入社日: ${cleanJoinDate}` : '',
+    tenureMonths !== undefined ? `勤続月数: ${tenureMonths}ヶ月` : '',
     cleanLastWorkDate ? `最終出社日: ${cleanLastWorkDate}` : '',
     paidLeaveDays !== undefined ? `有給休暇消化: ${paidLeaveDays}日` : '',
     cleanDormMoveOutDate ? `寮退去日: ${cleanDormMoveOutDate}` : '',
@@ -2187,7 +2335,9 @@ export function convertWeeklyFollowupToResignation(
     nationality,
     previousCompany: record.companyName || '',
     birthDate: record.birthDate || '',
+    joinDate: cleanJoinDate || undefined,
     lastWorkDate: cleanLastWorkDate || undefined,
+    tenureMonths,
     paidLeaveDays,
     resignationDate: cleanResigDate,
     dormitoryMoveOutDate: cleanDormMoveOutDate || undefined,
@@ -2308,6 +2458,7 @@ export function exportWeeklyFollowupsToExcel(records: WeeklyFollowupRecord[]): v
       国籍: r.nationality || '',
       受入企業: r.companyName || '',
       配属店舗: r.workplaceName || '',
+      入社日: r.joinDate || '',
       連絡曜日: r.weekdaySchedule,
       今週のステータス: assessment.badgeVi,
       ビザ更新ステータス: WEEKLY_VISA_STAGE_META[visaInfo.stage].labelJa,
@@ -2334,6 +2485,7 @@ export function exportWeeklyFollowupsToExcel(records: WeeklyFollowupRecord[]): v
     { wch: 14 }, // 国籍
     { wch: 26 }, // 受入企業
     { wch: 20 }, // 配属店舗
+    { wch: 13 }, // 入社日
     { wch: 10 }, // 連絡曜日
     { wch: 44 }, // 今週のステータス
     { wch: 30 }, // ビザ更新ステータス

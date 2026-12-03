@@ -283,6 +283,7 @@ export interface ResignationRecord {
   birthDate?: string; // YYYY-MM-DD (生年月日)
   joinDate?: string; // YYYY-MM-DD (入社日)
   lastWorkDate?: string; // YYYY-MM-DD (最終出社日)
+  tenureMonths?: number; // 勤続月数（入社日〜最終出社日/退職日）
   paidLeaveDays?: number; // 有給休暇残日数
   resignationDate: string; // YYYY-MM-DD (有給消化後の正式退職日)
   dormitoryMoveOutDate?: string; // YYYY-MM-DD (寮退去日)
@@ -558,6 +559,7 @@ export interface WeeklyFollowupRecord {
   gender?: string;
   birthDate?: string;
   birthYear?: number;
+  joinDate?: string; // YYYY-MM-DD (入社日 / 入社予定日)
   address?: string;
   residenceCardNumber?: string;
   visaStatus?: string;

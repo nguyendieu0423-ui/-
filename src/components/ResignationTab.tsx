@@ -95,6 +95,7 @@ import {
   formatFriendlyAiError,
 } from '../utils/crmHelpers';
 import { isValidGoogleCalendarUrl } from '../utils/calendarHelpers';
+import { calculateTenureMonthsBetweenYmd } from '../utils/weeklyFollowupHelpers';
 import { getResignationDisplayName, type UiLang } from '../i18n/crmTranslations';
 
 interface ResignationTabProps {
@@ -1667,35 +1668,81 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           {rec.resignationReasonCode || DEFAULT_NYUKAN_REASON_CODE}
                         </span>
                       </div>
-                      {(rec.lastWorkDate || rec.paidLeaveDays || rec.dormitoryMoveOutDate) && (
-                        <div className="sm:col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px]">
-                          {rec.lastWorkDate && (
-                            <span className="font-mono tabular-nums">
-                              <strong className="text-[#475569]">
-                                {lang === 'jp' ? '最終出社:' : 'Làm cuối:'}
-                              </strong>{' '}
-                              {rec.lastWorkDate}
-                            </span>
-                          )}
-                          {typeof rec.paidLeaveDays === 'number' && (
-                            <span className="font-mono tabular-nums">
-                              <strong className="text-[#475569]">
-                                {lang === 'jp' ? '有給残:' : 'Yukyu:'}
-                              </strong>{' '}
-                              {rec.paidLeaveDays}
-                              {lang === 'jp' ? '日' : ' ngày'}
-                            </span>
-                          )}
-                          {rec.dormitoryMoveOutDate && (
-                            <span className="font-mono tabular-nums">
-                              <strong className="text-[#475569]">
-                                {lang === 'jp' ? '寮退去:' : 'Ra KTX:'}
-                              </strong>{' '}
-                              {rec.dormitoryMoveOutDate}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const resolvedTenureMonths =
+                          rec.joinDate
+                            ? calculateTenureMonthsBetweenYmd(
+                                rec.joinDate,
+                                rec.lastWorkDate || rec.resignationDate
+                              ) ?? rec.tenureMonths
+                            : rec.tenureMonths;
+                        if (
+                          !rec.joinDate &&
+                          resolvedTenureMonths === undefined &&
+                          !rec.lastWorkDate &&
+                          typeof rec.paidLeaveDays !== 'number' &&
+                          !rec.dormitoryMoveOutDate
+                        ) {
+                          return null;
+                        }
+                        return (
+                          <div className="sm:col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px]">
+                            {rec.joinDate && (
+                              <span className="font-mono tabular-nums">
+                                <strong className="text-[#475569]">
+                                  {lang === 'jp' ? '入社日:' : 'Ngày vào cty:'}
+                                </strong>{' '}
+                                {rec.joinDate}
+                              </span>
+                            )}
+                            {typeof resolvedTenureMonths === 'number' && (
+                              <span
+                                className={`font-mono font-semibold tabular-nums ${
+                                  resolvedTenureMonths < 6
+                                    ? 'text-rose-700'
+                                    : 'text-[#0F172A]'
+                                }`}
+                              >
+                                <strong className="text-[#475569]">
+                                  {lang === 'jp' ? '勤続:' : 'Thâm niên:'}
+                                </strong>{' '}
+                                {resolvedTenureMonths}
+                                {lang === 'jp' ? 'ヶ月' : ' tháng'}
+                                {resolvedTenureMonths < 6
+                                  ? lang === 'jp'
+                                    ? ' (6ヶ月未満早期)'
+                                    : ' (<6 tháng)'
+                                  : ''}
+                              </span>
+                            )}
+                            {rec.lastWorkDate && (
+                              <span className="font-mono tabular-nums">
+                                <strong className="text-[#475569]">
+                                  {lang === 'jp' ? '最終出社:' : 'Làm cuối:'}
+                                </strong>{' '}
+                                {rec.lastWorkDate}
+                              </span>
+                            )}
+                            {typeof rec.paidLeaveDays === 'number' && (
+                              <span className="font-mono tabular-nums">
+                                <strong className="text-[#475569]">
+                                  {lang === 'jp' ? '有給残:' : 'Yukyu:'}
+                                </strong>{' '}
+                                {rec.paidLeaveDays}
+                                {lang === 'jp' ? '日' : ' ngày'}
+                              </span>
+                            )}
+                            {rec.dormitoryMoveOutDate && (
+                              <span className="font-mono tabular-nums">
+                                <strong className="text-[#475569]">
+                                  {lang === 'jp' ? '寮退去:' : 'Ra KTX:'}
+                                </strong>{' '}
+                                {rec.dormitoryMoveOutDate}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
                         <span className="text-[#64748B]">
                           {lang === 'jp' ? '離職理由分析:' : 'Phân loại lý do nghỉ:'}

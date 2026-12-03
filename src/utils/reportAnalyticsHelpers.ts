@@ -582,16 +582,18 @@ export function evaluateCompanyTurnoverRanking(params: {
     bucket.reasonCounts[reasonCat] += 1;
 
     const joinYmd = normalizeFlexibleDateToYmd(r.joinDate);
-    const resigYmd = normalizeFlexibleDateToYmd(r.resignationDate);
-    if (joinYmd && resigYmd) {
+    const endYmd =
+      normalizeFlexibleDateToYmd(r.lastWorkDate) || normalizeFlexibleDateToYmd(r.resignationDate);
+    if (joinYmd && endYmd) {
       const [jy, jm, jd] = joinYmd.split('-').map(Number);
-      const [ry, rm, rd] = resigYmd.split('-').map(Number);
-      const diffDays = Math.round(
-        (Date.UTC(ry, rm - 1, rd) - Date.UTC(jy, jm - 1, jd)) / 86400000
-      );
-      if (diffDays >= 0 && diffDays <= 183) {
+      const [ey, em, ed] = endYmd.split('-').map(Number);
+      let months = (ey - jy) * 12 + (em - jm);
+      if (ed < jd) months -= 1;
+      if (months >= 0 && months < 6) {
         bucket.earlyCount += 1;
       }
+    } else if (typeof r.tenureMonths === 'number' && r.tenureMonths >= 0 && r.tenureMonths < 6) {
+      bucket.earlyCount += 1;
     }
   }
 
