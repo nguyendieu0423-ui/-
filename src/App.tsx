@@ -169,6 +169,8 @@ import {
   recognizeCandidateImageWithTesseract,
   sanitizeJobDescriptionForCandidate,
   sanitizeOvertimeHoursText,
+  buildCandidateIndustryFilterOptions,
+  extractNormalizedCandidateIndustries,
   splitDesiredIndustriesSafely,
   stripKyujinPdfNoise,
 } from './utils/crmHelpers';
@@ -4760,16 +4762,39 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     }));
   }, []);
 
+  const activeTabCandidates = useMemo(() => {
+    if (activeTab === 'personal') return personalCandidates;
+    if (activeTab === 'company') return companyCandidates;
+    if (activeTab === 'line') return lineCandidates;
+    if (activeTab === 'ptChannel') return ptChannelCandidates;
+    if (activeTab === 'other') return otherCandidates;
+    if (activeTab === 'school') return schoolCandidates;
+    if (activeTab === 'mendan') return mendanPeopleSorted;
+    if (activeTab === 'proposed') return allProposedPeople;
+    return allPeopleCombined;
+  }, [
+    activeTab,
+    personalCandidates,
+    companyCandidates,
+    lineCandidates,
+    ptChannelCandidates,
+    otherCandidates,
+    schoolCandidates,
+    mendanPeopleSorted,
+    allProposedPeople,
+    allPeopleCombined,
+  ]);
+
   const industryFilterOptions = useMemo(() => {
-    const set = new Set<string>();
-    allPeopleCombined.forEach((p) => {
-      const val = String(p.desiredIndustry || '').trim();
-      if (val && val !== '未設定' && val !== 'Chưa rõ') {
-        splitDesiredIndustriesSafely(val).forEach((part) => set.add(part));
-      }
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [allPeopleCombined]);
+    const options = buildCandidateIndustryFilterOptions(activeTabCandidates);
+    if (
+      industryFilter !== 'all' &&
+      !options.some((opt) => opt.value.toLowerCase() === industryFilter.toLowerCase())
+    ) {
+      return [...options, { value: industryFilter, count: 0, label: `${industryFilter} (0)` }];
+    }
+    return options;
+  }, [activeTabCandidates, industryFilter]);
 
   const nationalityFilterOptions = useMemo(() => {
     const set = new Set<string>();
@@ -4794,26 +4819,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   }, [allPeopleCombined]);
 
   const filteredCandidates = useMemo(() => {
-    let baseList: Candidate[] = [];
-    if (activeTab === 'personal') {
-      baseList = personalCandidates;
-    } else if (activeTab === 'company') {
-      baseList = companyCandidates;
-    } else if (activeTab === 'line') {
-      baseList = lineCandidates;
-    } else if (activeTab === 'ptChannel') {
-      baseList = ptChannelCandidates;
-    } else if (activeTab === 'other') {
-      baseList = otherCandidates;
-    } else if (activeTab === 'school') {
-      baseList = schoolCandidates;
-    } else if (activeTab === 'mendan') {
-      baseList = mendanPeopleSorted;
-    } else if (activeTab === 'proposed') {
-      baseList = allProposedPeople;
-    } else {
-      baseList = allPeopleCombined;
-    }
+    const baseList: Candidate[] = activeTabCandidates;
 
     const q = debouncedSearchQuery.trim().toLowerCase();
     const qNoHash = q.replace(/^#+/, '').trim();
@@ -4894,11 +4900,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       }
 
       if (industryFilter !== 'all') {
-        const pIndParts = splitDesiredIndustriesSafely(p.desiredIndustry || '');
-        const pInd = String(p.desiredIndustry || '').toLowerCase();
+        const normalizedIndustries = extractNormalizedCandidateIndustries(p.desiredIndustry || '');
         if (
-          !pIndParts.some((s) => s.toLowerCase() === industryFilter.toLowerCase()) &&
-          !pInd.includes(industryFilter.toLowerCase())
+          !normalizedIndustries.some(
+            (ind) => ind.toLowerCase() === industryFilter.toLowerCase()
+          )
         ) {
           return false;
         }
@@ -4985,17 +4991,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     return result;
   }, [
     activeTab,
+    activeTabCandidates,
     candidates,
-    personalCandidates,
-    companyCandidates,
-    lineCandidates,
-    ptChannelCandidates,
-    otherCandidates,
-    schoolCandidates,
-    allPeopleCombined,
     schoolStudents,
-    mendanPeopleSorted,
-    allProposedPeople,
     debouncedSearchQuery,
     statusFilter,
     industryFilter,
@@ -8873,12 +8871,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     <select
                       value={industryFilter}
                       onChange={(e) => setIndustryFilter(e.target.value)}
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-[#0F172A] focus:border-[#16A34A] focus:outline-none max-w-[200px]"
+                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-[#0F172A] focus:border-[#16A34A] focus:outline-none max-w-[240px]"
                     >
                       <option value="all">{t.allIndustries}</option>
-                      {industryFilterOptions.map((ind) => (
-                        <option key={ind} value={ind}>
-                          {ind}
+                      {industryFilterOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
                         </option>
                       ))}
                     </select>

@@ -9495,15 +9495,36 @@ export const exportRirekishoToExcelFile = (draft: RirekishoDraft): string => {
   return fileName;
 };
 
+const COMPOUND_INDUSTRY_DOT_TERMS = [
+  '素形材・産業機械・電気電子情報関連製造業',
+  '造船・舶用工業',
+  '物流・倉庫',
+  'コンビニ・小売（アルバイト）',
+  'コンビニ・小売',
+  '建築・土木',
+  '建設・土木',
+];
+
 export const splitDesiredIndustriesSafely = (raw = ''): string[] => {
-  const s = String(raw || '').trim();
-  if (!s) return [];
+  const original = String(raw || '').trim();
+  if (!original) return [];
+
+  let masked = original;
+  const restoredMap: Array<{ placeholder: string; value: string }> = [];
+  COMPOUND_INDUSTRY_DOT_TERMS.forEach((term, idx) => {
+    if (masked.includes(term)) {
+      const placeholder = `__CMP_IND_${idx}__`;
+      masked = masked.split(term).join(placeholder);
+      restoredMap.push({ placeholder, value: term });
+    }
+  });
+
   const tokens: string[] = [];
   let buf = '';
   let depth = 0;
 
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s[i];
+  for (let i = 0; i < masked.length; i += 1) {
+    const ch = masked[i];
     if (ch === '(' || ch === '（' || ch === '[' || ch === '【') {
       depth += 1;
       buf += ch;
@@ -9514,7 +9535,23 @@ export const splitDesiredIndustriesSafely = (raw = ''): string[] => {
       buf += ch;
       continue;
     }
-    if (depth === 0 && (ch === '/' || ch === '・' || ch === '、' || ch === ',' || ch === '，')) {
+    if (
+      depth === 0 &&
+      (ch === '/' ||
+        ch === '／' ||
+        ch === '・' ||
+        ch === '、' ||
+        ch === ',' ||
+        ch === '，' ||
+        ch === ';' ||
+        ch === '；' ||
+        ch === '+' ||
+        ch === '＋' ||
+        ch === '&' ||
+        ch === '＆' ||
+        ch === '\n' ||
+        ch === '\r')
+    ) {
       const piece = buf.trim();
       if (piece) tokens.push(piece);
       buf = '';
@@ -9525,16 +9562,201 @@ export const splitDesiredIndustriesSafely = (raw = ''): string[] => {
   const last = buf.trim();
   if (last) tokens.push(last);
 
-  return tokens
-    .map((t) => t.replace(/\s+/g, ' ').trim())
-    .filter((t) => {
-      if (!t || t === '要確認' || t === '不明' || t === '未定') return false;
-      // Reject orphan parenthesis fragments like "ホール等）" or "アルバイト（飲食"
-      const openCount = (t.match(/[（(\[【]/g) || []).length;
-      const closeCount = (t.match(/[）)\]】]/g) || []).length;
-      if (openCount !== closeCount) return false;
-      return true;
-    });
+  const expanded: string[] = [];
+  tokens.forEach((rawToken) => {
+    let restored = rawToken;
+    for (const item of restoredMap) {
+      restored = restored.split(item.placeholder).join(item.value);
+    }
+    const clean = restored.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    // Also split explicit conjunctions outside parentheses e.g. "宿泊 hoặc 食品製造" / "宿泊と外食"
+    const conjParts = clean
+      .split(/\s+(?:hoặc|và|and|or|と|および|または)\s+/i)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    expanded.push(...conjParts);
+  });
+
+  return expanded.filter((t) => {
+    if (!t || t === '要確認' || t === '不明' || t === '未定') return false;
+    // Reject orphan parenthesis fragments like "ホール等）" or "アルバイト（飲食"
+    const openCount = (t.match(/[（(\[【]/g) || []).length;
+    const closeCount = (t.match(/[）)\]】]/g) || []).length;
+    if (openCount !== closeCount) return false;
+    return true;
+  });
+};
+
+const INDUSTRY_PLACEHOLDER_RE =
+  /^(?:未設定|未入力|未定|不明|要確認|なし|無|chưa\s*rõ|chưa\s*chọn|選択してください|-+|—+|n\/a|null|undefined)$/i;
+
+function matchCanonicalIndustryCore(token: string): string | null {
+  const s = token.replace(/^[・\-*•●○\d+.、\s]+/, '').trim();
+  if (!s || INDUSTRY_PLACEHOLDER_RE.test(s)) return null;
+
+  if (/素形材|産業機械|電気電子|電気・電子|情報関連製造/i.test(s)) {
+    return '素形材・産業機械・電気電子情報関連製造業';
+  }
+  if (/造船|舶用/i.test(s)) {
+    return '造船・舶用工業';
+  }
+  if (
+    /飲食料品|食品製造|食品加工|食品工場|弁当製造|惣菜製造|製菓|精肉加工|chế\s*biến\s*thực\s*phẩm|food\s*(?:processing|manufacturing)/i.test(
+      s
+    ) ||
+    /^(?:食品|飲料製造|bento|thực\s*phẩm)$/i.test(s)
+  ) {
+    return '飲食料品製造業';
+  }
+  if (
+    /物流\s*[・\/]?\s*倉庫|物流倉庫|ロジスティクス|倉庫内作業|倉庫作業|ピッキング|仕分け|logistics|kho\s*(?:vận|bãi)|nhà\s*kho/i.test(
+      s
+    ) ||
+    /^(?:物流|倉庫|梱包)$/i.test(s)
+  ) {
+    return '物流・倉庫';
+  }
+  if (
+    /自動車整備|整備士|車整備|自動車修理|板金塗装|bảo\s*dưỡng\s*(?:ô\s*tô|xe)|sửa\s*xe/i.test(
+      s
+    )
+  ) {
+    return '自動車整備';
+  }
+  if (
+    /自動車運送|運送業?|トラック(?:運転手|ドライバー)?|ドライバー|配送|宅配|バス運転手|タクシー|陸運|vận\s*tải|lái\s*xe|tài\s*xế/i.test(
+      s
+    )
+  ) {
+    return '自動車運送業';
+  }
+  if (
+    /外食業?|飲食店|レストラン|居酒屋|カフェ|調理補助|キッチン|ホール|nhà\s*hàng|quán\s*ăn|ẩm\s*thực/i.test(
+      s
+    ) ||
+    /^(?:飲食|接客)$/i.test(s)
+  ) {
+    return '外食業';
+  }
+  if (
+    /介護|特養|特別養護|デイサービス|グループホーム|有料老人|老健|訪問介護|初任者研修|kaigo|điều\s*dưỡng|hộ\s*lý/i.test(
+      s
+    )
+  ) {
+    return '介護';
+  }
+  if (
+    /宿泊|ホテル|旅館|フロント|ベッドメイク|客室清掃|khách\s*sạn|lưu\s*trú/i.test(
+      s
+    )
+  ) {
+    return '宿泊';
+  }
+  if (
+    /ビルクリーニング|ビルメン|建物清掃|ビル清掃|清掃|vệ\s*sinh(?:\s*tòa\s*nhà)?|building\s*clean(?:ing)?/i.test(
+      s
+    )
+  ) {
+    return 'ビルクリーニング';
+  }
+  if (
+    /建設業?|建築|土木|足場|とび|型枠|鉄筋|内装|配管|電気工事|xây\s*dựng/i.test(
+      s
+    )
+  ) {
+    return '建設';
+  }
+  if (/農業|農作業|耕種|畜産|酪農|施設園芸|nông\s*nghiệp/i.test(s)) {
+    return '農業';
+  }
+  if (/漁業|養殖|水産養殖|ngư\s*nghiệp/i.test(s)) {
+    return '漁業';
+  }
+  if (/航空|グランドハンドリング|空港地上支援|航空機整備/i.test(s)) {
+    return '航空';
+  }
+  if (/リネンサプライ|リネン/i.test(s)) {
+    return 'リネンサプライ';
+  }
+  return null;
+}
+
+export const normalizeCandidateIndustryToken = (rawToken = ''): string => {
+  const s = String(rawToken || '')
+    .replace(/^[・\-*•●○\d+.、\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || INDUSTRY_PLACEHOLDER_RE.test(s)) return '';
+
+  const canonical = matchCanonicalIndustryCore(s);
+  if (canonical) return canonical;
+
+  // Compact whitespace variant check (e.g. "食品 製造" -> "食品製造" -> "飲食料品製造業")
+  const compact = s.replace(/\s+/g, '');
+  if (compact !== s) {
+    const compactCanonical = matchCanonicalIndustryCore(compact);
+    if (compactCanonical) return compactCanonical;
+  }
+
+  return s;
+};
+
+export const extractNormalizedCandidateIndustries = (raw = ''): string[] => {
+  const parts = splitDesiredIndustriesSafely(raw);
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  for (const part of parts) {
+    // If part has spaces (e.g. "宿泊 食品製造") where each piece is a recognized industry (e.g. >=2 distinct canonical fields), expand cleanly
+    const spaceChunks = part.split(/[\s\u3000]+/).filter(Boolean);
+    if (spaceChunks.length >= 2) {
+      const chunkCanonicals = spaceChunks.map((chunk) => matchCanonicalIndustryCore(chunk));
+      const distinctChunkCanonicals = new Set(chunkCanonicals.filter(Boolean));
+      if (chunkCanonicals.every((c) => Boolean(c)) && distinctChunkCanonicals.size >= 2) {
+        for (const c of chunkCanonicals) {
+          if (c && !seen.has(c)) {
+            seen.add(c);
+            out.push(c);
+          }
+        }
+        continue;
+      }
+    }
+
+    const normalized = normalizeCandidateIndustryToken(part);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+
+  return out;
+};
+
+export interface CandidateIndustryFilterOption {
+  value: string;
+  count: number;
+  label: string;
+}
+
+export const buildCandidateIndustryFilterOptions = (
+  candidates: Array<{ desiredIndustry?: string }>
+): CandidateIndustryFilterOption[] => {
+  const counts = new Map<string, number>();
+  for (const cand of candidates) {
+    const industries = extractNormalizedCandidateIndustries(cand.desiredIndustry || '');
+    for (const ind of industries) {
+      counts.set(ind, (counts.get(ind) || 0) + 1);
+    }
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja'))
+    .map(([value, count]) => ({
+      value,
+      count,
+      label: `${value} (${count})`,
+    }));
 };
 
 export const isCleanProposedCompanyOption = (raw = ''): boolean => {
