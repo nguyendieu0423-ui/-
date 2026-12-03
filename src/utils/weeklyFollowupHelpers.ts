@@ -8,6 +8,8 @@ import type {
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
   WeeklyFollowupWeekday,
+  WeeklyVisaRenewalLogEntry,
+  WeeklyVisaRenewalStage,
 } from '../types/crm';
 import {
   addDaysToYmd,
@@ -73,6 +75,61 @@ export const WEEKLY_REACTION_META: Record<
     labelVi: '🏢 Chuyển tự shien (Kết thúc ủy thác)',
     badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
     icon: '🏢',
+  },
+};
+
+export const WEEKLY_VISA_STAGE_OPTIONS: WeeklyVisaRenewalStage[] = [
+  'normal',
+  'intent_confirming',
+  'preparing_docs',
+  'nyukan_applying',
+  'renewed_completed',
+];
+
+export const WEEKLY_VISA_STAGE_META: Record<
+  WeeklyVisaRenewalStage,
+  {
+    labelJa: string;
+    labelVi: string;
+    shortJa: string;
+    shortVi: string;
+    badgeClass: string;
+  }
+> = {
+  normal: {
+    labelJa: '🟢 通常（有効期間十分）',
+    labelVi: '🟢 Bình thường (Còn hạn > 120 ngày)',
+    shortJa: '🟢 通常',
+    shortVi: '🟢 Bình thường',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  },
+  intent_confirming: {
+    labelJa: '🟠 更新意向確認中（90〜120日以内・継続意向確認）',
+    labelVi: '🟠 Hỏi ý định gia hạn (Hết hạn ≤120 ngày)',
+    shortJa: '🟠 意向確認中',
+    shortVi: '🟠 Chưa hỏi ý định',
+    badgeClass: 'border-amber-300 bg-amber-50 text-amber-800',
+  },
+  preparing_docs: {
+    labelJa: '📝 書類準備中（更新確定・書類収集）',
+    labelVi: '📝 Đang chuẩn bị hồ sơ gia hạn',
+    shortJa: '📝 書類準備中',
+    shortVi: '📝 Chuẩn bị hồ sơ',
+    badgeClass: 'border-violet-300 bg-violet-50 text-violet-800',
+  },
+  nyukan_applying: {
+    labelJa: '🛂 入管申請中（結果待ち）',
+    labelVi: '🛂 Đã nộp Nyukan (Đang chờ kết quả)',
+    shortJa: '🛂 入管申請中',
+    shortVi: '🛂 Đang xin (申請中)',
+    badgeClass: 'border-sky-300 bg-sky-50 text-sky-800',
+  },
+  renewed_completed: {
+    labelJa: '🎉 更新完了・新カード受領済',
+    labelVi: '🎉 Đã xin xong & Nhận thẻ mới',
+    shortJa: '🎉 更新完了',
+    shortVi: '🎉 Đã xong Visa mới',
+    badgeClass: 'border-teal-300 bg-teal-50 text-teal-800',
   },
 };
 
@@ -210,6 +267,8 @@ export function normalizeWeeklyFollowupDates(
   const supportEndLegalDeadline = supportEndDate
     ? addDaysToYmd(supportEndDate, 14)
     : normalizeFlexibleDateToYmd(record.supportEndLegalDeadline) || '';
+  const visaAppliedDate = normalizeFlexibleDateToYmd(record.visaAppliedDate) || '';
+  const visaRenewedAt = normalizeFlexibleDateToYmd(record.visaRenewedAt) || '';
 
   return {
     ...record,
@@ -218,6 +277,11 @@ export function normalizeWeeklyFollowupDates(
     birthDate,
     birthYear,
     visaExpiry,
+    visaAppliedDate,
+    visaRenewedAt,
+    visaRenewalHistory: Array.isArray(record.visaRenewalHistory)
+      ? record.visaRenewalHistory
+      : [],
     residenceCardNumber,
     weekdaySchedule: normalizeWeeklyWeekday(record.weekdaySchedule),
     contactState,
@@ -1076,71 +1140,292 @@ export function resolveVietnamesePronouns(
   };
 }
 
+export interface WeeklyVisaRenewalResolution {
+  stage: WeeklyVisaRenewalStage;
+  isAutoTriggered: boolean;
+  daysLeft: number | null;
+  visaExpiryYmd: string;
+}
+
+export function resolveWeeklyVisaRenewalStage(
+  record: Pick<
+    WeeklyFollowupRecord,
+    'visaExpiry' | 'visaStatus' | 'memo' | 'visaRenewalStage' | 'visaAppliedDate' | 'visaRenewedAt'
+  >,
+  linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>,
+  todayYmd = getJstTodayYmd()
+): WeeklyVisaRenewalResolution {
+  const visaExpiryYmd =
+    normalizeFlexibleDateToYmd(record.visaExpiry || linkedCandidate?.visaExpiry) || '';
+  const daysLeft = visaExpiryYmd ? diffDaysYmd(todayYmd, visaExpiryYmd) : null;
+
+  const explicit = record.visaRenewalStage;
+  if (
+    explicit === 'intent_confirming' ||
+    explicit === 'preparing_docs' ||
+    explicit === 'nyukan_applying' ||
+    explicit === 'renewed_completed'
+  ) {
+    return {
+      stage: explicit,
+      isAutoTriggered: false,
+      daysLeft,
+      visaExpiryYmd,
+    };
+  }
+
+  const combinedStatusText = `${record.visaStatus || ''} ${record.memo || ''} ${
+    linkedCandidate?.visaStatus || ''
+  }`;
+  const isApplyingByText =
+    Boolean(record.visaAppliedDate) ||
+    /申請中|特例期間|đang\s*(?:gia\s*hạn|xin\s*visa|chờ\s*thẻ|nộp\s*hồ\s*sơ)/i.test(
+      combinedStatusText
+    );
+  if (isApplyingByText) {
+    return {
+      stage: 'nyukan_applying',
+      isAutoTriggered: true,
+      daysLeft,
+      visaExpiryYmd,
+    };
+  }
+
+  if (daysLeft !== null && daysLeft <= 120) {
+    return {
+      stage: 'intent_confirming',
+      isAutoTriggered: true,
+      daysLeft,
+      visaExpiryYmd,
+    };
+  }
+
+  return {
+    stage: 'normal',
+    isAutoTriggered: false,
+    daysLeft,
+    visaExpiryYmd,
+  };
+}
+
+export function applyVisaStageTransition(
+  record: WeeklyFollowupRecord,
+  nextStage: WeeklyVisaRenewalStage,
+  options?: {
+    appliedDate?: string;
+    newExpiry?: string;
+    newResidenceCardNumber?: string;
+    renewedAt?: string;
+    note?: string;
+  }
+): WeeklyFollowupRecord {
+  const nowStamp = getJstNowDateTime();
+  const todayYmd = getJstTodayYmd();
+  const prevExpiry = normalizeFlexibleDateToYmd(record.visaExpiry) || record.visaExpiry || '';
+  const cleanNewExpiry = options?.newExpiry
+    ? normalizeFlexibleDateToYmd(options.newExpiry) || options.newExpiry
+    : '';
+  const cleanApplied = options?.appliedDate
+    ? normalizeFlexibleDateToYmd(options.appliedDate) || options.appliedDate
+    : record.visaAppliedDate || (nextStage === 'nyukan_applying' ? todayYmd : '');
+  const cleanRenewedAt = options?.renewedAt
+    ? normalizeFlexibleDateToYmd(options.renewedAt) || options.renewedAt
+    : nextStage === 'renewed_completed'
+    ? todayYmd
+    : record.visaRenewedAt || '';
+  const cleanCardNo = options?.newResidenceCardNumber
+    ? sanitizeResidenceCardNumber(options.newResidenceCardNumber) || options.newResidenceCardNumber
+    : record.residenceCardNumber;
+
+  let nextVisaStatus = record.visaStatus || '';
+  if (nextStage === 'renewed_completed' && nextVisaStatus) {
+    nextVisaStatus = nextVisaStatus.replace(/[（(]?\s*申請中\s*[）)]?/g, '').trim();
+  } else if (nextStage === 'nyukan_applying' && !/申請中/.test(nextVisaStatus)) {
+    nextVisaStatus = nextVisaStatus ? `${nextVisaStatus}（申請中）` : '特定技能1号（申請中）';
+  }
+
+  const entry: WeeklyVisaRenewalLogEntry = {
+    id: `vr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    updatedAt: nowStamp,
+    stage: nextStage,
+    previousExpiry: prevExpiry || undefined,
+    newExpiry: cleanNewExpiry || undefined,
+    appliedDate: cleanApplied || undefined,
+    note: options?.note || WEEKLY_VISA_STAGE_META[nextStage].labelJa,
+  };
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    visaRenewalStage: nextStage,
+    visaExpiry: cleanNewExpiry || record.visaExpiry,
+    residenceCardNumber: cleanCardNo,
+    visaAppliedDate: cleanApplied,
+    visaRenewedAt: cleanRenewedAt,
+    visaStatus: nextVisaStatus,
+    visaRenewalHistory: [entry, ...(record.visaRenewalHistory || [])].slice(0, 20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function applyScannedResidenceCardToWeeklyRecord(
+  record: WeeklyFollowupRecord,
+  card: {
+    residenceCardNumber?: string;
+    visaExpiry?: string;
+    birthDate?: string;
+    nationality?: string;
+    address?: string;
+    gender?: string;
+  },
+  hasFrontCardImage: boolean,
+  todayYmd = getJstTodayYmd()
+): { updated: WeeklyFollowupRecord; autoCompletedRenewal: boolean } {
+  const prevExpiry = normalizeFlexibleDateToYmd(record.visaExpiry) || '';
+  const scannedExpiry = normalizeFlexibleDateToYmd(card.visaExpiry) || '';
+  const nextBirthDate = normalizeFlexibleDateToYmd(card.birthDate) || record.birthDate;
+  const prevStageInfo = resolveWeeklyVisaRenewalStage(record, undefined, todayYmd);
+  const scannedDaysLeft = scannedExpiry ? diffDaysYmd(todayYmd, scannedExpiry) : null;
+
+  const isExpiryExtended =
+    Boolean(scannedExpiry && prevExpiry && scannedExpiry > prevExpiry) ||
+    Boolean(
+      scannedDaysLeft !== null &&
+        scannedDaysLeft > 120 &&
+        prevStageInfo.stage !== 'normal' &&
+        prevStageInfo.stage !== 'renewed_completed'
+    );
+
+  const shouldAutoCompleteRenewal =
+    isExpiryExtended &&
+    (prevStageInfo.stage === 'intent_confirming' ||
+      prevStageInfo.stage === 'preparing_docs' ||
+      prevStageInfo.stage === 'nyukan_applying' ||
+      (prevStageInfo.daysLeft !== null && prevStageInfo.daysLeft <= 120));
+
+  const baseUpdated: WeeklyFollowupRecord = {
+    ...record,
+    residenceCardNumber:
+      sanitizeResidenceCardNumber(card.residenceCardNumber) || record.residenceCardNumber,
+    visaExpiry: scannedExpiry || record.visaExpiry,
+    birthDate: nextBirthDate,
+    birthYear:
+      parseBirthYearFromFlexibleInput(record.birthYear, nextBirthDate) || record.birthYear,
+    nationality: card.nationality
+      ? normalizeResignationNationality(card.nationality)
+      : record.nationality,
+    address: card.address || record.address,
+    gender: card.gender || record.gender,
+    hasFrontCardImage: hasFrontCardImage || record.hasFrontCardImage,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (shouldAutoCompleteRenewal) {
+    const completed = applyVisaStageTransition(baseUpdated, 'renewed_completed', {
+      newExpiry: scannedExpiry,
+      newResidenceCardNumber: card.residenceCardNumber,
+      renewedAt: todayYmd,
+      note: `在留カード読込により自動更新完了 (${prevExpiry || '未設定'} → ${scannedExpiry})`,
+    });
+    return { updated: completed, autoCompletedRenewal: true };
+  }
+
+  return {
+    updated: normalizeWeeklyFollowupDates(baseUpdated),
+    autoCompletedRenewal: false,
+  };
+}
+
 export interface WeeklyVisaRenewalAlert {
   isAlert: boolean;
   isApplying: boolean;
+  stage: WeeklyVisaRenewalStage;
   daysLeft: number | null;
   visaExpiryYmd: string;
-  tone: 'none' | 'sky' | 'amber' | 'rose';
+  tone: 'none' | 'sky' | 'amber' | 'rose' | 'violet' | 'emerald';
   badgeJa: string;
   badgeVi: string;
 }
 
 export function assessWeeklyVisaRenewalAlert(
-  record: Pick<WeeklyFollowupRecord, 'visaExpiry' | 'visaStatus' | 'memo'>,
+  record: Pick<
+    WeeklyFollowupRecord,
+    'visaExpiry' | 'visaStatus' | 'memo' | 'visaRenewalStage' | 'visaAppliedDate' | 'visaRenewedAt'
+  >,
   linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>,
   todayYmd = getJstTodayYmd()
 ): WeeklyVisaRenewalAlert {
-  const combinedStatusText = `${record.visaStatus || ''} ${record.memo || ''} ${
-    linkedCandidate?.visaStatus || ''
-  }`;
-  const isApplying =
-    /申請中|特例期間|đang\s*(?:gia\s*hạn|xin\s*visa|chờ\s*thẻ|nộp\s*hồ\s*sơ)/i.test(
-      combinedStatusText
-    );
-  const visaExpiryYmd =
-    normalizeFlexibleDateToYmd(record.visaExpiry || linkedCandidate?.visaExpiry) || '';
-  const daysLeft = visaExpiryYmd ? diffDaysYmd(todayYmd, visaExpiryYmd) : null;
+  const resolved = resolveWeeklyVisaRenewalStage(record, linkedCandidate, todayYmd);
+  const { stage, daysLeft, visaExpiryYmd } = resolved;
 
-  if (isApplying) {
+  if (stage === 'renewed_completed') {
     return {
       isAlert: true,
-      isApplying: true,
+      isApplying: false,
+      stage,
       daysLeft,
       visaExpiryYmd,
-      tone: 'sky',
-      badgeJa: `🛂 ビザ申請中リマインド自動追記`,
-      badgeVi: `🛂 Tự nhắc kiểm tra tiến độ gia hạn (申請中)`,
+      tone: 'emerald',
+      badgeJa: `🎉 更新完了・新カード受領済${visaExpiryYmd ? `（新期限: ${visaExpiryYmd}）` : ''}`,
+      badgeVi: `🎉 Đã xong Visa mới${visaExpiryYmd ? ` (Hạn mới: ${visaExpiryYmd})` : ''}`,
     };
   }
 
-  if (daysLeft !== null && daysLeft <= 90) {
-    if (daysLeft < 0) {
+  if (stage === 'nyukan_applying') {
+    return {
+      isAlert: true,
+      isApplying: true,
+      stage,
+      daysLeft,
+      visaExpiryYmd,
+      tone: 'sky',
+      badgeJa: `🛂 入管申請中${record.visaAppliedDate ? `（申請日: ${record.visaAppliedDate}）` : '（結果待ち）'}`,
+      badgeVi: `🛂 Đã nộp Nyukan${record.visaAppliedDate ? ` (${record.visaAppliedDate})` : ' (Chờ kết quả)'}`,
+    };
+  }
+
+  if (stage === 'preparing_docs') {
+    return {
+      isAlert: true,
+      isApplying: false,
+      stage,
+      daysLeft,
+      visaExpiryYmd,
+      tone: 'violet',
+      badgeJa: `📝 書類準備中${daysLeft !== null ? `（期限まで残り${daysLeft}日）` : ''}`,
+      badgeVi: `📝 Đang chuẩn bị hồ sơ${daysLeft !== null ? ` (Còn ${daysLeft} ngày)` : ''}`,
+    };
+  }
+
+  if (stage === 'intent_confirming') {
+    if (daysLeft !== null && daysLeft < 0) {
       const absD = Math.abs(daysLeft);
       return {
         isAlert: true,
         isApplying: false,
+        stage,
         daysLeft,
         visaExpiryYmd,
         tone: 'rose',
-        badgeJa: `🪪 在留期限超過 ${absD}日（自動リマインド追記）`,
-        badgeVi: `🪪 Quá hạn thẻ ${absD} ngày (Tự chèn nhắc gia hạn)`,
+        badgeJa: `🟠 更新意向確認中（期限超過 ${absD}日 · 至急確認）`,
+        badgeVi: `🟠 Quá hạn ${absD} ngày · Cần hỏi gấp ý định gia hạn`,
       };
     }
     return {
       isAlert: true,
       isApplying: false,
+      stage,
       daysLeft,
       visaExpiryYmd,
-      tone: daysLeft <= 30 ? 'rose' : 'amber',
-      badgeJa: `🪪 在留期限90日以内（残り${daysLeft}日 · 自動リマインド追記）`,
-      badgeVi: `🪪 Thẻ còn ${daysLeft} ngày (≤90 ngày · Tự chèn nhắc gia hạn)`,
+      tone: daysLeft !== null && daysLeft <= 30 ? 'rose' : 'amber',
+      badgeJa: `🟠 更新意向確認中${daysLeft !== null ? `（残り${daysLeft}日 · 継続希望確認）` : ''}`,
+      badgeVi: `🟠 Hỏi ý định gia hạn${daysLeft !== null ? ` (Còn ${daysLeft} ngày)` : ''}`,
     };
   }
 
   return {
     isAlert: false,
     isApplying: false,
+    stage: 'normal',
     daysLeft,
     visaExpiryYmd,
     tone: 'none',
@@ -1155,69 +1440,162 @@ function buildVisaRenewalReminderSuffix(
   senderBirthYear: number,
   visaAlert: WeeklyVisaRenewalAlert
 ): string {
-  if (!visaAlert.isAlert) return '';
+  if (!visaAlert.isAlert || visaAlert.stage === 'normal') return '';
   const expiryLabel = visaAlert.visaExpiryYmd || '';
   const daysLeft = visaAlert.daysLeft;
+  const appliedDate = record.visaAppliedDate || '';
 
   if (langCode === 'vi') {
     const p = resolveVietnamesePronouns(record, senderBirthYear);
     const target = p.addressedTarget;
     const self = p.senderPronoun;
-    if (visaAlert.isApplying) {
-      return `\n\n📌 Nhắc nhỏ thêm: Hiện thẻ ngoại kiều của ${target} đang trong thời gian gia hạn (申請中), khi nào có kết quả hoặc nhận thẻ mới từ Nyukan thì ${target} nhớ chụp 2 mặt gửi lại để bên ${self} cập nhật hồ sơ nhé!`;
+    const politeTail = self === 'em' ? 'ạ' : 'nhé';
+
+    if (visaAlert.stage === 'renewed_completed') {
+      return `\n\n🎉 Chúc mừng ${target} đã hoàn tất gia hạn Visa mới${
+        expiryLabel ? ` (hạn mới đến ngày ${expiryLabel})` : ''
+      }! Chúc ${target} tiếp tục làm việc thật suôn sẻ, giữ gìn sức khỏe và nếu có cần hỗ trợ gì cứ nhắn cho ${self} bất cứ lúc nào nhé!`;
     }
+
+    if (visaAlert.stage === 'nyukan_applying') {
+      return `\n\n📌 Cập nhật tiến độ Visa (申請中): Hồ sơ gia hạn visa của ${target}${
+        appliedDate ? ` (nộp ngày ${appliedDate})` : ''
+      } hiện đang trong thời gian chờ kết quả tại Nyukan. Khi nào nhận được giấy báo kết quả (ハガキ) hoặc thẻ ngoại kiều mới thì ${target} nhớ chụp 2 mặt gửi lại để bên ${self} cập nhật hồ sơ nhé!`;
+    }
+
+    if (visaAlert.stage === 'preparing_docs') {
+      return `\n\n📌 Chuẩn bị hồ sơ gia hạn Visa: Về thủ tục gia hạn visa mới${
+        expiryLabel ? ` (hạn thẻ hiện tại ${expiryLabel})` : ''
+      }, ${target} nhớ kiểm tra lại các giấy tờ còn thiếu (ảnh thẻ, phiếu thuế/nenkin, bản chụp 2 mặt thẻ ngoại kiều & hộ chiếu...) và gửi sớm cho bên ${self} để kịp nộp lên Nyukan nhé!`;
+    }
+
+    // intent_confirming (90~120 ngày hoặc bấm thủ công)
     if (daysLeft !== null && daysLeft < 0) {
-      return `\n\n📌 Nhắc nhỏ thêm: Theo hồ sơ thì thẻ ngoại kiều của ${target} ghi hạn ${expiryLabel} (đã qua ${Math.abs(daysLeft)} ngày). Nếu ${target} đã nộp gia hạn hoặc đã nhận thẻ mới thì chụp giúp bên ${self} thẻ mới hoặc giấy biên nhận (申請中) nhé!`;
+      return `\n\n📌 Hỏi xác nhận gia hạn Visa: Theo hồ sơ thì thẻ ngoại kiều của ${target} ghi hạn ${expiryLabel} (đã qua ${Math.abs(
+        daysLeft
+      )} ngày). Không biết ${target} đã làm thủ tục gia hạn hay có nguyện vọng tiếp tục làm việc tại công ty để bên ${self} hỗ trợ gia hạn không ${politeTail}? Báo lại sớm giúp ${self} nhé!`;
     }
-    return `\n\n📌 Nhắc nhỏ thêm: Thẻ ngoại kiều của ${target} còn khoảng ${daysLeft ?? ''} ngày nữa là hết hạn (${expiryLabel}). ${target} nhớ kiểm tra tiến độ làm hồ sơ gia hạn visa với công ty để kịp nộp trước hạn nhé, có gì cần hỗ trợ cứ nhắn lại cho ${self}!`;
+    return `\n\n📌 Hỏi xác nhận gia hạn Visa: Thẻ ngoại kiều của ${target} sắp hết hạn vào ngày ${
+      expiryLabel || '(cần kiểm tra)'
+    }${
+      daysLeft !== null ? ` (còn ${daysLeft} ngày)` : ''
+    } rồi. Không biết nguyện vọng của ${target} tới đây có muốn tiếp tục làm việc tại công ty để bên ${self} làm thủ tục gia hạn visa mới không ${politeTail}? Báo lại sớm để bên ${self} chuẩn bị hồ sơ nhé!`;
   }
 
   if (langCode === 'en') {
-    if (visaAlert.isApplying) {
-      return `\n\n📌 Quick reminder: Since your visa renewal is currently in progress (申請中), please send us a photo of both sides once you receive your new Residence Card so we can update your records.`;
+    if (visaAlert.stage === 'renewed_completed') {
+      return `\n\n🎉 Congratulations on completing your visa renewal! We have confirmed your new Residence Card${
+        expiryLabel ? ` (valid until ${expiryLabel})` : ''
+      }. Wishing you continued success at work!`;
     }
-    return `\n\n📌 Quick reminder: Your Residence Card expires on ${expiryLabel}${
+    if (visaAlert.stage === 'nyukan_applying') {
+      return `\n\n📌 Visa status check (申請中): Since your visa renewal application${
+        appliedDate ? ` (submitted ${appliedDate})` : ''
+      } is under review, please let us know as soon as you receive the Immigration postcard (ハガキ) or your new Residence Card!`;
+    }
+    if (visaAlert.stage === 'preparing_docs') {
+      return `\n\n📌 Visa renewal documents: Please check if any documents are still missing for your visa renewal${
+        expiryLabel ? ` (current expiry: ${expiryLabel})` : ''
+      } and send them to us soon so we can file on time.`;
+    }
+    return `\n\n📌 Visa renewal intention check: Your Residence Card expires on ${
+      expiryLabel || 'soon'
+    }${
       daysLeft !== null && daysLeft >= 0 ? ` (in ${daysLeft} days)` : ''
-    }. Please check your visa renewal document progress early and let us know if you need any support!`;
+    }. Do you wish to continue working at your current company so we can prepare your visa renewal procedure? Please let us know soon!`;
   }
 
   if (langCode === 'id') {
-    if (visaAlert.isApplying) {
-      return `\n\n📌 Pengingat: Karena perpanjangan visa Anda sedang dalam proses (申請中), mohon kirimkan foto kartu baru setelah terbit agar data kami tetap terbaru.`;
+    if (visaAlert.stage === 'renewed_completed') {
+      return `\n\n🎉 Selamat atas selesainya perpanjangan visa baru Anda${
+        expiryLabel ? ` (berlaku hingga ${expiryLabel})` : ''
+      }! Semoga pekerjaan Anda semakin lancar ya!`;
     }
-    return `\n\n📌 Pengingat: Masa berlaku Residence Card Anda akan berakhir pada ${expiryLabel}${
+    if (visaAlert.stage === 'nyukan_applying') {
+      return `\n\n📌 Cek progres visa (申請中): Karena permohonan perpanjangan visa Anda sedang diproses, kabari dan kirimkan foto jika kartu pemberitahuan (ハガキ) atau kartu baru sudah tiba ya.`;
+    }
+    if (visaAlert.stage === 'preparing_docs') {
+      return `\n\n📌 Persiapan dokumen visa: Mohon lengkapi dan kirimkan dokumen yang masih kurang untuk proses perpanjangan visa Anda${
+        expiryLabel ? ` (masa berlaku saat ini: ${expiryLabel})` : ''
+      } ya.`;
+    }
+    return `\n\n📌 Konfirmasi perpanjangan visa: Residence Card Anda akan berakhir pada ${
+      expiryLabel || 'waktu dekat'
+    }${
       daysLeft !== null && daysLeft >= 0 ? ` (${daysLeft} hari lagi)` : ''
-    }. Mohon pastikan persiapan dokumen perpanjangan visa berjalan lancar ya.`;
+    }. Apakah Anda berencana lanjut bekerja di perusahaan saat ini agar kami siapkan prosedur perpanjangan visa? Mohon kabari segera ya!`;
   }
 
   if (langCode === 'ne') {
-    if (visaAlert.isApplying) {
-      return `\n\n📌 जानकारी: तपाईंको भिसा नवीकरण प्रक्रिया (申請中) मा रहेकाले नयाँ कार्ड प्राप्त भएपछि दुवै साइडको फोटो पठाइदिनुहोला।`;
+    if (visaAlert.stage === 'renewed_completed') {
+      return `\n\n🎉 तपाईंको नयाँ भिसा नवीकरण सफल भएकोमा हार्दिक बधाई छ${
+        expiryLabel ? ` (नयाँ म्याद: ${expiryLabel})` : ''
+      }!`;
     }
-    return `\n\n📌 जानकारी: तपाईंको रेसिडेन्स कार्डको म्याद ${expiryLabel} मा सकिँदैछ, कृपया समयमै भिसा नवीकरण प्रक्रियाको प्रगति जाँच गर्नुहोला।`;
+    if (visaAlert.stage === 'nyukan_applying') {
+      return `\n\n📌 जानकारी (申請中): तपाईंको भिसा नवीकरण प्रक्रिया भइरहेकोले नतिजाको पत्र (ハガキ) वा नयाँ कार्ड आएपछि फोटो पठाइदिनुहोला।`;
+    }
+    if (visaAlert.stage === 'preparing_docs') {
+      return `\n\n📌 कागजात तयारी: भिसा नवीकरणका लागि बाँकी रहेका कागजातहरू समयमै पठाइदिनुहोला।`;
+    }
+    return `\n\n📌 भिसा नवीकरण इच्छा पुष्टिकरण: तपाईंको कार्डको म्याद ${
+      expiryLabel || 'छिट्टै'
+    } सकिँदैछ। हालको कम्पनीमै काम निरन्तर राखी भिसा नवीकरण गर्ने इच्छा छ कि छैन, कृपया छिट्टै खबर गर्नुहोला।`;
   }
 
   if (langCode === 'my') {
-    if (visaAlert.isApplying) {
-      return `\n\n📌 သတိပေးချက်: ဗီဇာသက်တမ်းတိုး (申請中) အခြေအနေဖြစ်သောကြောင့် ကတ်အသစ်ရရှိပါက ဓာတ်ပုံပို့ပေးပါနော်။`;
+    if (visaAlert.stage === 'renewed_completed') {
+      return `\n\n🎉 ဗီဇာသက်တမ်းတိုး အောင်မြင်စွာ ပြီးစီးသွားသည့်အတွက် ဂုဏ်ယူပါသည်${
+        expiryLabel ? ` (သက်တမ်းအသစ်: ${expiryLabel})` : ''
+      }။`;
     }
-    return `\n\n📌 သတိပေးချက်: နေထိုင်ခွင့်ကတ်သက်တမ်း (${expiryLabel}) ကုန်ဆုံးရန် နီးကပ်နေပါသဖြင့် ဗီဇာသက်တမ်းတိုး စာရွက်စာတမ်းအခြေအနေကို စစ်ဆေးထားပေးပါနော်။`;
+    if (visaAlert.stage === 'nyukan_applying') {
+      return `\n\n📌 သတိပေးချက် (申請中): ဗီဇာသက်တမ်းတိုး လျှောက်ထားဆဲဖြစ်သောကြောင့် ရလဒ်စာ (ハガキ) သို့မဟုတ် ကတ်အသစ်ရရှိပါက ဓာတ်ပုံပို့ပေးပါနော်။`;
+    }
+    if (visaAlert.stage === 'preparing_docs') {
+      return `\n\n📌 စာရွက်စာတမ်း ပြင်ဆင်ခြင်း: ဗီဇာသက်တမ်းတိုးရန် လိုအပ်သော စာရွက်စာတမ်းများကို အမြန်ပို့ပေးပါနော်။`;
+    }
+    return `\n\n📌 ဗီဇာသက်တမ်းတိုး ဆန္ဒမေးမြန်းခြင်း: နေထိုင်ခွင့်ကတ်သက်တမ်း (${
+      expiryLabel || 'မကြာမီ'
+    }) ကုန်ဆုံးတော့မည်ဖြစ်ပါသဖြင့် လက်ရှိကုမ္ပဏီတွင် ဆက်လက်လုပ်ကိုင်ပြီး ဗီဇာသက်တမ်းတိုးလိုပါသလား။ အမြန်အကြောင်းပြန်ပေးပါနော်။`;
   }
 
   if (langCode === 'zh') {
-    if (visaAlert.isApplying) {
-      return `\n\n📌 温馨提示：您的在留卡目前处于更新申请中（申請中），拿到新卡后请记得拍照发给我们更新资料哦！`;
+    if (visaAlert.stage === 'renewed_completed') {
+      return `\n\n🎉 恭喜您的新签证更新顺利完成${
+        expiryLabel ? `（新有效期至 ${expiryLabel}）` : ''
+      }！祝您今后工作生活一切顺利！`;
     }
-    return `\n\n📌 温馨提示：您的在留卡有效期至 ${expiryLabel}（剩余不足90天），请记得确认签证更新手续进度，如有需要协助请随时联系我们。`;
+    if (visaAlert.stage === 'nyukan_applying') {
+      return `\n\n📌 签证进度确认（申請中）：您的更新申请正在入管局审核中，收到结果通知明信片（ハガキ）或新在留卡后请第一时间拍照发给我们。`;
+    }
+    if (visaAlert.stage === 'preparing_docs') {
+      return `\n\n📌 签证更新资料准备：请尽快确认并补齐签证更新所需的材料并发送给我们，以便按时向入管局提交。`;
+    }
+    return `\n\n📌 签证更新意向确认：您的在留卡将于 ${
+      expiryLabel || '近期'
+    } 到期${
+      daysLeft !== null && daysLeft >= 0 ? `（剩余${daysLeft}天）` : ''
+    }。请问您接下来是否希望继续在现公司工作并办理签证更新？请尽早回复以便我们为您准备资料！`;
   }
 
   // Japanese ('jp')
-  if (visaAlert.isApplying) {
-    return `\n\n📌 あわせてのご確認：現在ビザ更新「申請中」となっておりますので、新しい在留カードが届きましたら両面のお写真をお送りいただけますと幸いです。`;
+  if (visaAlert.stage === 'renewed_completed') {
+    return `\n\n🎉 ビザ更新の完了おめでとうございます！新しい在留カード${
+      expiryLabel ? `（有効期限: ${expiryLabel}）` : ''
+    }の確認が完了いたしました。引き続きよろしくお願いいたします！`;
   }
-  return `\n\n📌 あわせてのご確認：在留カードの期限（${expiryLabel}${
+  if (visaAlert.stage === 'nyukan_applying') {
+    return `\n\n📌 ビザ申請結果のご確認（申請中）：現在入管にて審査中ですので${
+      appliedDate ? `（申請日: ${appliedDate}）` : ''
+    }、結果通知のはがき（ハガキ）や新しい在留カードが届きましたら両面のお写真をお送りください。`;
+  }
+  if (visaAlert.stage === 'preparing_docs') {
+    return `\n\n📌 ビザ更新書類の準備：現在更新書類を準備中ですので、未提出の必要書類がありましたらお早めにお送りください。`;
+  }
+  return `\n\n📌 ビザ更新のご意向確認：在留カードの期限（${expiryLabel || '要確認'}${
     daysLeft !== null && daysLeft >= 0 ? `・残り${daysLeft}日` : ''
-  }）が近づいておりますので、更新書類の準備状況を一度ご確認くださいね。`;
+  }）が近づいております。今後も現在の勤務先で継続しビザ更新を進めるご希望でよろしいでしょうか？準備のためお早めにお返事ください。`;
 }
 
 export function buildWeeklyCheckinMessage(
@@ -1225,7 +1603,8 @@ export function buildWeeklyCheckinMessage(
   topicIndex: 0 | 1 | 2 | 3,
   langCode: NyukanBilingualLang | 'jp',
   senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
-  linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>
+  linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>,
+  todayYmd = getJstTodayYmd()
 ): string {
   const name = record.fullName || record.fbName || 'bạn';
   const workplace = record.workplaceName || record.companyName || '';
@@ -1356,7 +1735,7 @@ export function buildWeeklyCheckinMessage(
     }
   }
 
-  const visaAlert = assessWeeklyVisaRenewalAlert(record, linkedCandidate);
+  const visaAlert = assessWeeklyVisaRenewalAlert(record, linkedCandidate, todayYmd);
   const visaSuffix = buildVisaRenewalReminderSuffix(record, langCode, senderBirthYear, visaAlert);
   return `${baseMsg}${visaSuffix}`;
 }
@@ -1485,6 +1864,7 @@ export function exportWeeklyFollowupsToExcel(records: WeeklyFollowupRecord[]): v
   const rows = records.map((raw) => {
     const r = normalizeWeeklyFollowupDates(raw);
     const assessment = computeWeeklyFollowupScheduleStatus(r);
+    const visaInfo = resolveWeeklyVisaRenewalStage(r);
     return {
       管理番号: r.managementCode || '',
       氏名: r.fullName,
@@ -1496,6 +1876,8 @@ export function exportWeeklyFollowupsToExcel(records: WeeklyFollowupRecord[]): v
       配属店舗: r.workplaceName || '',
       連絡曜日: r.weekdaySchedule,
       今週のステータス: assessment.badgeVi,
+      ビザ更新ステータス: WEEKLY_VISA_STAGE_META[visaInfo.stage].labelJa,
+      ビザ申請日: r.visaAppliedDate || '',
       最終連絡日時: r.lastSentAt || r.lastContactDate || '',
       次回予定日: r.nextScheduledDate || '',
       最終返信日時: r.lastReplyAt || '',
@@ -1520,6 +1902,8 @@ export function exportWeeklyFollowupsToExcel(records: WeeklyFollowupRecord[]): v
     { wch: 20 }, // 配属店舗
     { wch: 10 }, // 連絡曜日
     { wch: 44 }, // 今週のステータス
+    { wch: 30 }, // ビザ更新ステータス
+    { wch: 12 }, // ビザ申請日
     { wch: 18 }, // 最終連絡日時
     { wch: 13 }, // 次回予定日
     { wch: 18 }, // 最終返信日時

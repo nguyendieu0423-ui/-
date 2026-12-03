@@ -471,6 +471,23 @@ export type WeeklyFollowupContactState =
   | 'waiting_reply'
   | 'reply_confirmed';
 
+export type WeeklyVisaRenewalStage =
+  | 'normal'
+  | 'intent_confirming'
+  | 'preparing_docs'
+  | 'nyukan_applying'
+  | 'renewed_completed';
+
+export interface WeeklyVisaRenewalLogEntry {
+  id: string;
+  updatedAt: string; // YYYY-MM-DD HH:mm
+  stage: WeeklyVisaRenewalStage;
+  previousExpiry?: string;
+  newExpiry?: string;
+  appliedDate?: string;
+  note?: string;
+}
+
 export interface WeeklyFollowupHistoryEntry {
   id: string;
   sentAt: string; // YYYY-MM-DD HH:mm
@@ -495,6 +512,10 @@ export interface WeeklyFollowupRecord {
   residenceCardNumber?: string;
   visaStatus?: string;
   visaExpiry?: string;
+  visaRenewalStage?: WeeklyVisaRenewalStage;
+  visaAppliedDate?: string; // 申請日 (YYYY-MM-DD)
+  visaRenewedAt?: string; // 更新完了・新カード受領日 (YYYY-MM-DD)
+  visaRenewalHistory?: WeeklyVisaRenewalLogEntry[];
   companyName?: string;
   workplaceName?: string;
   industry?: string;

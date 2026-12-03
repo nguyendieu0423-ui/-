@@ -40,6 +40,7 @@ import type {
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
   WeeklyFollowupWeekday,
+  WeeklyVisaRenewalStage,
 } from '../types/crm';
 import { RESIGNATION_NATIONALITIES, STORAGE_KEYS } from '../data/seedData';
 import {
@@ -67,6 +68,8 @@ import {
   formatFriendlyAiError,
 } from '../utils/crmHelpers';
 import {
+  applyScannedResidenceCardToWeeklyRecord,
+  applyVisaStageTransition,
   assessWeeklyVisaRenewalAlert,
   buildTransferConfirmationMessages,
   buildWeeklyCheckinMessage,
@@ -85,8 +88,11 @@ import {
   parseWeeklyFollowupCsvOrTsv,
   recordWeeklyFollowupReply,
   resolveVietnamesePronouns,
+  resolveWeeklyVisaRenewalStage,
   WEEKLY_CHECKIN_TOPICS,
   WEEKLY_REACTION_META,
+  WEEKLY_VISA_STAGE_META,
+  WEEKLY_VISA_STAGE_OPTIONS,
   WEEKLY_WEEKDAY_OPTIONS,
   type WeeklyFollowupSheetInspection,
 } from '../utils/weeklyFollowupHelpers';
@@ -192,6 +198,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const [weekdayFilter, setWeekdayFilter] = useState<'all' | WeeklyFollowupWeekday>('all');
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'not_contacted' | 'waiting_reply' | 'reply_confirmed' | 'excluded' | 'self_support'
+  >('all');
+  const [visaFilter, setVisaFilter] = useState<
+    'all' | 'action_needed' | WeeklyVisaRenewalStage
   >('all');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -299,6 +308,15 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     initialText: string;
   } | null>(null);
 
+  // Visa renewal completion modal (新カード反映・更新完了)
+  const [visaCompleteModal, setVisaCompleteModal] = useState<{
+    record: WeeklyFollowupRecord;
+    newVisaExpiry: string;
+    newCardNumber: string;
+    renewedAt: string;
+    note: string;
+  } | null>(null);
+
   const normalizedRecords = useMemo(
     () => records.map((r) => normalizeWeeklyFollowupDates(r)),
     [records]
@@ -318,6 +336,14 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       金曜: 0,
       未設定: 0,
     };
+    const visaCounts = {
+      actionNeeded: 0,
+      normal: 0,
+      intent_confirming: 0,
+      preparing_docs: 0,
+      nyukan_applying: 0,
+      renewed_completed: 0,
+    };
     for (const r of normalizedRecords) {
       byWeekday[r.weekdaySchedule] = (byWeekday[r.weekdaySchedule] || 0) + 1;
       const st = computeWeeklyFollowupScheduleStatus(r, todayYmd);
@@ -326,6 +352,19 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       else if (st.kind === 'reply_confirmed') replyConfirmed += 1;
       else if (st.kind === 'self_support') selfSupport += 1;
       else excluded += 1;
+
+      if (r.reactionStatus !== 'resigning_excluded') {
+        const linkedCand = matchWeeklyRecordToCandidate(r, candidates);
+        const visaInfo = resolveWeeklyVisaRenewalStage(r, linkedCand, todayYmd);
+        visaCounts[visaInfo.stage] += 1;
+        if (
+          visaInfo.stage === 'intent_confirming' ||
+          visaInfo.stage === 'preparing_docs' ||
+          visaInfo.stage === 'nyukan_applying'
+        ) {
+          visaCounts.actionNeeded += 1;
+        }
+      }
     }
     return {
       total: normalizedRecords.length,
@@ -335,18 +374,37 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       excluded,
       selfSupport,
       byWeekday,
+      visaCounts,
     };
-  }, [normalizedRecords, todayYmd]);
+  }, [normalizedRecords, candidates, todayYmd]);
 
   const filteredAndSorted = useMemo(() => {
-    const withStatus = normalizedRecords.map((record) => ({
-      record,
-      schedule: computeWeeklyFollowupScheduleStatus(record, todayYmd),
-    }));
+    const withStatus = normalizedRecords.map((record) => {
+      const linkedCand = matchWeeklyRecordToCandidate(record, candidates);
+      return {
+        record,
+        schedule: computeWeeklyFollowupScheduleStatus(record, todayYmd),
+        visaInfo: resolveWeeklyVisaRenewalStage(record, linkedCand, todayYmd),
+      };
+    });
 
-    const filtered = withStatus.filter(({ record, schedule }) => {
+    const filtered = withStatus.filter(({ record, schedule, visaInfo }) => {
       if (weekdayFilter !== 'all' && record.weekdaySchedule !== weekdayFilter) return false;
       if (statusFilter !== 'all' && schedule.kind !== statusFilter) return false;
+      if (visaFilter !== 'all') {
+        if (record.reactionStatus === 'resigning_excluded') return false;
+        if (visaFilter === 'action_needed') {
+          if (
+            visaInfo.stage !== 'intent_confirming' &&
+            visaInfo.stage !== 'preparing_docs' &&
+            visaInfo.stage !== 'nyukan_applying'
+          ) {
+            return false;
+          }
+        } else if (visaInfo.stage !== visaFilter) {
+          return false;
+        }
+      }
       if (debouncedSearch) {
         const hay = [
           record.managementCode,
@@ -377,11 +435,11 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     });
 
     return filtered;
-  }, [normalizedRecords, weekdayFilter, statusFilter, debouncedSearch, todayYmd]);
+  }, [normalizedRecords, candidates, weekdayFilter, statusFilter, visaFilter, debouncedSearch, todayYmd]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [weekdayFilter, statusFilter, debouncedSearch]);
+  }, [weekdayFilter, statusFilter, visaFilter, debouncedSearch]);
 
   const visibleItems = useMemo(
     () => filteredAndSorted.slice(0, visibleCount),
@@ -562,30 +620,28 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         );
       }
 
-      const nextBirthDate =
-        normalizeFlexibleDateToYmd(card.birthDate) || record.birthDate;
-      const updated: WeeklyFollowupRecord = normalizeWeeklyFollowupDates({
-        ...record,
-        residenceCardNumber:
-          sanitizeResidenceCardNumber(card.residenceCardNumber) ||
-          record.residenceCardNumber,
-        visaExpiry:
-          normalizeFlexibleDateToYmd(card.visaExpiry) || record.visaExpiry,
-        birthDate: nextBirthDate,
-        birthYear:
-          parseBirthYearFromFlexibleInput(record.birthYear, nextBirthDate) ||
-          record.birthYear,
-        nationality: card.nationality
-          ? normalizeResignationNationality(card.nationality)
-          : record.nationality,
-        address: card.address || record.address,
-        gender: card.gender || record.gender,
-        hasFrontCardImage: Boolean(compressedDataUrl) || record.hasFrontCardImage,
-        updatedAt: new Date().toISOString(),
-      });
+      const { updated, autoCompletedRenewal } =
+        applyScannedResidenceCardToWeeklyRecord(
+          record,
+          card,
+          Boolean(compressedDataUrl),
+          todayYmd
+        );
       onSaveSingleRecord(updated, false);
+      if (autoCompletedRenewal) {
+        setCardMessageDrafts((prev) => {
+          if (prev[record.id] === undefined) return prev;
+          const next = { ...prev };
+          delete next[record.id];
+          return next;
+        });
+      }
       onNotify(
-        isJp
+        autoCompletedRenewal
+          ? isJp
+            ? `🎉 新しい在留カード反映により「更新完了」に自動更新しました: ${updated.fullName}（新期限: ${updated.visaExpiry}）`
+            : `🎉 Đã đọc thẻ mới & tự động chuyển sang「Đã xin xong Visa mới」cho ${updated.fullName} (Hạn mới: ${updated.visaExpiry})`
+          : isJp
           ? `✅ 在留カード読込完了: ${updated.fullName}（${updated.residenceCardNumber || '番号未検出'}）`
           : `✅ Đã đọc thẻ ngoại kiều cho ${updated.fullName}`,
         'success'
@@ -608,6 +664,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     let workingList = [...normalizedRecords];
     let updatedCount = 0;
     let createdCount = 0;
+    const autoCompletedIds: string[] = [];
 
     for (let idx = 0; idx < files.length; idx += 1) {
       const file = files[idx];
@@ -638,26 +695,17 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               compressedDataUrl
             );
           }
-          const nextBirthDate =
-            normalizeFlexibleDateToYmd(card.birthDate) || cur.birthDate;
-          workingList[targetIdx] = normalizeWeeklyFollowupDates({
-            ...cur,
-            residenceCardNumber:
-              sanitizeResidenceCardNumber(card.residenceCardNumber) ||
-              cur.residenceCardNumber,
-            visaExpiry: normalizeFlexibleDateToYmd(card.visaExpiry) || cur.visaExpiry,
-            birthDate: nextBirthDate,
-            birthYear:
-              parseBirthYearFromFlexibleInput(cur.birthYear, nextBirthDate) ||
-              cur.birthYear,
-            nationality: card.nationality
-              ? normalizeResignationNationality(card.nationality)
-              : cur.nationality,
-            address: card.address || cur.address,
-            gender: card.gender || cur.gender,
-            hasFrontCardImage: Boolean(compressedDataUrl) || cur.hasFrontCardImage,
-            updatedAt: new Date().toISOString(),
-          });
+          const { updated, autoCompletedRenewal } =
+            applyScannedResidenceCardToWeeklyRecord(
+              cur,
+              card,
+              Boolean(compressedDataUrl),
+              todayYmd
+            );
+          workingList[targetIdx] = updated;
+          if (autoCompletedRenewal) {
+            autoCompletedIds.push(cur.id);
+          }
           updatedCount += 1;
         } else {
           const newId = `wf_card_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
@@ -711,10 +759,23 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
     setBatchOcrProgress(null);
     onSaveRecords(workingList);
+    if (autoCompletedIds.length > 0) {
+      setCardMessageDrafts((prev) => {
+        const next = { ...prev };
+        for (const id of autoCompletedIds) {
+          delete next[id];
+        }
+        return next;
+      });
+    }
     onNotify(
       isJp
-        ? `🪪 在留カード一括読込完了（既存更新 ${updatedCount}件 / 新規追加 ${createdCount}件）`
-        : `🪪 Đã đọc xong ${files.length} ảnh thẻ (Cập nhật ${updatedCount} / Thêm mới ${createdCount})`,
+        ? `🪪 在留カード一括読込完了（既存更新 ${updatedCount}件 / 新規追加 ${createdCount}件${
+            autoCompletedIds.length > 0 ? ` / 🎉 更新完了自動反映 ${autoCompletedIds.length}件` : ''
+          }）`
+        : `🪪 Đã đọc xong ${files.length} ảnh thẻ (Cập nhật ${updatedCount} / Thêm mới ${createdCount}${
+            autoCompletedIds.length > 0 ? ` / 🎉 Tự động hoàn tất Visa ${autoCompletedIds.length} ca` : ''
+          })`,
       'success'
     );
   };
@@ -863,6 +924,77 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const handleOpenCardMedia = async (rec: WeeklyFollowupRecord) => {
     const media = await loadResidenceCardMedia(getWeeklyCardMediaKey(rec.id));
     setCardMediaModal({ record: rec, media });
+  };
+
+  // Visa Renewal Stage Transition Handlers
+  const handleChangeVisaStage = (
+    rec: WeeklyFollowupRecord,
+    nextStage: WeeklyVisaRenewalStage,
+    options?: {
+      appliedDate?: string;
+      newExpiry?: string;
+      newResidenceCardNumber?: string;
+      renewedAt?: string;
+      note?: string;
+    }
+  ) => {
+    const updated = applyVisaStageTransition(rec, nextStage, options);
+    onSaveSingleRecord(updated, false);
+    setCardMessageDrafts((prev) => {
+      if (prev[rec.id] === undefined) return prev;
+      const next = { ...prev };
+      delete next[rec.id];
+      return next;
+    });
+    const stageMeta = WEEKLY_VISA_STAGE_META[nextStage];
+    onNotify(
+      isJp
+        ? `🛂 ${rec.fullName}: ビザ状況を「${stageMeta.shortJa}」に更新しました`
+        : `🛂 ${rec.fullName}: Đã chuyển trạng thái Visa sang「${stageMeta.shortVi}」`,
+      'success'
+    );
+  };
+
+  const handleOpenVisaCompleteModal = (
+    rec: WeeklyFollowupRecord,
+    linkedCandidate?: Candidate
+  ) => {
+    const alertInfo = assessWeeklyVisaRenewalAlert(rec, linkedCandidate, todayYmd);
+    setVisaCompleteModal({
+      record: rec,
+      newVisaExpiry:
+        alertInfo.daysLeft !== null && alertInfo.daysLeft > 120
+          ? alertInfo.visaExpiryYmd
+          : '',
+      newCardNumber: rec.residenceCardNumber || '',
+      renewedAt: rec.visaRenewedAt || todayYmd,
+      note: '',
+    });
+  };
+
+  const handleConfirmVisaRenewalComplete = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!visaCompleteModal) return;
+    const cleanExpiry = normalizeFlexibleDateToYmd(visaCompleteModal.newVisaExpiry);
+    if (!cleanExpiry) {
+      onNotify(
+        isJp
+          ? '⚠️ 新しい在留期限（YYYY-MM-DD）を入力してください。'
+          : '⚠️ Vui lòng nhập ngày hết hạn Visa mới (YYYY-MM-DD).',
+        'error'
+      );
+      return;
+    }
+    const cleanCardNo = sanitizeResidenceCardNumber(visaCompleteModal.newCardNumber);
+    const cleanRenewedAt =
+      normalizeFlexibleDateToYmd(visaCompleteModal.renewedAt) || todayYmd;
+    handleChangeVisaStage(visaCompleteModal.record, 'renewed_completed', {
+      newExpiry: cleanExpiry,
+      newResidenceCardNumber: cleanCardNo || undefined,
+      renewedAt: cleanRenewedAt,
+      note: visaCompleteModal.note.trim() || undefined,
+    });
+    setVisaCompleteModal(null);
   };
 
   const handleConfirmTransfer = () => {
@@ -1250,10 +1382,13 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 ? `⏳ 返信待ちのみ (${summaryStats.waitingReply})`
                 : `⏳ 返信待ちのみ (Chờ trả lời: ${summaryStats.waitingReply})`}
             </button>
-            {statusFilter !== 'all' && (
+            {(statusFilter !== 'all' || visaFilter !== 'all') && (
               <button
                 type="button"
-                onClick={() => setStatusFilter('all')}
+                onClick={() => {
+                  setStatusFilter('all');
+                  setVisaFilter('all');
+                }}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <X className="h-3 w-3" />
@@ -1285,6 +1420,77 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        {/* VISA RENEWAL QUICK FILTER BAR */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#F1F5F9] pt-2.5">
+          <span className="text-[11px] font-bold text-[#475569] whitespace-nowrap shrink-0">
+            {isJp ? '🛂 ビザ更新管理:' : '🛂 Quản lý gia hạn Visa:'}
+          </span>
+          {(
+            [
+              {
+                key: 'all',
+                labelJa: 'すべて',
+                labelVi: 'Tất cả',
+                activeClass: 'bg-[#0F172A] text-white border-[#0F172A]',
+                idleClass: 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]',
+              },
+              {
+                key: 'action_needed',
+                labelJa: `🛂 ビザ要対応のみ (${summaryStats.visaCounts.actionNeeded})`,
+                labelVi: `🛂 Cần xử lý Visa (${summaryStats.visaCounts.actionNeeded})`,
+                activeClass: 'border-rose-600 bg-rose-600 text-white',
+                idleClass: 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100',
+              },
+              {
+                key: 'intent_confirming',
+                labelJa: `🟠 意向確認前 (${summaryStats.visaCounts.intent_confirming})`,
+                labelVi: `🟠 Chưa hỏi ý định (${summaryStats.visaCounts.intent_confirming})`,
+                activeClass: 'border-amber-500 bg-amber-500 text-white',
+                idleClass: 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100',
+              },
+              {
+                key: 'preparing_docs',
+                labelJa: `📝 書類準備中 (${summaryStats.visaCounts.preparing_docs})`,
+                labelVi: `📝 Chuẩn bị hồ sơ (${summaryStats.visaCounts.preparing_docs})`,
+                activeClass: 'border-violet-600 bg-violet-600 text-white',
+                idleClass: 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100',
+              },
+              {
+                key: 'nyukan_applying',
+                labelJa: `🛂 申請中 (${summaryStats.visaCounts.nyukan_applying})`,
+                labelVi: `🛂 Đang xin Nyukan (${summaryStats.visaCounts.nyukan_applying})`,
+                activeClass: 'border-sky-600 bg-sky-600 text-white',
+                idleClass: 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100',
+              },
+              {
+                key: 'renewed_completed',
+                labelJa: `🎉 更新完了 (${summaryStats.visaCounts.renewed_completed})`,
+                labelVi: `🎉 Đã xong Visa mới (${summaryStats.visaCounts.renewed_completed})`,
+                activeClass: 'border-teal-600 bg-teal-600 text-white',
+                idleClass: 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100',
+              },
+            ] as const
+          ).map((chip) => {
+            const isActive = visaFilter === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() =>
+                  setVisaFilter((prev) =>
+                    prev === chip.key && chip.key !== 'all' ? 'all' : chip.key
+                  )
+                }
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums cursor-pointer transition-colors ${
+                  isActive ? chip.activeClass : chip.idleClass
+                }`}
+              >
+                {isJp ? chip.labelJa : chip.labelVi}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -1390,6 +1596,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                               ? 'border-rose-300 bg-rose-50 text-rose-700'
                               : weeklyVisaAutoAlert.tone === 'sky'
                               ? 'border-sky-300 bg-sky-50 text-sky-800'
+                              : weeklyVisaAutoAlert.tone === 'violet'
+                              ? 'border-violet-300 bg-violet-50 text-violet-800'
+                              : weeklyVisaAutoAlert.tone === 'emerald'
+                              ? 'border-teal-300 bg-teal-50 text-teal-800'
                               : 'border-amber-300 bg-amber-50 text-amber-800'
                           }`}
                         >
@@ -1670,6 +1880,178 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* VISA RENEWAL WORKFLOW & INTENT CONFIRMATION BAR */}
+                {record.reactionStatus !== 'resigning_excluded' && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-[#334155] whitespace-nowrap shrink-0">
+                        {isJp ? '🛂 ビザ更新:' : '🛂 Trạng thái Visa:'}
+                      </span>
+                      <select
+                        aria-label={isJp ? 'ビザ更新ステータス' : 'Trạng thái gia hạn Visa'}
+                        value={weeklyVisaAutoAlert.stage}
+                        onChange={(e) => {
+                          const nextStage = e.target.value as WeeklyVisaRenewalStage;
+                          if (nextStage === 'renewed_completed') {
+                            handleOpenVisaCompleteModal(record, linkedCand);
+                            return;
+                          }
+                          handleChangeVisaStage(record, nextStage);
+                        }}
+                        className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                          WEEKLY_VISA_STAGE_META[weeklyVisaAutoAlert.stage].badgeClass
+                        }`}
+                      >
+                        {WEEKLY_VISA_STAGE_OPTIONS.map((stageKey) => (
+                          <option key={stageKey} value={stageKey}>
+                            {isJp
+                              ? WEEKLY_VISA_STAGE_META[stageKey].labelJa
+                              : WEEKLY_VISA_STAGE_META[stageKey].labelVi}
+                          </option>
+                        ))}
+                      </select>
+
+                      {weeklyVisaAutoAlert.visaExpiryYmd && (
+                        <span className="font-mono text-[11px] font-semibold text-[#475569] tabular-nums whitespace-nowrap shrink-0">
+                          {isJp ? '期限:' : 'Hạn thẻ:'}{' '}
+                          <strong className="text-[#0F172A]">
+                            {weeklyVisaAutoAlert.visaExpiryYmd}
+                          </strong>
+                          {weeklyVisaAutoAlert.stage !== 'renewed_completed' &&
+                          weeklyVisaAutoAlert.daysLeft !== null
+                            ? weeklyVisaAutoAlert.daysLeft < 0
+                              ? isJp
+                                ? `（超過 ${Math.abs(weeklyVisaAutoAlert.daysLeft)}日）`
+                                : ` (Quá ${Math.abs(weeklyVisaAutoAlert.daysLeft)} ngày)`
+                              : isJp
+                              ? `（残 ${weeklyVisaAutoAlert.daysLeft}日）`
+                              : ` (Còn ${weeklyVisaAutoAlert.daysLeft} ngày)`
+                            : ''}
+                        </span>
+                      )}
+
+                      {weeklyVisaAutoAlert.stage === 'nyukan_applying' && (
+                        <label className="inline-flex items-center gap-1 rounded border border-sky-200 bg-white px-2 py-0.5 text-[11px] text-sky-900">
+                          <span className="font-semibold">
+                            {isJp ? '申請日:' : 'Ngày nộp:'}
+                          </span>
+                          <input
+                            type="date"
+                            value={record.visaAppliedDate || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const updated = normalizeWeeklyFollowupDates({
+                                ...record,
+                                visaRenewalStage: 'nyukan_applying',
+                                visaAppliedDate: val,
+                                updatedAt: new Date().toISOString(),
+                              });
+                              onSaveSingleRecord(updated, false);
+                              setCardMessageDrafts((prev) => {
+                                if (prev[record.id] === undefined) return prev;
+                                const next = { ...prev };
+                                delete next[record.id];
+                                return next;
+                              });
+                            }}
+                            className="rounded border border-sky-200 px-1 py-0.5 font-mono text-[11px] text-[#0F172A]"
+                          />
+                        </label>
+                      )}
+
+                      {record.visaRenewalHistory && record.visaRenewalHistory.length > 0 && (
+                        <span
+                          title={record.visaRenewalHistory
+                            .map(
+                              (h) =>
+                                `${h.updatedAt} | ${WEEKLY_VISA_STAGE_META[h.stage].shortJa}${
+                                  h.newExpiry
+                                    ? ` (${h.previousExpiry || '—'} → ${h.newExpiry})`
+                                    : ''
+                                }${h.note ? ` · ${h.note}` : ''}`
+                            )
+                            .join('\n')}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#475569] tabular-nums cursor-help whitespace-nowrap shrink-0"
+                        >
+                          🕒{' '}
+                          {isJp
+                            ? `更新履歴 ${record.visaRenewalHistory.length}件`
+                            : `Lịch sử Visa: ${record.visaRenewalHistory.length}`}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* 1-CLICK STAGE ACTION BUTTONS */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {weeklyVisaAutoAlert.stage === 'intent_confirming' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleChangeVisaStage(record, 'preparing_docs', {
+                                note: '更新希望あり確認済',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {isJp
+                              ? '✅ 更新希望あり（→ 書類準備中へ）'
+                              : '✅ Có gia hạn (→ Chuẩn bị HS)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTransferModal({
+                                record,
+                                resignationDate:
+                                  weeklyVisaAutoAlert.visaExpiryYmd || todayYmd,
+                                transferred: false,
+                                candidateNativeMsg: '',
+                                eigyoJapaneseMsg: '',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {isJp
+                              ? '❌ 更新希望なし（→ 退職・満了手続きへ）'
+                              : '❌ Không gia hạn (→ Nghỉ/Hết HĐ)'}
+                          </button>
+                        </>
+                      )}
+
+                      {weeklyVisaAutoAlert.stage === 'preparing_docs' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeVisaStage(record, 'nyukan_applying', {
+                              appliedDate: todayYmd,
+                              note: '入管へ更新申請提出',
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {isJp
+                            ? '🛂 入管申請済にする'
+                            : '🛂 Đánh dấu Đã nộp Nyukan'}
+                        </button>
+                      )}
+
+                      {weeklyVisaAutoAlert.stage !== 'normal' &&
+                        weeklyVisaAutoAlert.stage !== 'renewed_completed' && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenVisaCompleteModal(record, linkedCand)}
+                            className="inline-flex items-center gap-1 rounded-md border border-teal-300 bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {isJp
+                              ? '🎉 更新完了（新カード反映）'
+                              : '🎉 Đã xong Visa (Cập nhật thẻ mới)'}
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                )}
 
                 {/* REACTION RECORDING BAR (💾 返信を記録) */}
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#F1F5F9] pt-2.5">
@@ -2993,6 +3375,131 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* VISA RENEWAL COMPLETION MODAL (新カード反映・更新完了) */}
+      {visaCompleteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  {isJp
+                    ? `🎉 ビザ更新完了・新カード反映（${visaCompleteModal.record.fullName}）`
+                    : `🎉 Hoàn tất gia hạn & Cập nhật thẻ mới (${visaCompleteModal.record.fullName})`}
+                </h3>
+                <p className="mt-1 text-xs text-[#64748B]">
+                  {isJp
+                    ? '新しい在留期限を入力すると、期限切れ警告が解除され、お祝いメッセージへ自動切替されます。'
+                    : 'Nhập hạn thẻ ngoại kiều mới để tắt cảnh báo hết hạn và tự động chuyển tin nhắn tuần sang mẫu chúc mừng.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVisaCompleteModal(null)}
+                className="rounded p-1 text-[#94A3B8] hover:bg-[#F1F5F9] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmVisaRenewalComplete} className="mt-4 space-y-3">
+              {visaCompleteModal.record.visaExpiry && (
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-[#475569]">
+                  {isJp ? '旧在留期限:' : 'Hạn thẻ cũ:'}{' '}
+                  <strong className="font-mono text-[#0F172A]">
+                    {visaCompleteModal.record.visaExpiry}
+                  </strong>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155]">
+                  {isJp ? '新しい在留期限 *' : 'Ngày hết hạn Visa mới *'}
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={visaCompleteModal.newVisaExpiry}
+                  onChange={(e) =>
+                    setVisaCompleteModal((p) =>
+                      p ? { ...p, newVisaExpiry: e.target.value } : p
+                    )
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A] focus:border-teal-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#334155]">
+                    {isJp ? '新在留カード番号（任意）' : 'Số thẻ mới (nếu đổi)'}
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="AB12345678CD"
+                    value={visaCompleteModal.newCardNumber}
+                    onChange={(e) =>
+                      setVisaCompleteModal((p) =>
+                        p ? { ...p, newCardNumber: e.target.value } : p
+                      )
+                    }
+                    className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs uppercase text-[#0F172A] focus:border-teal-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334155]">
+                    {isJp ? '受領日' : 'Ngày nhận thẻ'}
+                  </label>
+                  <input
+                    type="date"
+                    value={visaCompleteModal.renewedAt}
+                    onChange={(e) =>
+                      setVisaCompleteModal((p) =>
+                        p ? { ...p, renewedAt: e.target.value } : p
+                      )
+                    }
+                    className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A] focus:border-teal-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155]">
+                  {isJp ? '更新メモ（任意）' : 'Ghi chú (tùy chọn)'}
+                </label>
+                <input
+                  type="text"
+                  placeholder={
+                    isJp ? '例: 1年許可・オンライン申請完了' : 'VD: Gia hạn được 1 năm / đã nhận thẻ mới'
+                  }
+                  value={visaCompleteModal.note}
+                  onChange={(e) =>
+                    setVisaCompleteModal((p) => (p ? { ...p, note: e.target.value } : p))
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] focus:border-teal-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisaCompleteModal(null)}
+                  className="rounded-md border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  {isJp ? 'キャンセル' : 'Hủy'}
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {isJp ? '更新完了として保存' : 'Lưu hoàn tất Visa mới'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
