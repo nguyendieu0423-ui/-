@@ -1822,41 +1822,42 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                     : 'border-[#E2E8F0]'
                 }`}
               >
-                {/* CARD HEADER */}
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                {/* CARD HEADER (2-TIER LAYOUT TO PREVENT COLUMN SQUEEZE) */}
+                <div className="flex flex-col gap-2">
+                  {/* ROW 1: NAME + STATUS BADGES + WORKPLACE & CONTACT METADATA */}
+                  <div className="w-full space-y-1.5">
+                    <div className="flex flex-1 min-w-[280px] flex-wrap items-center gap-1.5">
                       {record.managementCode && (
-                        <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#475569] tabular-nums">
+                        <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#475569] tabular-nums whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word]">
                           {record.managementCode}
                         </span>
                       )}
-                      <h3 className="text-sm font-bold text-[#0F172A]">
+                      <h3 className="text-[1.1rem] leading-snug font-bold text-[#0F172A] whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
                         {record.fullName}
                       </h3>
                       {record.nationality && (
-                        <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-[#334155]">
+                        <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-[#334155] whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word]">
                           {record.nationality}
                         </span>
                       )}
                       <span
-                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${residenceBadge.badgeClass}`}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word] ${residenceBadge.badgeClass}`}
                       >
                         {isJp ? residenceBadge.labelJa : residenceBadge.labelVi}
                       </span>
                       <span
-                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${procMeta.badgeClass}`}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word] ${procMeta.badgeClass}`}
                       >
                         {isJp ? procMeta.labelJa : procMeta.labelVi}
                       </span>
                       <span
-                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${scheduleBadgeClass}`}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${scheduleBadgeClass}`}
                       >
                         {isJp ? schedule.badgeJa : schedule.badgeVi}
                       </span>
                       {weeklyVisaAutoAlert.isAlert && (
                         <span
-                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${
                             weeklyVisaAutoAlert.tone === 'rose'
                               ? 'border-rose-300 bg-rose-50 text-rose-700'
                               : weeklyVisaAutoAlert.tone === 'sky'
@@ -1873,7 +1874,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       )}
                       {!weeklyVisaAutoAlert.isAlert && visaAlert && (
                         <span
-                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${
                             visaAlert.status === 'expired' || visaAlert.status === 'critical'
                               ? 'border-rose-300 bg-rose-50 text-rose-700'
                               : 'border-amber-300 bg-amber-50 text-amber-800'
@@ -1885,7 +1886,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       )}
                       {record.reactionStatus === 'self_support_switched' &&
                         record.supportEndLegalDeadline && (
-                          <span className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800 whitespace-nowrap shrink-0 tabular-nums">
+                          <span className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800 whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word]">
                             {record.supportEndHandoverCompleted
                               ? `✅ 3-3済 (${record.supportEndDate || ''})`
                               : `⏰ 3-3期限: ${record.supportEndLegalDeadline}`}
@@ -1893,7 +1894,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         )}
                       {record.replyPersonalityInsight && (
                         <span
-                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word] ${
                             record.replyPersonalityInsight.riskLevel === 'high'
                               ? 'border-rose-300 bg-rose-50 text-rose-700'
                               : record.replyPersonalityInsight.riskLevel === 'medium'
@@ -1916,7 +1917,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenCandidateProfile(linkedCand)}
-                          className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word] cursor-pointer"
                         >
                           <UserCheck className="h-3 w-3" />
                           {isJp ? 'CRMプロフィール' : 'Mở hồ sơ CRM'}
@@ -1924,15 +1925,15 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#475569]">
-                      <span>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#475569] [word-break:keep-all] [overflow-wrap:break-word]">
+                      <span className="[word-break:keep-all] [overflow-wrap:break-word]">
                         🏢{' '}
-                        <strong className="text-[#0F172A]">
+                        <strong className="text-[#0F172A] [word-break:keep-all] [overflow-wrap:break-word]">
                           {record.companyName || (isJp ? '企業未設定' : 'Chưa rõ công ty')}
                         </strong>
                         {record.workplaceName ? ` · ${record.workplaceName}` : ''}
                       </span>
-                      <span className="font-mono tabular-nums">
+                      <span className="font-mono tabular-nums whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
                         <Calendar className="mr-1 inline h-3 w-3 text-[#64748B]" />
                         {isJp ? '前回:' : 'Nhắn gần nhất:'}{' '}
                         <strong>{record.lastSentAt || record.lastContactDate || '—'}</strong> →{' '}
@@ -1940,23 +1941,31 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         <strong>{record.nextScheduledDate || '—'}</strong>
                       </span>
                       {record.lastReplyAt && (
-                        <span className="font-mono text-emerald-700 tabular-nums">
+                        <span className="font-mono text-emerald-700 tabular-nums whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
                           💬 {isJp ? '最終返信:' : 'Phản hồi:'} <strong>{record.lastReplyAt}</strong>
                         </span>
                       )}
                       {record.residenceCardNumber && (
-                        <span className="font-mono tabular-nums">
+                        <span className="font-mono tabular-nums whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
                           🪪 {record.residenceCardNumber}
                           {record.visaExpiry ? ` (${record.visaExpiry})` : ''}
                         </span>
                       )}
-                      {record.fbName && <span>💬 FB: {record.fbName}</span>}
-                      {record.phone && <span className="font-mono">📞 {record.phone}</span>}
+                      {record.fbName && (
+                        <span className="[word-break:keep-all] [overflow-wrap:break-word]">
+                          💬 FB: {record.fbName}
+                        </span>
+                      )}
+                      {record.phone && (
+                        <span className="font-mono whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
+                          📞 {record.phone}
+                        </span>
+                      )}
                     </div>
 
                     {/* INLINE BIRTH YEAR / BIRTHDATE / GENDER FOR PRONOUNS */}
-                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
-                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569]">
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] [word-break:keep-all] [overflow-wrap:break-word]">
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] whitespace-nowrap">
                         <span>{isJp ? '生年:' : 'Năm sinh:'}</span>
                         <input
                           type="number"
@@ -1980,7 +1989,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         />
                       </label>
 
-                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569]">
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] whitespace-nowrap">
                         <span>{isJp ? '生年月日:' : 'Ngày sinh:'}</span>
                         <input
                           type="date"
@@ -2003,7 +2012,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         />
                       </label>
 
-                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569]">
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] whitespace-nowrap">
                         <span>{isJp ? '性別:' : 'Giới tính:'}</span>
                         <select
                           value={record.gender || ''}
@@ -2026,15 +2035,15 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       </label>
 
                       {activeLang === 'vi' && (
-                        <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                        <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
                           🗣️ {pronounInfo.ruleSummary}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* TOP-RIGHT QUICK CONTROLS */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  {/* ROW 2: DEDICATED HORIZONTAL ACTION TOOLBAR (NO COLUMN COMPRESSION) */}
+                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-[#F1F5F9] pt-2">
                     <select
                       aria-label={isJp ? '連絡曜日' : 'Thứ hỏi thăm'}
                       value={record.weekdaySchedule}
@@ -2057,7 +2066,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       ))}
                     </select>
 
-                    <label className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer">
+                    <label className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap shrink-0 [word-break:keep-all] cursor-pointer">
                       {isOcrBusy ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
@@ -2081,7 +2090,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleOpenCardMedia(record)}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 [word-break:keep-all] cursor-pointer"
                       >
                         <Eye className="h-3.5 w-3.5" />
                         {isJp ? 'カード画像' : 'Ảnh thẻ'}
@@ -2092,7 +2101,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       type="button"
                       disabled={record.reactionStatus === 'resigning_excluded'}
                       onClick={() => handleOpenTransferModal(record, todayYmd)}
-                      className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0 [word-break:keep-all] cursor-pointer"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       {record.reactionStatus === 'resigning_excluded'
@@ -2108,7 +2117,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       type="button"
                       disabled={record.reactionStatus === 'resigning_excluded'}
                       onClick={() => handleOpenSelfSupportModal(record)}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 [word-break:keep-all] cursor-pointer disabled:opacity-50 ${
                         record.reactionStatus === 'self_support_switched'
                           ? 'border-indigo-400 bg-indigo-600 text-white hover:bg-indigo-700'
                           : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
@@ -2131,7 +2140,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         onDeleteRecord(record);
                       }}
                       title={isJp ? '削除' : 'Xóa'}
-                      className="rounded-md border border-transparent p-1 text-[#94A3B8] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                      className="ml-auto rounded-md border border-transparent p-1.5 text-[#94A3B8] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -2406,7 +2415,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         {isJp ? '🗓️ 定期面談:' : '🗓️ Mặt định kỳ (3 tháng):'}
                       </span>
                       <span
-                        className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+                        className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${
                           mendanInfo.tone === 'rose'
                             ? 'border-rose-300 bg-rose-50 text-rose-700'
                             : mendanInfo.tone === 'amber'
@@ -2418,7 +2427,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       >
                         {isJp ? mendanInfo.badgeJa : mendanInfo.badgeVi}
                       </span>
-                      <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                      <span className="font-mono text-[11px] text-[#64748B] tabular-nums whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
                         {isJp ? '前回:' : 'Lần trước:'}{' '}
                         <strong className="text-[#0F172A]">
                           {record.lastMendanDate || (isJp ? '未実施' : 'Chưa có')}
