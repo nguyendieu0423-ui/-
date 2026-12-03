@@ -37,18 +37,23 @@ import type {
   NyukanBilingualLang,
   NyukanCompanyMaster,
   RegisteredSupportOrgMaster,
+  ResignationTurnoverReasonCategory,
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
+  WeeklyFollowupTopicIndex,
   WeeklyFollowupWeekday,
+  WeeklyVisaProcedureType,
   WeeklyVisaRenewalStage,
 } from '../types/crm';
 import { RESIGNATION_NATIONALITIES, STORAGE_KEYS } from '../data/seedData';
 import {
   addDaysToYmd,
   assessVisaExpiryForResignation,
+  diffDaysFromYmd,
   getJstTodayYmd,
   normalizeFlexibleDateToYmd,
   normalizeResignationNationality,
+  RESIGNATION_TURNOVER_REASONS,
   sanitizeResidenceCardNumber,
 } from '../utils/resignationHelpers';
 import {
@@ -70,6 +75,7 @@ import {
 import {
   applyScannedResidenceCardToWeeklyRecord,
   applyVisaStageTransition,
+  assessWeeklyMendanSchedule,
   assessWeeklyVisaRenewalAlert,
   buildTransferConfirmationMessages,
   buildWeeklyCheckinMessage,
@@ -80,21 +86,27 @@ import {
   exportWeeklyFollowupsToExcel,
   getWeeklyDefaultLang,
   inspectWeeklyFollowupSpreadsheetFile,
+  isNenmatsuChoseiSeason,
   markWeeklyRecordSent,
   matchWeeklyRecordToCandidate,
   mergeImportedWeeklyFollowupsPreservingExisting,
   normalizeWeeklyFollowupDates,
   parseBirthYearFromFlexibleInput,
   parseWeeklyFollowupCsvOrTsv,
+  recordPeriodicMendanCompleted,
   recordWeeklyFollowupReply,
   resolveVietnamesePronouns,
+  resolveWeeklyResidenceStatusBadge,
   resolveWeeklyVisaRenewalStage,
   WEEKLY_CHECKIN_TOPICS,
   WEEKLY_REACTION_META,
+  WEEKLY_VISA_PROCEDURE_META,
+  WEEKLY_VISA_PROCEDURE_OPTIONS,
   WEEKLY_VISA_STAGE_META,
   WEEKLY_VISA_STAGE_OPTIONS,
   WEEKLY_WEEKDAY_OPTIONS,
   type WeeklyFollowupSheetInspection,
+  type WeeklyTransferToResignationOptions,
 } from '../utils/weeklyFollowupHelpers';
 import {
   buildSelfSupportTransitionMessages,
@@ -118,12 +130,13 @@ interface WeeklyFollowupTabProps {
   onOpenCandidateProfile?: (candidate: Candidate) => void;
   onTransferToResignation: (
     record: WeeklyFollowupRecord,
-    resignationDate: string
+    resignationDate: string,
+    options?: WeeklyTransferToResignationOptions
   ) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 25;
 
 const LANG_SELECTOR_OPTIONS: Array<{
   code: NyukanBilingualLang | 'jp';
@@ -191,7 +204,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchDraft.trim().toLowerCase());
-    }, 300);
+    }, 250);
     return () => clearTimeout(timer);
   }, [searchDraft]);
 
@@ -202,21 +215,29 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const [visaFilter, setVisaFilter] = useState<
     'all' | 'action_needed' | WeeklyVisaRenewalStage
   >('all');
+  const [procedureFilter, setProcedureFilter] = useState<'all' | WeeklyVisaProcedureType>('all');
+  const [companyFilter, setCompanyFilter] = useState<'all' | string>('all');
+  const [mendanFilter, setMendanFilter] = useState<'all' | 'due_soon'>('all');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Per-card message composer, reply draft, and history toggle state
+  // Per-card message composer, reply draft, mendan draft, and history toggle state
   const [cardLangOverrides, setCardLangOverrides] = useState<
     Record<string, NyukanBilingualLang | 'jp'>
   >({});
   const [cardTopicOverrides, setCardTopicOverrides] = useState<
-    Record<string, 0 | 1 | 2 | 3>
+    Record<string, WeeklyFollowupTopicIndex>
   >({});
   const [cardMessageDrafts, setCardMessageDrafts] = useState<Record<string, string>>({});
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [replyReactionDrafts, setReplyReactionDrafts] = useState<
     Record<string, WeeklyFollowupReaction>
   >({});
+  const [mendanMethodDrafts, setMendanMethodDrafts] = useState<
+    Record<string, '対面' | 'オンライン'>
+  >({});
+  const [mendanNoteDrafts, setMendanNoteDrafts] = useState<Record<string, string>>({});
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
+  const [expandedTimelineIds, setExpandedTimelineIds] = useState<Record<string, boolean>>({});
 
   // Import / Multi-sheet Picker / Google Sheets Sync / Bulk Delete modals
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
@@ -282,10 +303,15 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     media: StoredResidenceCardMedia | null;
   } | null>(null);
 
-  // Transfer to resignation modal
+  // Transfer to resignation modal (with 3 dates + paid leave + turnover reason)
   const [transferModal, setTransferModal] = useState<{
     record: WeeklyFollowupRecord;
+    lastWorkDate: string;
+    paidLeaveDays: string;
     resignationDate: string;
+    dormitoryMoveOutDate: string;
+    turnoverReasonCategory: ResignationTurnoverReasonCategory;
+    notes: string;
     transferred: boolean;
     candidateNativeMsg: string;
     eigyoJapaneseMsg: string;
@@ -322,6 +348,20 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     [records]
   );
 
+  const nenmatsuSeasonActive = useMemo(() => isNenmatsuChoseiSeason(todayYmd), [todayYmd]);
+
+  const dynamicCompanyOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of normalizedRecords) {
+      const comp = String(r.companyName || '').trim();
+      if (!comp) continue;
+      counts.set(comp, (counts.get(comp) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja'))
+      .map(([name, count]) => ({ name, count }));
+  }, [normalizedRecords]);
+
   // Summary KPIs
   const summaryStats = useMemo(() => {
     let notContacted = 0;
@@ -329,6 +369,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     let replyConfirmed = 0;
     let excluded = 0;
     let selfSupport = 0;
+    let mendanDueCount = 0;
     const byWeekday: Record<WeeklyFollowupWeekday, number> = {
       火曜: 0,
       水曜: 0,
@@ -343,6 +384,11 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       preparing_docs: 0,
       nyukan_applying: 0,
       renewed_completed: 0,
+    };
+    const procedureCounts: Record<WeeklyVisaProcedureType, number> = {
+      koshin: 0,
+      henko: 0,
+      company_change: 0,
     };
     for (const r of normalizedRecords) {
       byWeekday[r.weekdaySchedule] = (byWeekday[r.weekdaySchedule] || 0) + 1;
@@ -364,6 +410,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         ) {
           visaCounts.actionNeeded += 1;
         }
+        const procType: WeeklyVisaProcedureType = r.visaProcedureType || 'koshin';
+        procedureCounts[procType] = (procedureCounts[procType] || 0) + 1;
+        if (r.reactionStatus !== 'self_support_switched') {
+          const mendan = assessWeeklyMendanSchedule(r, todayYmd);
+          if (mendan.isDueSoonOrOverdue) mendanDueCount += 1;
+        }
       }
     }
     return {
@@ -373,8 +425,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       replyConfirmed,
       excluded,
       selfSupport,
+      mendanDueCount,
       byWeekday,
       visaCounts,
+      procedureCounts,
     };
   }, [normalizedRecords, candidates, todayYmd]);
 
@@ -385,12 +439,29 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         record,
         schedule: computeWeeklyFollowupScheduleStatus(record, todayYmd),
         visaInfo: resolveWeeklyVisaRenewalStage(record, linkedCand, todayYmd),
+        mendanInfo: assessWeeklyMendanSchedule(record, todayYmd),
       };
     });
 
-    const filtered = withStatus.filter(({ record, schedule, visaInfo }) => {
+    const filtered = withStatus.filter(({ record, schedule, visaInfo, mendanInfo }) => {
       if (weekdayFilter !== 'all' && record.weekdaySchedule !== weekdayFilter) return false;
       if (statusFilter !== 'all' && schedule.kind !== statusFilter) return false;
+      if (procedureFilter !== 'all') {
+        if (record.reactionStatus === 'resigning_excluded') return false;
+        if ((record.visaProcedureType || 'koshin') !== procedureFilter) return false;
+      }
+      if (companyFilter !== 'all') {
+        if (String(record.companyName || '').trim() !== companyFilter) return false;
+      }
+      if (mendanFilter === 'due_soon') {
+        if (
+          record.reactionStatus === 'resigning_excluded' ||
+          record.reactionStatus === 'self_support_switched' ||
+          !mendanInfo.isDueSoonOrOverdue
+        ) {
+          return false;
+        }
+      }
       if (visaFilter !== 'all') {
         if (record.reactionStatus === 'resigning_excluded') return false;
         if (visaFilter === 'action_needed') {
@@ -416,6 +487,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           record.fbName,
           record.phone,
           record.memo,
+          record.lastMendanNote,
           record.birthDate,
           record.birthYear ? String(record.birthYear) : '',
         ]
@@ -435,11 +507,30 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     });
 
     return filtered;
-  }, [normalizedRecords, candidates, weekdayFilter, statusFilter, visaFilter, debouncedSearch, todayYmd]);
+  }, [
+    normalizedRecords,
+    candidates,
+    weekdayFilter,
+    statusFilter,
+    visaFilter,
+    procedureFilter,
+    companyFilter,
+    mendanFilter,
+    debouncedSearch,
+    todayYmd,
+  ]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [weekdayFilter, statusFilter, visaFilter, debouncedSearch]);
+  }, [
+    weekdayFilter,
+    statusFilter,
+    visaFilter,
+    procedureFilter,
+    companyFilter,
+    mendanFilter,
+    debouncedSearch,
+  ]);
 
   const visibleItems = useMemo(
     () => filteredAndSorted.slice(0, visibleCount),
@@ -837,7 +928,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const getActiveLang = (rec: WeeklyFollowupRecord): NyukanBilingualLang | 'jp' =>
     cardLangOverrides[rec.id] || getWeeklyDefaultLang(rec);
 
-  const getActiveTopic = (rec: WeeklyFollowupRecord): 0 | 1 | 2 | 3 =>
+  const getActiveTopic = (rec: WeeklyFollowupRecord): WeeklyFollowupTopicIndex =>
     cardTopicOverrides[rec.id] !== undefined ? cardTopicOverrides[rec.id] : rec.topicIndex;
 
   const getActiveMessageText = (
@@ -856,7 +947,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
   const handleSelectTopicOrLang = (
     rec: WeeklyFollowupRecord,
-    nextTopic: 0 | 1 | 2 | 3,
+    nextTopic: WeeklyFollowupTopicIndex,
     nextLang: NyukanBilingualLang | 'jp',
     linkedCandidate?: Candidate
   ) => {
@@ -997,10 +1088,57 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     setVisaCompleteModal(null);
   };
 
+  const handleCompletePeriodicMendan = (rec: WeeklyFollowupRecord) => {
+    const method = mendanMethodDrafts[rec.id] || rec.lastMendanMethod || 'オンライン';
+    const note = (mendanNoteDrafts[rec.id] || '').trim();
+    const updated = recordPeriodicMendanCompleted(rec, method, note, todayYmd);
+    onSaveSingleRecord(updated, false);
+    setMendanNoteDrafts((prev) => {
+      if (prev[rec.id] === undefined) return prev;
+      const next = { ...prev };
+      delete next[rec.id];
+      return next;
+    });
+    onNotify(
+      isJp
+        ? `🗓️ ${rec.fullName}: 本日の定期面談を記録しました（次回予定: ${updated.nextMendanDate}）`
+        : `🗓️ ${rec.fullName}: Đã hoàn tất mặt định kỳ hôm nay (Lịch kế tiếp: ${updated.nextMendanDate})`,
+      'success'
+    );
+  };
+
+  const handleOpenTransferModal = (rec: WeeklyFollowupRecord, suggestedResigDate: string) => {
+    setTransferModal({
+      record: rec,
+      lastWorkDate: suggestedResigDate || todayYmd,
+      paidLeaveDays: '0',
+      resignationDate: suggestedResigDate || todayYmd,
+      dormitoryMoveOutDate: suggestedResigDate || todayYmd,
+      turnoverReasonCategory: 'salary_shift',
+      notes: '',
+      transferred: false,
+      candidateNativeMsg: '',
+      eigyoJapaneseMsg: '',
+    });
+  };
+
   const handleConfirmTransfer = () => {
     if (!transferModal) return;
     const cleanDate = normalizeFlexibleDateToYmd(transferModal.resignationDate) || todayYmd;
-    onTransferToResignation(transferModal.record, cleanDate);
+    const cleanLastWork =
+      normalizeFlexibleDateToYmd(transferModal.lastWorkDate) || cleanDate;
+    const cleanDormOut =
+      normalizeFlexibleDateToYmd(transferModal.dormitoryMoveOutDate) || cleanDate;
+    const parsedPaidLeave = Number(transferModal.paidLeaveDays);
+    const paidLeaveDays = Number.isFinite(parsedPaidLeave) && parsedPaidLeave >= 0 ? Math.round(parsedPaidLeave) : 0;
+
+    onTransferToResignation(transferModal.record, cleanDate, {
+      lastWorkDate: cleanLastWork,
+      paidLeaveDays,
+      dormitoryMoveOutDate: cleanDormOut,
+      turnoverReasonCategory: transferModal.turnoverReasonCategory,
+      notes: transferModal.notes.trim() || undefined,
+    });
     const msgs = buildTransferConfirmationMessages(
       transferModal.record,
       cleanDate,
@@ -1008,7 +1146,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     );
     setTransferModal({
       ...transferModal,
+      lastWorkDate: cleanLastWork,
       resignationDate: cleanDate,
+      dormitoryMoveOutDate: cleanDormOut,
       transferred: true,
       candidateNativeMsg: msgs.candidateNativeMsg,
       eigyoJapaneseMsg: msgs.eigyoJapaneseMsg,
@@ -1101,16 +1241,19 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
+            <h2 className="flex flex-wrap items-center gap-2 text-base font-bold text-[#0F172A]">
               <MessageCircle className="h-5 w-5 text-emerald-600" />
               {isJp
-                ? '週1回フォロー連絡（火曜〜金曜 定期チェックイン）'
-                : 'Hỏi thăm hàng tuần (Lịch Thứ 3 ~ Thứ 6 & Nhật ký phản hồi)'}
+                ? '支援中特定技能一覧（週次フォロー・ビザ・定期面談統合管理）'
+                : 'DS Tokutei đang shien · 支援中特定技能一覧'}
+              <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                {summaryStats.total} {isJp ? '名' : 'nhân sự'}
+              </span>
             </h2>
             <p className="mt-1 text-xs text-[#64748B]">
               {isJp
-                ? '3段階ステータス（未連絡 / 返信待ち / 返信確認済）・連絡履歴ログ・担当者生年に応じたベトナム語敬称自動判定を搭載。'
-                : 'Theo dõi rõ 3 trạng thái (Chưa nhắn / Chờ trả lời / Đã phản hồi), lưu lịch sử từng tuần & tự chia xưng hô tiếng Việt theo năm sinh.'}
+                ? '週次チェックイン（年末調整含む5トピック）・在留資格手続き種別・3ヶ月定期面談の次回予測を一画面で管理。'
+                : 'Quản lý khép kín hỏi thăm hàng tuần (5 chủ đề gồm Nenmatsu Chosei), phân loại thủ tục Visa & mặt định kỳ 3 tháng.'}
             </p>
           </div>
 
@@ -1382,12 +1525,19 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 ? `⏳ 返信待ちのみ (${summaryStats.waitingReply})`
                 : `⏳ 返信待ちのみ (Chờ trả lời: ${summaryStats.waitingReply})`}
             </button>
-            {(statusFilter !== 'all' || visaFilter !== 'all') && (
+            {(statusFilter !== 'all' ||
+              visaFilter !== 'all' ||
+              procedureFilter !== 'all' ||
+              companyFilter !== 'all' ||
+              mendanFilter !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
                   setStatusFilter('all');
                   setVisaFilter('all');
+                  setProcedureFilter('all');
+                  setCompanyFilter('all');
+                  setMendanFilter('all');
                 }}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -1492,6 +1642,99 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             );
           })}
         </div>
+
+        {/* PROCEDURE TYPE + MENDAN ALERT CHIPS */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[#F1F5F9] pt-2">
+          <span className="text-[11px] font-bold text-[#475569] whitespace-nowrap shrink-0">
+            {isJp ? '📑 手続き種別:' : '📑 Loại thủ tục:'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setProcedureFilter('all')}
+            className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+              procedureFilter === 'all'
+                ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+            }`}
+          >
+            {isJp ? 'すべて' : 'Tất cả'}
+          </button>
+          {WEEKLY_VISA_PROCEDURE_OPTIONS.map((proc) => {
+            const meta = WEEKLY_VISA_PROCEDURE_META[proc];
+            const active = procedureFilter === proc;
+            return (
+              <button
+                key={proc}
+                type="button"
+                onClick={() =>
+                  setProcedureFilter((prev) => (prev === proc ? 'all' : proc))
+                }
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                  active
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : `${meta.badgeClass} hover:opacity-90`
+                }`}
+              >
+                {isJp ? meta.labelJa : meta.labelVi} ({summaryStats.procedureCounts[proc] || 0})
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() =>
+              setMendanFilter((prev) => (prev === 'due_soon' ? 'all' : 'due_soon'))
+            }
+            className={`ml-auto rounded-md border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+              mendanFilter === 'due_soon'
+                ? 'border-orange-600 bg-orange-600 text-white'
+                : 'border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100'
+            }`}
+          >
+            {isJp
+              ? `🗓️ 定期面談要対応 (${summaryStats.mendanDueCount})`
+              : `🗓️ Cần mặt định kỳ 3T (${summaryStats.mendanDueCount})`}
+          </button>
+        </div>
+
+        {/* DYNAMIC RECEIVING COMPANY CHIPS */}
+        {dynamicCompanyOptions.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[#F1F5F9] pt-2">
+            <span className="text-[11px] font-bold text-[#475569] whitespace-nowrap shrink-0">
+              {isJp ? '🏢 受入企業:' : '🏢 Công ty:'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCompanyFilter('all')}
+              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                companyFilter === 'all'
+                  ? 'border-[#16A34A] bg-emerald-50 text-[#16A34A]'
+                  : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              {isJp ? '全企業' : 'Tất cả'} ({dynamicCompanyOptions.length})
+            </button>
+            {dynamicCompanyOptions.map((c) => {
+              const active = companyFilter === c.name;
+              return (
+                <button
+                  key={c.name}
+                  type="button"
+                  onClick={() =>
+                    setCompanyFilter((prev) => (prev === c.name ? 'all' : c.name))
+                  }
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                    active
+                      ? 'border-[#16A34A] bg-[#16A34A] text-white font-semibold'
+                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:bg-slate-100'
+                  }`}
+                >
+                  {c.name} ({c.count})
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* CARDS LIST */}
@@ -1515,7 +1758,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {visibleItems.map(({ record, schedule }) => {
+          {visibleItems.map(({ record, schedule, mendanInfo }) => {
             const linkedCand = matchWeeklyRecordToCandidate(record, candidates);
             const visaAlert = assessVisaExpiryForResignation(
               record.visaExpiry || linkedCand?.visaExpiry
@@ -1525,13 +1768,25 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               linkedCand,
               todayYmd
             );
+            const residenceBadge = resolveWeeklyResidenceStatusBadge(
+              record.visaStatus || linkedCand?.visaStatus
+            );
+            const procMeta = WEEKLY_VISA_PROCEDURE_META[record.visaProcedureType || 'koshin'];
             const activeTopic = getActiveTopic(record);
             const activeLang = getActiveLang(record);
             const messageText = getActiveMessageText(record, linkedCand);
             const isOcrBusy = ocrLoadingId === record.id;
             const pronounInfo = resolveVietnamesePronouns(record, senderBirthYear);
             const historyLogs = record.historyLogs || [];
+            const latestHistoryLog = historyLogs[0];
+            const latestRepliedLog = historyLogs.find((h) => Boolean(h.replyConfirmedAt || h.replySummary));
+            const sentDayDiff = record.lastContactDate
+              ? Math.max(0, diffDaysFromYmd(record.lastContactDate, todayYmd))
+              : null;
             const isHistoryOpen = Boolean(expandedHistoryIds[record.id]);
+            const isTimelineOpen = Boolean(expandedTimelineIds[record.id]);
+            const timelineEvents = record.lifecycleTimeline || [];
+            const mendanHistory = record.mendanHistory || [];
             const isExcludedOrSelfSupport =
               record.reactionStatus === 'resigning_excluded' ||
               record.reactionStatus === 'self_support_switched';
@@ -1584,6 +1839,16 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                           {record.nationality}
                         </span>
                       )}
+                      <span
+                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${residenceBadge.badgeClass}`}
+                      >
+                        {isJp ? residenceBadge.labelJa : residenceBadge.labelVi}
+                      </span>
+                      <span
+                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${procMeta.badgeClass}`}
+                      >
+                        {isJp ? procMeta.labelJa : procMeta.labelVi}
+                      </span>
                       <span
                         className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${scheduleBadgeClass}`}
                       >
@@ -1826,15 +2091,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                     <button
                       type="button"
                       disabled={record.reactionStatus === 'resigning_excluded'}
-                      onClick={() =>
-                        setTransferModal({
-                          record,
-                          resignationDate: todayYmd,
-                          transferred: false,
-                          candidateNativeMsg: '',
-                          eigyoJapaneseMsg: '',
-                        })
-                      }
+                      onClick={() => handleOpenTransferModal(record, todayYmd)}
                       className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <LogOut className="h-3.5 w-3.5" />
@@ -1908,6 +2165,38 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             {isJp
                               ? WEEKLY_VISA_STAGE_META[stageKey].labelJa
                               : WEEKLY_VISA_STAGE_META[stageKey].labelVi}
+                          </option>
+                        ))}
+                      </select>
+
+                      <span className="text-[11px] font-bold text-[#334155] whitespace-nowrap shrink-0">
+                        {isJp ? '📑 手続き:' : '📑 Loại:'}
+                      </span>
+                      <select
+                        aria-label={isJp ? '在留手続き種別' : 'Loại thủ tục Visa'}
+                        value={record.visaProcedureType || 'koshin'}
+                        onChange={(e) => {
+                          const nextProc = e.target.value as WeeklyVisaProcedureType;
+                          const updated = normalizeWeeklyFollowupDates({
+                            ...record,
+                            visaProcedureType: nextProc,
+                            updatedAt: new Date().toISOString(),
+                          });
+                          onSaveSingleRecord(updated, false);
+                          setCardMessageDrafts((prev) => {
+                            if (prev[record.id] === undefined) return prev;
+                            const next = { ...prev };
+                            delete next[record.id];
+                            return next;
+                          });
+                        }}
+                        className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${procMeta.badgeClass}`}
+                      >
+                        {WEEKLY_VISA_PROCEDURE_OPTIONS.map((pKey) => (
+                          <option key={pKey} value={pKey}>
+                            {isJp
+                              ? WEEKLY_VISA_PROCEDURE_META[pKey].labelJa
+                              : WEEKLY_VISA_PROCEDURE_META[pKey].labelVi}
                           </option>
                         ))}
                       </select>
@@ -2002,14 +2291,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              setTransferModal({
+                              handleOpenTransferModal(
                                 record,
-                                resignationDate:
-                                  weeklyVisaAutoAlert.visaExpiryYmd || todayYmd,
-                                transferred: false,
-                                candidateNativeMsg: '',
-                                eigyoJapaneseMsg: '',
-                              })
+                                weeklyVisaAutoAlert.visaExpiryYmd || todayYmd
+                              )
                             }
                             className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
                           >
@@ -2049,6 +2334,183 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                               : '🎉 Đã xong Visa (Cập nhật thẻ mới)'}
                           </button>
                         )}
+                    </div>
+                  </div>
+                )}
+
+                {/* INLINE LATEST CONTACT & REPLY SUMMARY PANEL */}
+                <div className="mt-2.5 grid grid-cols-1 gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-[#475569]">
+                      {isJp ? '📤 最終連絡（直近送信）' : '📤 Liên lạc gần nhất (Đã nhắn)'}
+                    </div>
+                    {record.lastSentAt || record.lastContactDate ? (
+                      <div className="mt-0.5 text-[#0F172A]">
+                        <span className="font-mono font-semibold tabular-nums">
+                          {record.lastSentAt || record.lastContactDate}
+                        </span>
+                        {latestHistoryLog?.topicLabel && (
+                          <span className="ml-1.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#334155]">
+                            {latestHistoryLog.topicLabel}
+                          </span>
+                        )}
+                        {latestHistoryLog?.messagePreview && (
+                          <div className="mt-0.5 truncate text-[11px] text-[#64748B]">
+                            {latestHistoryLog.messagePreview}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-[11px] text-rose-600 font-medium">
+                        {isJp ? '未連絡（まだ送信履歴がありません）' : 'Chưa có lịch sử nhắn tin'}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 border-t border-[#E2E8F0] pt-1.5 sm:border-l sm:border-t-0 sm:pl-3 sm:pt-0">
+                    <div className="text-[10px] font-bold text-[#475569]">
+                      {isJp ? '📥 最終返信（直近反応）' : '📥 Phản hồi gần nhất'}
+                    </div>
+                    {record.lastReplyAt || latestRepliedLog?.replySummary || record.memo ? (
+                      <div className="mt-0.5 text-[#0F172A]">
+                        {record.lastReplyAt && (
+                          <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                            {record.lastReplyAt}
+                          </span>
+                        )}
+                        {(latestRepliedLog?.replySummary || record.memo) && (
+                          <div className="mt-0.5 line-clamp-2 text-[11px] text-[#334155]">
+                            {latestRepliedLog?.replySummary || record.memo}
+                          </div>
+                        )}
+                      </div>
+                    ) : record.contactState === 'waiting_reply' && sentDayDiff !== null ? (
+                      <div className="mt-0.5 text-[11px] font-semibold text-amber-700 tabular-nums">
+                        {isJp
+                          ? `⏳ 未返信（送信から ${sentDayDiff}日経過）`
+                          : `⏳ Chưa trả lời (đã qua ${sentDayDiff} ngày từ lúc gửi)`}
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-[11px] text-[#64748B]">
+                        {isJp ? '返信記録なし' : 'Chưa ghi nhận phản hồi'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3-MONTH PERIODIC MENDAN TRACKING BAR */}
+                {!isExcludedOrSelfSupport && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-[#334155] whitespace-nowrap shrink-0">
+                        {isJp ? '🗓️ 定期面談:' : '🗓️ Mặt định kỳ (3 tháng):'}
+                      </span>
+                      <span
+                        className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+                          mendanInfo.tone === 'rose'
+                            ? 'border-rose-300 bg-rose-50 text-rose-700'
+                            : mendanInfo.tone === 'amber'
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
+                            : mendanInfo.tone === 'emerald'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-600'
+                        }`}
+                      >
+                        {isJp ? mendanInfo.badgeJa : mendanInfo.badgeVi}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                        {isJp ? '前回:' : 'Lần trước:'}{' '}
+                        <strong className="text-[#0F172A]">
+                          {record.lastMendanDate || (isJp ? '未実施' : 'Chưa có')}
+                        </strong>
+                        {record.lastMendanMethod ? ` (${record.lastMendanMethod})` : ''} →{' '}
+                        {isJp ? '次回予測:' : 'Dự kiến (+3T):'}{' '}
+                        <strong className="text-[#0F172A]">
+                          {mendanInfo.nextMendanDate || '—'}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        aria-label={isJp ? '面談方法' : 'Hình thức mặt định kỳ'}
+                        value={mendanMethodDrafts[record.id] || record.lastMendanMethod || 'オンライン'}
+                        onChange={(e) =>
+                          setMendanMethodDrafts((prev) => ({
+                            ...prev,
+                            [record.id]: e.target.value as '対面' | 'オンライン',
+                          }))
+                        }
+                        className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] cursor-pointer"
+                      >
+                        <option value="オンライン">💻 オンライン</option>
+                        <option value="対面">🤝 対面</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={mendanNoteDrafts[record.id] || ''}
+                        onChange={(e) =>
+                          setMendanNoteDrafts((prev) => ({
+                            ...prev,
+                            [record.id]: e.target.value,
+                          }))
+                        }
+                        placeholder={
+                          isJp ? '面談メモ（任意）...' : 'Ghi chú buổi gặp (tùy chọn)...'
+                        }
+                        className="w-40 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleCompletePeriodicMendan(record)}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-600 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {isJp ? '✅ 本日定期面談完了 (+3ヶ月)' : '✅ Xong mặt định kỳ hôm nay (+3T)'}
+                      </button>
+                      {(timelineEvents.length > 0 || mendanHistory.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedTimelineIds((prev) => ({
+                              ...prev,
+                              [record.id]: !prev[record.id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] font-semibold text-[#475569] hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          🧭 {timelineEvents.length + mendanHistory.length}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {isTimelineOpen && (timelineEvents.length > 0 || mendanHistory.length > 0) && (
+                  <div className="mt-2 rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-[11px]">
+                    <div className="font-bold text-[#334155]">
+                      {isJp ? '🧭 支援・定期面談タイムライン' : '🧭 Dòng thời gian Shien & Mặt định kỳ'}
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      {timelineEvents.slice(0, 8).map((ev) => (
+                        <div key={ev.id} className="flex flex-wrap items-center gap-2 text-[#475569]">
+                          <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                            {ev.date}
+                          </span>
+                          <span className="font-semibold text-indigo-700">
+                            {isJp ? ev.titleJa : ev.titleVi}
+                          </span>
+                          {ev.detail && <span>· {ev.detail}</span>}
+                        </div>
+                      ))}
+                      {mendanHistory.slice(0, 6).map((m) => (
+                        <div key={m.id} className="flex flex-wrap items-center gap-2 text-[#475569]">
+                          <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                            {m.date}
+                          </span>
+                          <span>🗓️ {m.method}</span>
+                          {m.note && <span>· {m.note}</span>}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -2136,13 +2598,14 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   </button>
                 </div>
 
-                {/* 4-TOPIC ROTATING CHECK-IN COMPOSER */}
+                {/* 5-TOPIC ROTATING CHECK-IN COMPOSER (INCLUDING TOPIC 5 NENMATSU CHOSEI) */}
                 {!isExcludedOrSelfSupport && (
                   <div className="mt-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1">
                         {WEEKLY_CHECKIN_TOPICS.map((topic) => {
                           const isCur = activeTopic === topic.index;
+                          const isNenmatsuTopic = topic.index === 4;
                           return (
                             <button
                               key={topic.index}
@@ -2157,11 +2620,20 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                               }
                               className={`rounded px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                                 isCur
-                                  ? 'bg-[#0F172A] text-white'
+                                  ? isNenmatsuTopic
+                                    ? 'bg-amber-700 text-white'
+                                    : 'bg-[#0F172A] text-white'
+                                  : isNenmatsuTopic && nenmatsuSeasonActive
+                                  ? 'border border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
                                   : 'border border-[#E2E8F0] bg-white text-[#475569] hover:bg-slate-50'
                               }`}
                             >
                               {isJp ? topic.titleJa : topic.titleVi}
+                              {isNenmatsuTopic && nenmatsuSeasonActive && (
+                                <span className="ml-1 rounded bg-amber-200 px-1 py-0.5 text-[9px] font-bold text-amber-900">
+                                  🍁 9/15~10/25
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -2201,7 +2673,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                     </div>
 
                     <textarea
-                      rows={weeklyVisaAutoAlert.isAlert ? 4 : 2}
+                      rows={activeTopic === 4 ? 8 : weeklyVisaAutoAlert.isAlert ? 4 : 2}
                       value={messageText}
                       onChange={(e) =>
                         setCardMessageDrafts((prev) => ({
@@ -2308,7 +2780,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       </p>
                     ) : (
                       <div className="space-y-2">
-                        {historyLogs.map((entry) => {
+                        {historyLogs.slice(0, 10).map((entry) => {
                           const reactMeta = entry.reactionStatus
                             ? WEEKLY_REACTION_META[entry.reactionStatus]
                             : null;
@@ -2349,6 +2821,13 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             </div>
                           );
                         })}
+                        {historyLogs.length > 10 && (
+                          <div className="text-[11px] text-[#64748B]">
+                            {isJp
+                              ? `※ 直近10件を表示中（全${historyLogs.length}件）`
+                              : `※ Đang hiển thị 10 lần gần nhất (tổng ${historyLogs.length} lần)`}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2867,13 +3346,69 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               <div className="mt-4 space-y-3">
                 <p className="text-xs text-[#475569]">
                   {isJp
-                    ? '退職予定日を確定すると、退職者管理タブへ自動登録（退職日＋14日以内の入管届出リマインド付）され、週次フォローリスト上は「退職予定（対象外）」に切り替わります。'
-                    : 'Khi xác nhận ngày nghỉ việc, hệ thống sẽ tự tạo hồ sơ bên Quản lý nghỉ việc (kèm nhắc hạn 14 ngày Nyukan), đồng thời chuyển trạng thái người này thành "Sắp nghỉ việc (Đã chuyển)".'}
+                    ? '最終出社日・有給休暇残日数・有給消化後の正式退職日・寮退去日・離職理由を入力して確定すると、退職者管理タブへ自動登録（退職日＋14日以内の入管届出・退職後4書類リマインド付）されます。'
+                    : 'Nhập ngày đi làm cuối cùng, số ngày Yukyu còn, ngày nghỉ việc chính thức sau Yukyu, ngày ra KTX & lý do nghỉ để chuyển sang Quản lý nghỉ việc (tự tính hạn 14 ngày Nyukan & checklist 4 giấy tờ).'}
                 </p>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label className="block text-xs font-semibold text-[#334155]">
-                      {isJp ? '退職予定日 *' : 'Ngày dự kiến nghỉ việc *'}
+                      {isJp ? '① 最終出社日' : '① Ngày đi làm cuối cùng'}
+                    </label>
+                    <input
+                      type="date"
+                      value={transferModal.lastWorkDate}
+                      onChange={(e) => {
+                        const nextLastWork = e.target.value;
+                        const paidNum = Math.max(0, Math.round(Number(transferModal.paidLeaveDays) || 0));
+                        const autoResig =
+                          nextLastWork && paidNum > 0
+                            ? addDaysToYmd(nextLastWork, paidNum)
+                            : nextLastWork || transferModal.resignationDate;
+                        setTransferModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                lastWorkDate: nextLastWork,
+                                resignationDate: autoResig,
+                              }
+                            : prev
+                        );
+                      }}
+                      className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      {isJp ? '② 有給休暇残日数（日）' : '② Số ngày Yukyu còn lại'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={transferModal.paidLeaveDays}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const paidNum = Math.max(0, Math.round(Number(val) || 0));
+                        const baseWork = transferModal.lastWorkDate;
+                        setTransferModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                paidLeaveDays: val,
+                                resignationDate:
+                                  baseWork && paidNum >= 0
+                                    ? addDaysToYmd(baseWork, paidNum)
+                                    : prev.resignationDate,
+                              }
+                            : prev
+                        );
+                      }}
+                      className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      {isJp ? '③ 有給消化後の正式退職日 *' : '③ Ngày nghỉ chính thức sau Yukyu *'}
                     </label>
                     <input
                       type="date"
@@ -2886,18 +3421,78 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A]"
                     />
                   </div>
-                  <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs text-[#475569]">
-                    <div>
-                      🏢 {transferModal.record.companyName || '—'}
-                      {transferModal.record.workplaceName
-                        ? ` (${transferModal.record.workplaceName})`
-                        : ''}
-                    </div>
-                    <div className="mt-1 font-mono tabular-nums">
-                      ⏰ {isJp ? '入管14日法定期限:' : 'Hạn 14 ngày Nyukan:'}{' '}
-                      <strong className="text-rose-700">
-                        {addDaysToYmd(transferModal.resignationDate || todayYmd, 14)}
-                      </strong>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      {isJp ? '④ 寮退去日' : '④ Ngày trả phòng KTX'}
+                    </label>
+                    <input
+                      type="date"
+                      value={transferModal.dormitoryMoveOutDate}
+                      onChange={(e) =>
+                        setTransferModal((prev) =>
+                          prev ? { ...prev, dormitoryMoveOutDate: e.target.value } : prev
+                        )
+                      }
+                      className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 font-mono text-xs text-[#0F172A]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      {isJp ? '⑤ 離職理由カテゴリ（定着分析連動）' : '⑤ Phân loại lý do nghỉ việc (Liên kết báo cáo)'}
+                    </label>
+                    <select
+                      value={transferModal.turnoverReasonCategory}
+                      onChange={(e) =>
+                        setTransferModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                turnoverReasonCategory: e.target.value as ResignationTurnoverReasonCategory,
+                              }
+                            : prev
+                        )
+                      }
+                      className="mt-1 w-full rounded-md border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+                    >
+                      {RESIGNATION_TURNOVER_REASONS.map((r) => (
+                        <option key={r.key} value={r.key}>
+                          {isJp ? r.labelJa : r.labelVi}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      {isJp ? '引継ぎ・退職メモ（任意）' : 'Ghi chú bàn giao (tùy chọn)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={transferModal.notes}
+                      onChange={(e) =>
+                        setTransferModal((prev) =>
+                          prev ? { ...prev, notes: e.target.value } : prev
+                        )
+                      }
+                      placeholder={
+                        isJp ? '例: 退職証明書・離職票の発行依頼済...' : 'VD: Đã dặn xin gensen + rishokuhyo...'
+                      }
+                      className="mt-1 w-full rounded-md border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs text-[#475569]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        🏢 {transferModal.record.companyName || '—'}
+                        {transferModal.record.workplaceName
+                          ? ` (${transferModal.record.workplaceName})`
+                          : ''}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        ⏰ {isJp ? '入管14日法定期限 (3-1号):' : 'Hạn 14 ngày Nyukan (3-1号):'}{' '}
+                        <strong className="text-rose-700">
+                          {addDaysToYmd(transferModal.resignationDate || todayYmd, 14)}
+                        </strong>
+                      </span>
                     </div>
                   </div>
                 </div>

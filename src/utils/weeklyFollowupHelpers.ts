@@ -1,13 +1,18 @@
 import * as XLSX from 'xlsx';
 import type {
   Candidate,
+  LifecycleTimelineEvent,
   NyukanBilingualLang,
   ResignationRecord,
+  ResignationTurnoverReasonCategory,
   WeeklyFollowupContactState,
   WeeklyFollowupHistoryEntry,
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
+  WeeklyFollowupTopicIndex,
   WeeklyFollowupWeekday,
+  WeeklyMendanLogEntry,
+  WeeklyVisaProcedureType,
   WeeklyVisaRenewalLogEntry,
   WeeklyVisaRenewalStage,
 } from '../types/crm';
@@ -133,8 +138,81 @@ export const WEEKLY_VISA_STAGE_META: Record<
   },
 };
 
+export const WEEKLY_VISA_PROCEDURE_OPTIONS: WeeklyVisaProcedureType[] = [
+  'koshin',
+  'henko',
+  'company_change',
+];
+
+export const WEEKLY_VISA_PROCEDURE_META: Record<
+  WeeklyVisaProcedureType,
+  {
+    labelJa: string;
+    labelVi: string;
+    shortJa: string;
+    shortVi: string;
+    badgeClass: string;
+  }
+> = {
+  koshin: {
+    labelJa: '🔄 在留期間更新（Koshin — 期間延長）',
+    labelVi: '🔄 Gia hạn Visa (Koshin — Cập nhật thời hạn)',
+    shortJa: '🔄 更新 (Koshin)',
+    shortVi: '🔄 Koshin (Gia hạn)',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  },
+  henko: {
+    labelJa: '🔀 在留資格変更（Henko — TTS・留学等→特定技能1号）',
+    labelVi: '🔀 Chuyển đổi tư cách (Henko — TTS/DHS → Tokutei)',
+    shortJa: '🔀 資格変更 (Henko)',
+    shortVi: '🔀 Henko (Đổi tư cách)',
+    badgeClass: 'border-violet-200 bg-violet-50 text-violet-800',
+  },
+  company_change: {
+    labelJa: '🏢 転職・受入企業変更（新カード許可待ち・入社前手続き）',
+    labelVi: '🏢 Chuyển công ty khác (Đang làm giấy tờ trước入社)',
+    shortJa: '🏢 転職・企業変更',
+    shortVi: '🏢 Chuyển cty khác',
+    badgeClass: 'border-sky-200 bg-sky-50 text-sky-800',
+  },
+};
+
+export function resolveWeeklyResidenceStatusBadge(visaStatus?: string): {
+  labelJa: string;
+  labelVi: string;
+  badgeClass: string;
+} {
+  const s = String(visaStatus || '');
+  if (/特定活動/.test(s)) {
+    return {
+      labelJa: '⏳ 特定活動',
+      labelVi: '⏳ Tokutei Katsudo',
+      badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
+    };
+  }
+  if (/技能実習/.test(s)) {
+    return {
+      labelJa: '🔧 技能実習',
+      labelVi: '🔧 Thực tập sinh (TTS)',
+      badgeClass: 'border-slate-300 bg-slate-100 text-slate-700',
+    };
+  }
+  if (/留学/.test(s)) {
+    return {
+      labelJa: '🎓 留学',
+      labelVi: '🎓 Du học sinh',
+      badgeClass: 'border-indigo-200 bg-indigo-50 text-indigo-800',
+    };
+  }
+  return {
+    labelJa: '🪪 特定技能1号',
+    labelVi: '🪪 Tokutei 1',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  };
+}
+
 export interface WeeklyCheckinTopicInfo {
-  index: 0 | 1 | 2 | 3;
+  index: WeeklyFollowupTopicIndex;
   titleJa: string;
   titleVi: string;
   shortJa: string;
@@ -145,32 +223,61 @@ export const WEEKLY_CHECKIN_TOPICS: WeeklyCheckinTopicInfo[] = [
   {
     index: 0,
     titleJa: '1. 体調・健康確認',
-    titleVi: '1. Hỏi thăm sức khỏe',
+    titleVi: '1. Sức khỏe',
     shortJa: '体調確認',
     shortVi: 'Sức khỏe',
   },
   {
     index: 1,
     titleJa: '2. 職場・業務状況',
-    titleVi: '2. Tình hình công việc',
+    titleVi: '2. Công việc',
     shortJa: '職場・業務',
     shortVi: 'Công việc',
   },
   {
     index: 2,
     titleJa: '3. シフト・給与確認',
-    titleVi: '3. Ca làm & lương thưởng',
+    titleVi: '3. Ca làm & Lương',
     shortJa: 'シフト・給与',
     shortVi: 'Ca & lương',
   },
   {
     index: 3,
     titleJa: '4. 生活・面談フォロー',
-    titleVi: '4. Đời sống & hỗ trợ',
+    titleVi: '4. Đời sống & KTX',
     shortJa: '生活・面談',
     shortVi: 'Đời sống',
   },
+  {
+    index: 4,
+    titleJa: '5. 年末調整・扶養控除案内',
+    titleVi: '5. Thuế cuối năm (年末調整)',
+    shortJa: '年末調整案内',
+    shortVi: '年末調整',
+  },
 ];
+
+export function isNenmatsuChoseiSeason(todayYmd = getJstTodayYmd()): boolean {
+  const m = todayYmd.match(/^\d{4}-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const mmdd = `${m[1]}-${m[2]}`;
+  return mmdd >= '09-15' && mmdd <= '10-25';
+}
+
+export function addMonthsToYmd(ymd: string, months: number): string {
+  const m = normalizeFlexibleDateToYmd(ymd).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1 + months;
+  const day = Number(m[3]);
+  const target = new Date(Date.UTC(year, monthIdx, 1));
+  const lastDayOfTargetMonth = new Date(
+    Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTargetMonth);
+  const res = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), clampedDay));
+  return res.toISOString().slice(0, 10);
+}
 
 export function getJstNowDateTime(): string {
   const now = new Date();
@@ -255,8 +362,10 @@ export function normalizeWeeklyFollowupDates(
     sanitizeResidenceCardNumber(record.residenceCardNumber) || record.residenceCardNumber || '';
   const rawTopic = Number(record.topicIndex);
   const topicIndex = (
-    rawTopic === 0 || rawTopic === 1 || rawTopic === 2 || rawTopic === 3 ? rawTopic : 0
-  ) as 0 | 1 | 2 | 3;
+    rawTopic === 0 || rawTopic === 1 || rawTopic === 2 || rawTopic === 3 || rawTopic === 4
+      ? rawTopic
+      : 0
+  ) as WeeklyFollowupTopicIndex;
 
   let contactState: WeeklyFollowupContactState = record.contactState || 'not_contacted';
   if (!record.contactState && lastContactDate) {
@@ -270,6 +379,18 @@ export function normalizeWeeklyFollowupDates(
   const visaAppliedDate = normalizeFlexibleDateToYmd(record.visaAppliedDate) || '';
   const visaRenewedAt = normalizeFlexibleDateToYmd(record.visaRenewedAt) || '';
 
+  const lastMendanDate = normalizeFlexibleDateToYmd(record.lastMendanDate) || '';
+  const explicitNextMendan = normalizeFlexibleDateToYmd(record.nextMendanDate) || '';
+  const nextMendanDate = lastMendanDate
+    ? explicitNextMendan || addMonthsToYmd(lastMendanDate, 3)
+    : explicitNextMendan;
+
+  const inferredProcedureType: WeeklyVisaProcedureType =
+    record.visaProcedureType ||
+    (/技能実習|留学|特定活動/.test(String(record.visaStatus || '')) ? 'henko' : 'koshin');
+
+  const rawLogs = Array.isArray(record.historyLogs) ? record.historyLogs : [];
+
   return {
     ...record,
     nationality: record.nationality ? normalizeResignationNationality(record.nationality) : '',
@@ -279,8 +400,9 @@ export function normalizeWeeklyFollowupDates(
     visaExpiry,
     visaAppliedDate,
     visaRenewedAt,
+    visaProcedureType: inferredProcedureType,
     visaRenewalHistory: Array.isArray(record.visaRenewalHistory)
-      ? record.visaRenewalHistory
+      ? record.visaRenewalHistory.slice(0, 15)
       : [],
     residenceCardNumber,
     weekdaySchedule: normalizeWeeklyWeekday(record.weekdaySchedule),
@@ -289,7 +411,13 @@ export function normalizeWeeklyFollowupDates(
     nextScheduledDate,
     lastSentAt: record.lastSentAt || (lastContactDate ? `${lastContactDate}` : ''),
     lastReplyAt: record.lastReplyAt || '',
-    historyLogs: Array.isArray(record.historyLogs) ? record.historyLogs : [],
+    historyLogs: rawLogs.slice(0, 20),
+    lastMendanDate,
+    nextMendanDate,
+    mendanHistory: Array.isArray(record.mendanHistory) ? record.mendanHistory.slice(0, 12) : [],
+    lifecycleTimeline: Array.isArray(record.lifecycleTimeline)
+      ? record.lifecycleTimeline.slice(-20)
+      : [],
     topicIndex,
     reactionStatus: record.reactionStatus || 'good',
     supportEndDate,
@@ -409,21 +537,28 @@ export function computeWeeklyFollowupScheduleStatus(
 
 export function markWeeklyRecordSent(
   record: WeeklyFollowupRecord,
-  topicIndex: 0 | 1 | 2 | 3,
+  topicIndex: WeeklyFollowupTopicIndex,
   messageText: string,
   sentAt = getJstNowDateTime()
 ): WeeklyFollowupRecord {
   const sentDateYmd = normalizeFlexibleDateToYmd(sentAt.slice(0, 10)) || getJstTodayYmd();
   const nextScheduledDate = addDaysToYmd(sentDateYmd, 7);
-  const nextTopic = ((topicIndex + 1) % 4) as 0 | 1 | 2 | 3;
-  const topicMeta = WEEKLY_CHECKIN_TOPICS[topicIndex];
+  const nextTopic = (
+    topicIndex === 4
+      ? ((record.topicIndex < 4 ? record.topicIndex : 0) as 0 | 1 | 2 | 3)
+      : ((topicIndex + 1) % 4)
+  ) as WeeklyFollowupTopicIndex;
+  const topicMeta = WEEKLY_CHECKIN_TOPICS[topicIndex] || WEEKLY_CHECKIN_TOPICS[0];
 
   const newEntry: WeeklyFollowupHistoryEntry = {
     id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     sentAt,
     sentDateYmd,
     topicIndex,
-    topicLabel: `Tuần ${topicIndex + 1}: ${topicMeta.shortVi} (${topicMeta.shortJa})`,
+    topicLabel:
+      topicIndex === 4
+        ? `Chuyên đề 5: ${topicMeta.shortVi} (${topicMeta.shortJa})`
+        : `Tuần ${topicIndex + 1}: ${topicMeta.shortVi} (${topicMeta.shortJa})`,
     messagePreview: messageText.trim().slice(0, 260),
   };
 
@@ -437,7 +572,7 @@ export function markWeeklyRecordSent(
     topicIndex: nextTopic,
     reactionStatus:
       record.reactionStatus === 'resigning_excluded' ? 'good' : record.reactionStatus,
-    historyLogs: [newEntry, ...prevLogs].slice(0, 60),
+    historyLogs: [newEntry, ...prevLogs].slice(0, 20),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -466,13 +601,16 @@ export function recordWeeklyFollowupReply(
     };
   } else {
     const topicIdx = record.topicIndex ?? 0;
-    const topicMeta = WEEKLY_CHECKIN_TOPICS[topicIdx];
+    const topicMeta = WEEKLY_CHECKIN_TOPICS[topicIdx] || WEEKLY_CHECKIN_TOPICS[0];
     prevLogs.unshift({
       id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       sentAt: record.lastSentAt || replyAt,
       sentDateYmd,
       topicIndex: topicIdx,
-      topicLabel: `Tuần ${topicIdx + 1}: ${topicMeta.shortVi} (${topicMeta.shortJa})`,
+      topicLabel:
+        topicIdx === 4
+          ? `Chuyên đề 5: ${topicMeta.shortVi} (${topicMeta.shortJa})`
+          : `Tuần ${topicIdx + 1}: ${topicMeta.shortVi} (${topicMeta.shortJa})`,
       replyConfirmedAt: replyAt,
       reactionStatus,
       replySummary: cleanSummary || 'Đã phản hồi',
@@ -488,7 +626,126 @@ export function recordWeeklyFollowupReply(
     lastReplyAt: replyAt,
     reactionStatus,
     memo: cleanSummary || record.memo,
-    historyLogs: prevLogs.slice(0, 60),
+    historyLogs: prevLogs.slice(0, 20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export interface WeeklyMendanScheduleAssessment {
+  hasCompletedMendan: boolean;
+  lastMendanDate: string;
+  nextMendanDate: string;
+  daysUntilNext: number | null;
+  isDueSoonOrOverdue: boolean;
+  isOverdue: boolean;
+  badgeJa: string;
+  badgeVi: string;
+  tone: 'slate' | 'emerald' | 'amber' | 'rose';
+}
+
+export function assessWeeklyMendanSchedule(
+  record: Pick<WeeklyFollowupRecord, 'lastMendanDate' | 'nextMendanDate' | 'reactionStatus'>,
+  todayYmd = getJstTodayYmd()
+): WeeklyMendanScheduleAssessment {
+  const lastYmd = normalizeFlexibleDateToYmd(record.lastMendanDate) || '';
+  const nextYmd =
+    normalizeFlexibleDateToYmd(record.nextMendanDate) ||
+    (lastYmd ? addMonthsToYmd(lastYmd, 3) : '');
+
+  if (!nextYmd || record.reactionStatus === 'resigning_excluded' || record.reactionStatus === 'self_support_switched') {
+    return {
+      hasCompletedMendan: Boolean(lastYmd),
+      lastMendanDate: lastYmd,
+      nextMendanDate: nextYmd,
+      daysUntilNext: null,
+      isDueSoonOrOverdue: false,
+      isOverdue: false,
+      badgeJa: lastYmd ? `🗓️ 前回面談: ${lastYmd}` : '🗓️ 定期面談未記録',
+      badgeVi: lastYmd ? `🗓️ Mendan gần nhất: ${lastYmd}` : '🗓️ Chưa ghi nhận Mendan định kỳ',
+      tone: 'slate',
+    };
+  }
+
+  const daysUntilNext = diffDaysYmd(todayYmd, nextYmd);
+  if (daysUntilNext < 0) {
+    const over = Math.abs(daysUntilNext);
+    return {
+      hasCompletedMendan: Boolean(lastYmd),
+      lastMendanDate: lastYmd,
+      nextMendanDate: nextYmd,
+      daysUntilNext,
+      isDueSoonOrOverdue: true,
+      isOverdue: true,
+      badgeJa: `🔴 定期面談 期限超過 (+${over}日 · 予定 ${nextYmd})`,
+      badgeVi: `🔴 Quá hạn Mendan định kỳ (+${over} ngày · Hẹn ${nextYmd})`,
+      tone: 'rose',
+    };
+  }
+  if (daysUntilNext <= 14) {
+    return {
+      hasCompletedMendan: Boolean(lastYmd),
+      lastMendanDate: lastYmd,
+      nextMendanDate: nextYmd,
+      daysUntilNext,
+      isDueSoonOrOverdue: true,
+      isOverdue: false,
+      badgeJa:
+        daysUntilNext === 0
+          ? `🟠 本日 定期面談予定 (${nextYmd})`
+          : `🟠 次回面談まで 残${daysUntilNext}日 (${nextYmd})`,
+      badgeVi:
+        daysUntilNext === 0
+          ? `🟠 Đến hẹn Mendan hôm nay (${nextYmd})`
+          : `🟠 Còn ${daysUntilNext} ngày tới Mendan (${nextYmd})`,
+      tone: 'amber',
+    };
+  }
+
+  return {
+    hasCompletedMendan: Boolean(lastYmd),
+    lastMendanDate: lastYmd,
+    nextMendanDate: nextYmd,
+    daysUntilNext,
+    isDueSoonOrOverdue: false,
+    isOverdue: false,
+    badgeJa: `🟢 次回面談予測: ${nextYmd}（残${daysUntilNext}日）`,
+    badgeVi: `🟢 Dự kiến Mendan sau: ${nextYmd} (Còn ${daysUntilNext} ngày)`,
+    tone: 'emerald',
+  };
+}
+
+export function recordPeriodicMendanCompleted(
+  record: WeeklyFollowupRecord,
+  method: '対面' | 'オンライン' = 'オンライン',
+  note = '',
+  dateYmd = getJstTodayYmd()
+): WeeklyFollowupRecord {
+  const cleanDate = normalizeFlexibleDateToYmd(dateYmd) || getJstTodayYmd();
+  const nextMendanDate = addMonthsToYmd(cleanDate, 3);
+  const cleanNote = note.trim();
+  const mendanEntry: WeeklyMendanLogEntry = {
+    id: `mendan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: cleanDate,
+    method,
+    note: cleanNote || undefined,
+  };
+  const timelineEntry: LifecycleTimelineEvent = {
+    id: `tl_mendan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: cleanDate,
+    stage: 'mendan',
+    titleJa: `定期面談完了（${method}）→ 次回予定: ${nextMendanDate}`,
+    titleVi: `Hoàn tất Mendan định kỳ (${method}) → Dự kiến lần sau: ${nextMendanDate}`,
+    detail: cleanNote || undefined,
+  };
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    lastMendanDate: cleanDate,
+    nextMendanDate,
+    lastMendanMethod: method,
+    lastMendanNote: cleanNote || record.lastMendanNote,
+    mendanHistory: [mendanEntry, ...(record.mendanHistory || [])].slice(0, 12),
+    lifecycleTimeline: [...(record.lifecycleTimeline || []), timelineEntry].slice(-20),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -1069,8 +1326,9 @@ export function extractVietnameseCallName(fullName?: string): string {
 }
 
 export interface VietnamesePronounResolution {
+  salutation: 'Anh ơi' | 'Chị ơi' | 'Anh/chị ơi' | 'Bạn ơi' | 'Em ơi';
   targetPronoun: 'anh' | 'chị' | 'anh/chị' | 'bạn' | 'em';
-  senderPronoun: 'em' | 'mình';
+  senderPronoun: 'chị' | 'em' | 'mình';
   callName: string;
   addressedTarget: string;
   candidateBirthYear?: number;
@@ -1097,46 +1355,56 @@ export function resolveVietnamesePronouns(
     if (candidateBirthYear < cleanSenderYear) {
       const targetPronoun =
         gender === '男' ? 'anh' : gender === '女' ? 'chị' : 'anh/chị';
+      const salutation =
+        targetPronoun === 'anh'
+          ? 'Anh ơi'
+          : targetPronoun === 'chị'
+          ? 'Chị ơi'
+          : 'Anh/chị ơi';
       return {
+        salutation,
         targetPronoun,
         senderPronoun: 'em',
         callName,
-        addressedTarget: `${targetPronoun} ${callName}`,
+        addressedTarget: targetPronoun,
         candidateBirthYear,
         senderBirthYear: cleanSenderYear,
-        ruleSummary: `${candidateBirthYear} < ${cleanSenderYear} → ${targetPronoun} ${callName} / em`,
+        ruleSummary: `${candidateBirthYear} < ${cleanSenderYear} → ${salutation} / em`,
       };
     }
     if (candidateBirthYear === cleanSenderYear) {
       return {
+        salutation: 'Bạn ơi',
         targetPronoun: 'bạn',
         senderPronoun: 'mình',
         callName,
-        addressedTarget: `bạn ${callName}`,
+        addressedTarget: 'bạn',
         candidateBirthYear,
         senderBirthYear: cleanSenderYear,
-        ruleSummary: `${candidateBirthYear} = ${cleanSenderYear} → bạn ${callName} / mình`,
+        ruleSummary: `${candidateBirthYear} = ${cleanSenderYear} → Bạn ơi / mình`,
       };
     }
     return {
+      salutation: 'Em ơi',
       targetPronoun: 'em',
-      senderPronoun: 'mình',
+      senderPronoun: 'chị',
       callName,
-      addressedTarget: `em ${callName}`,
+      addressedTarget: 'em',
       candidateBirthYear,
       senderBirthYear: cleanSenderYear,
-      ruleSummary: `${candidateBirthYear} > ${cleanSenderYear} → em ${callName} / mình`,
+      ruleSummary: `${candidateBirthYear} > ${cleanSenderYear} → Em ơi / chị`,
     };
   }
 
   return {
+    salutation: 'Bạn ơi',
     targetPronoun: 'bạn',
     senderPronoun: 'mình',
     callName,
-    addressedTarget: `bạn ${callName}`,
+    addressedTarget: 'bạn',
     candidateBirthYear: undefined,
     senderBirthYear: cleanSenderYear,
-    ruleSummary: `Chưa có năm sinh → mặc định bạn ${callName} / mình`,
+    ruleSummary: `Chưa có năm sinh → mặc định Bạn ơi / mình`,
   };
 }
 
@@ -1444,78 +1712,98 @@ function buildVisaRenewalReminderSuffix(
   const expiryLabel = visaAlert.visaExpiryYmd || '';
   const daysLeft = visaAlert.daysLeft;
   const appliedDate = record.visaAppliedDate || '';
+  const procType: WeeklyVisaProcedureType = record.visaProcedureType || 'koshin';
+  const isHenkoOrChange = procType === 'henko' || procType === 'company_change';
 
   if (langCode === 'vi') {
     const p = resolveVietnamesePronouns(record, senderBirthYear);
-    const target = p.addressedTarget;
+    const target = p.targetPronoun;
     const self = p.senderPronoun;
     const politeTail = self === 'em' ? 'ạ' : 'nhé';
 
     if (visaAlert.stage === 'renewed_completed') {
-      return `\n\n🎉 Chúc mừng ${target} đã hoàn tất gia hạn Visa mới${
-        expiryLabel ? ` (hạn mới đến ngày ${expiryLabel})` : ''
-      }! Chúc ${target} tiếp tục làm việc thật suôn sẻ, giữ gìn sức khỏe và nếu có cần hỗ trợ gì cứ nhắn cho ${self} bất cứ lúc nào nhé!`;
+      return `\n\nChúc mừng ${target} đã nhận được thẻ mới${
+        expiryLabel ? ` (hạn đến ngày ${expiryLabel})` : ''
+      } nha! Chúc ${target} tiếp tục công việc thật thuận lợi, giữ gìn sức khỏe nhé!`;
     }
 
+    const henkoNoteVi = isHenkoOrChange
+      ? procType === 'henko'
+        ? `\n⚠️ Lưu ý thủ tục Henko: ${target} nhớ xin đủ giấy tờ từ công ty/nghiệp đoàn cũ (源泉徴収票・評価調書...) gửi bên ${self} sớm, và tuyệt đối CHƯA tự ý đi làm chính thức tại chỗ mới trước khi nhận được thẻ ngoại kiều mới nha!`
+        : `\n⚠️ Lưu ý chuyển công ty mới: ${target} nhớ giữ cẩn thận giấy nghỉ việc/源泉徴収票 từ công ty cũ gửi bên ${self}, và chờ có thẻ ngoại kiều mới (hoặc sự xác nhận chính thức của Nyukan) rồi mới bắt đầu đi làm tại công ty mới nhé!`
+      : '';
+
     if (visaAlert.stage === 'nyukan_applying') {
-      return `\n\n📌 Cập nhật tiến độ Visa (申請中): Hồ sơ gia hạn visa của ${target}${
+      return `\n\n📌 Cập nhật hồ sơ Visa (申請中): Hồ sơ của ${target}${
         appliedDate ? ` (nộp ngày ${appliedDate})` : ''
-      } hiện đang trong thời gian chờ kết quả tại Nyukan. Khi nào nhận được giấy báo kết quả (ハガキ) hoặc thẻ ngoại kiều mới thì ${target} nhớ chụp 2 mặt gửi lại để bên ${self} cập nhật hồ sơ nhé!`;
+      } đang chờ kết quả tại Nyukan. Khi nào có giấy báo (ハガキ) hoặc thẻ ngoại kiều mới thì ${target} chụp 2 mặt gửi lại để bên ${self} cập nhật nhé!${
+        isHenkoOrChange
+          ? ` Trong thời gian chờ thẻ mới tuyệt đối chưa tự ý đi làm chính thức ở công ty mới nha!`
+          : ''
+      }`;
     }
 
     if (visaAlert.stage === 'preparing_docs') {
-      return `\n\n📌 Chuẩn bị hồ sơ gia hạn Visa: Về thủ tục gia hạn visa mới${
-        expiryLabel ? ` (hạn thẻ hiện tại ${expiryLabel})` : ''
-      }, ${target} nhớ kiểm tra lại các giấy tờ còn thiếu (ảnh thẻ, phiếu thuế/nenkin, bản chụp 2 mặt thẻ ngoại kiều & hộ chiếu...) và gửi sớm cho bên ${self} để kịp nộp lên Nyukan nhé!`;
+      return `\n\n📌 Chuẩn bị hồ sơ Visa: ${
+        expiryLabel ? `Thẻ hiện tại hạn ${expiryLabel}. ` : ''
+      }${
+        isHenkoOrChange
+          ? `Bên ${self} đang chuẩn bị hồ sơ đổi sang tư cách Tokutei mới nên ${target} tranh thủ kiểm tra lại giấy tờ công ty/nghiệp đoàn cũ còn thiếu và gửi sớm giúp ${self} nhé!`
+          : `Để kịp nộp gia hạn Visa mới, ${target} kiểm tra lại ảnh thẻ, 住民票, 課税・納税証明書 và bản chụp 2 mặt thẻ ngoại kiều gửi sớm cho ${self} nha!`
+      }${henkoNoteVi}`;
     }
 
-    // intent_confirming (90~120 ngày hoặc bấm thủ công)
     if (daysLeft !== null && daysLeft < 0) {
-      return `\n\n📌 Hỏi xác nhận gia hạn Visa: Theo hồ sơ thì thẻ ngoại kiều của ${target} ghi hạn ${expiryLabel} (đã qua ${Math.abs(
+      return `\n\n📌 Nhắc kiểm tra hạn Visa: Theo hồ sơ thì thẻ ngoại kiều hiện tại ghi hạn ${expiryLabel} (đã qua ${Math.abs(
         daysLeft
-      )} ngày). Không biết ${target} đã làm thủ tục gia hạn hay có nguyện vọng tiếp tục làm việc tại công ty để bên ${self} hỗ trợ gia hạn không ${politeTail}? Báo lại sớm giúp ${self} nhé!`;
+      )} ngày). Không biết ${target} đã nộp gia hạn hay cần bên ${self} hỗ trợ thủ tục tiếp theo không ${politeTail}? Nhắn lại sớm giúp ${self} nhé!${henkoNoteVi}`;
     }
-    return `\n\n📌 Hỏi xác nhận gia hạn Visa: Thẻ ngoại kiều của ${target} sắp hết hạn vào ngày ${
+    return `\n\n📌 Hỏi xác nhận làm hồ sơ Visa: Thẻ ngoại kiều sắp hết hạn ngày ${
       expiryLabel || '(cần kiểm tra)'
     }${
       daysLeft !== null ? ` (còn ${daysLeft} ngày)` : ''
-    } rồi. Không biết nguyện vọng của ${target} tới đây có muốn tiếp tục làm việc tại công ty để bên ${self} làm thủ tục gia hạn visa mới không ${politeTail}? Báo lại sớm để bên ${self} chuẩn bị hồ sơ nhé!`;
+    }. Không biết tới đây ${target} muốn tiếp tục làm việc để bên ${self} chuẩn bị hồ sơ ${
+      isHenkoOrChange ? 'chuyển đổi tư cách / chuyển công ty' : 'gia hạn Visa mới'
+    } luôn không ${politeTail}? Báo lại sớm cho ${self} nha!${henkoNoteVi}`;
   }
 
   if (langCode === 'en') {
+    const workCautionEn = isHenkoOrChange
+      ? ' Note: Do NOT start official work at the new workplace until your new Residence Card is issued, and please collect your handover documents from your previous company/union.'
+      : '';
     if (visaAlert.stage === 'renewed_completed') {
-      return `\n\n🎉 Congratulations on completing your visa renewal! We have confirmed your new Residence Card${
+      return `\n\nCongratulations on receiving your new Residence Card${
         expiryLabel ? ` (valid until ${expiryLabel})` : ''
-      }. Wishing you continued success at work!`;
+      }! Wishing you continued success and good health!`;
     }
     if (visaAlert.stage === 'nyukan_applying') {
-      return `\n\n📌 Visa status check (申請中): Since your visa renewal application${
+      return `\n\n📌 Visa status check (申請中): Since your application${
         appliedDate ? ` (submitted ${appliedDate})` : ''
-      } is under review, please let us know as soon as you receive the Immigration postcard (ハガキ) or your new Residence Card!`;
+      } is under review, please send us photos as soon as you receive the Immigration postcard (ハガキ) or new card.${workCautionEn}`;
     }
     if (visaAlert.stage === 'preparing_docs') {
-      return `\n\n📌 Visa renewal documents: Please check if any documents are still missing for your visa renewal${
+      return `\n\n📌 Visa documents: Please check any missing documents${
         expiryLabel ? ` (current expiry: ${expiryLabel})` : ''
-      } and send them to us soon so we can file on time.`;
+      } and send them to us soon.${workCautionEn}`;
     }
-    return `\n\n📌 Visa renewal intention check: Your Residence Card expires on ${
+    return `\n\n📌 Visa renewal check: Your Residence Card expires on ${
       expiryLabel || 'soon'
     }${
       daysLeft !== null && daysLeft >= 0 ? ` (in ${daysLeft} days)` : ''
-    }. Do you wish to continue working at your current company so we can prepare your visa renewal procedure? Please let us know soon!`;
+    }. Please confirm if you would like to continue so we can prepare your application.${workCautionEn}`;
   }
 
   if (langCode === 'id') {
     if (visaAlert.stage === 'renewed_completed') {
-      return `\n\n🎉 Selamat atas selesainya perpanjangan visa baru Anda${
+      return `\n\nSelamat atas terbitnya Residence Card baru Anda${
         expiryLabel ? ` (berlaku hingga ${expiryLabel})` : ''
-      }! Semoga pekerjaan Anda semakin lancar ya!`;
+      }! Semoga pekerjaan Anda semakin lancar dan sehat selalu!`;
     }
     if (visaAlert.stage === 'nyukan_applying') {
-      return `\n\n📌 Cek progres visa (申請中): Karena permohonan perpanjangan visa Anda sedang diproses, kabari dan kirimkan foto jika kartu pemberitahuan (ハガキ) atau kartu baru sudah tiba ya.`;
+      return `\n\n📌 Cek progres visa (申請中): Mohon kabari dan kirimkan foto jika kartu pemberitahuan (ハガキ) atau kartu baru sudah tiba ya.`;
     }
     if (visaAlert.stage === 'preparing_docs') {
-      return `\n\n📌 Persiapan dokumen visa: Mohon lengkapi dan kirimkan dokumen yang masih kurang untuk proses perpanjangan visa Anda${
+      return `\n\n📌 Persiapan dokumen visa: Mohon lengkapi dan kirimkan dokumen yang masih kurang${
         expiryLabel ? ` (masa berlaku saat ini: ${expiryLabel})` : ''
       } ya.`;
     }
@@ -1523,129 +1811,144 @@ function buildVisaRenewalReminderSuffix(
       expiryLabel || 'waktu dekat'
     }${
       daysLeft !== null && daysLeft >= 0 ? ` (${daysLeft} hari lagi)` : ''
-    }. Apakah Anda berencana lanjut bekerja di perusahaan saat ini agar kami siapkan prosedur perpanjangan visa? Mohon kabari segera ya!`;
+    }. Apakah Anda berencana lanjut bekerja agar kami siapkan prosedur visa? Mohon kabari segera ya!`;
   }
 
   if (langCode === 'ne') {
     if (visaAlert.stage === 'renewed_completed') {
-      return `\n\n🎉 तपाईंको नयाँ भिसा नवीकरण सफल भएकोमा हार्दिक बधाई छ${
+      return `\n\nतपाईंको नयाँ भिसा कार्ड प्राप्त भएकोमा हार्दिक बधाई छ${
         expiryLabel ? ` (नयाँ म्याद: ${expiryLabel})` : ''
       }!`;
     }
     if (visaAlert.stage === 'nyukan_applying') {
-      return `\n\n📌 जानकारी (申請中): तपाईंको भिसा नवीकरण प्रक्रिया भइरहेकोले नतिजाको पत्र (ハガキ) वा नयाँ कार्ड आएपछि फोटो पठाइदिनुहोला।`;
+      return `\n\n📌 जानकारी (申請中): नतिजाको पत्र (ハガキ) वा नयाँ कार्ड आएपछि फोटो पठाइदिनुहोला।`;
     }
     if (visaAlert.stage === 'preparing_docs') {
-      return `\n\n📌 कागजात तयारी: भिसा नवीकरणका लागि बाँकी रहेका कागजातहरू समयमै पठाइदिनुहोला।`;
+      return `\n\n📌 कागजात तयारी: भिसा प्रक्रियाका लागि बाँकी रहेका कागजातहरू समयमै पठाइदिनुहोला।`;
     }
-    return `\n\n📌 भिसा नवीकरण इच्छा पुष्टिकरण: तपाईंको कार्डको म्याद ${
+    return `\n\n📌 भिसा नवीकरण इच्छा पुष्टिकरण: कार्डको म्याद ${
       expiryLabel || 'छिट्टै'
-    } सकिँदैछ। हालको कम्पनीमै काम निरन्तर राखी भिसा नवीकरण गर्ने इच्छा छ कि छैन, कृपया छिट्टै खबर गर्नुहोला।`;
+    } सकिँदैछ। काम निरन्तर गर्ने इच्छा भए कृपया छिट्टै खबर गर्नुहोला।`;
   }
 
   if (langCode === 'my') {
     if (visaAlert.stage === 'renewed_completed') {
-      return `\n\n🎉 ဗီဇာသက်တမ်းတိုး အောင်မြင်စွာ ပြီးစီးသွားသည့်အတွက် ဂုဏ်ယူပါသည်${
+      return `\n\nကတ်အသစ်ရရှိသွားသည့်အတွက် ဂုဏ်ယူပါသည်${
         expiryLabel ? ` (သက်တမ်းအသစ်: ${expiryLabel})` : ''
       }။`;
     }
     if (visaAlert.stage === 'nyukan_applying') {
-      return `\n\n📌 သတိပေးချက် (申請中): ဗီဇာသက်တမ်းတိုး လျှောက်ထားဆဲဖြစ်သောကြောင့် ရလဒ်စာ (ハガキ) သို့မဟုတ် ကတ်အသစ်ရရှိပါက ဓာတ်ပုံပို့ပေးပါနော်။`;
+      return `\n\n📌 သတိပေးချက် (申請中): ရလဒ်စာ (ハガキ) သို့မဟုတ် ကတ်အသစ်ရရှိပါက ဓာတ်ပုံပို့ပေးပါနော်။`;
     }
     if (visaAlert.stage === 'preparing_docs') {
-      return `\n\n📌 စာရွက်စာတမ်း ပြင်ဆင်ခြင်း: ဗီဇာသက်တမ်းတိုးရန် လိုအပ်သော စာရွက်စာတမ်းများကို အမြန်ပို့ပေးပါနော်။`;
+      return `\n\n📌 စာရွက်စာတမ်း ပြင်ဆင်ခြင်း: လိုအပ်သော စာရွက်စာတမ်းများကို အမြန်ပို့ပေးပါနော်။`;
     }
-    return `\n\n📌 ဗီဇာသက်တမ်းတိုး ဆန္ဒမေးမြန်းခြင်း: နေထိုင်ခွင့်ကတ်သက်တမ်း (${
+    return `\n\n📌 ဗီဇာသက်တမ်းတိုး ဆန္ဒမေးမြန်းခြင်း: ကတ်သက်တမ်း (${
       expiryLabel || 'မကြာမီ'
-    }) ကုန်ဆုံးတော့မည်ဖြစ်ပါသဖြင့် လက်ရှိကုမ္ပဏီတွင် ဆက်လက်လုပ်ကိုင်ပြီး ဗီဇာသက်တမ်းတိုးလိုပါသလား။ အမြန်အကြောင်းပြန်ပေးပါနော်။`;
+    }) ကုန်ဆုံးတော့မည်ဖြစ်ပါသဖြင့် ဆက်လက်လုပ်ကိုင်လိုပါက အမြန်အကြောင်းပြန်ပေးပါနော်။`;
   }
 
   if (langCode === 'zh') {
     if (visaAlert.stage === 'renewed_completed') {
-      return `\n\n🎉 恭喜您的新签证更新顺利完成${
-        expiryLabel ? `（新有效期至 ${expiryLabel}）` : ''
-      }！祝您今后工作生活一切顺利！`;
+      return `\n\n恭喜您顺利拿到新在留卡${
+        expiryLabel ? `（有效期至 ${expiryLabel}）` : ''
+      }！祝您工作顺利、身体健康！`;
     }
     if (visaAlert.stage === 'nyukan_applying') {
-      return `\n\n📌 签证进度确认（申請中）：您的更新申请正在入管局审核中，收到结果通知明信片（ハガキ）或新在留卡后请第一时间拍照发给我们。`;
+      return `\n\n📌 签证进度确认（申請中）：收到结果明信片（ハガキ）或新在留卡后请第一时间拍照发给我们。`;
     }
     if (visaAlert.stage === 'preparing_docs') {
-      return `\n\n📌 签证更新资料准备：请尽快确认并补齐签证更新所需的材料并发送给我们，以便按时向入管局提交。`;
+      return `\n\n📌 签证材料准备：请尽快补齐所需材料发给我们。`;
     }
-    return `\n\n📌 签证更新意向确认：您的在留卡将于 ${
+    return `\n\n📌 签证更新确认：您的在留卡将于 ${
       expiryLabel || '近期'
     } 到期${
       daysLeft !== null && daysLeft >= 0 ? `（剩余${daysLeft}天）` : ''
-    }。请问您接下来是否希望继续在现公司工作并办理签证更新？请尽早回复以便我们为您准备资料！`;
+    }。请尽早告知您是否继续工作并办理签证手续！`;
   }
 
   // Japanese ('jp')
+  const henkoNoteJp = isHenkoOrChange
+    ? '\n※ 在留資格変更・転職の場合、新しい在留カード交付（許可）前は新職場での就労不可となります。前職・監理団体からの書類回収もお早めにご協力ください。'
+    : '';
   if (visaAlert.stage === 'renewed_completed') {
-    return `\n\n🎉 ビザ更新の完了おめでとうございます！新しい在留カード${
+    return `\n\n新しい在留カードの受領おめでとうございます！${
       expiryLabel ? `（有効期限: ${expiryLabel}）` : ''
-    }の確認が完了いたしました。引き続きよろしくお願いいたします！`;
+    }引き続き体調に気をつけて頑張ってください！`;
   }
   if (visaAlert.stage === 'nyukan_applying') {
-    return `\n\n📌 ビザ申請結果のご確認（申請中）：現在入管にて審査中ですので${
-      appliedDate ? `（申請日: ${appliedDate}）` : ''
-    }、結果通知のはがき（ハガキ）や新しい在留カードが届きましたら両面のお写真をお送りください。`;
+    return `\n\n📌 ビザ申請状況（申請中）：結果通知のはがき（ハガキ）や新カードが届きましたら両面のお写真をお送りください。${henkoNoteJp}`;
   }
   if (visaAlert.stage === 'preparing_docs') {
-    return `\n\n📌 ビザ更新書類の準備：現在更新書類を準備中ですので、未提出の必要書類がありましたらお早めにお送りください。`;
+    return `\n\n📌 ビザ書類準備：未提出の必要書類がありましたらお早めにお送りください。${henkoNoteJp}`;
   }
-  return `\n\n📌 ビザ更新のご意向確認：在留カードの期限（${expiryLabel || '要確認'}${
+  return `\n\n📌 ビザ手続き意向確認：在留期限（${expiryLabel || '要確認'}${
     daysLeft !== null && daysLeft >= 0 ? `・残り${daysLeft}日` : ''
-  }）が近づいております。今後も現在の勤務先で継続しビザ更新を進めるご希望でよろしいでしょうか？準備のためお早めにお返事ください。`;
+  }）が近づいております。継続・手続き希望についてお早めにご返信ください。${henkoNoteJp}`;
 }
 
 export function buildWeeklyCheckinMessage(
   record: WeeklyFollowupRecord,
-  topicIndex: 0 | 1 | 2 | 3,
+  topicIndex: WeeklyFollowupTopicIndex,
   langCode: NyukanBilingualLang | 'jp',
   senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
   linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>,
   todayYmd = getJstTodayYmd()
 ): string {
+  // Topic 5: Bilingual (Japanese + Vietnamese) 年末調整・扶養控除案内
+  if (topicIndex === 4) {
+    const p = resolveVietnamesePronouns(record, senderBirthYear);
+    const target = p.targetPronoun;
+    const self = p.senderPronoun;
+    return [
+      `【年末調整・扶養控除のご案内 / THÔNG BÁO NỘP GIẤY TỜ MIỄN GIẢM THUẾ CUỐI NĂM (年末調整)】`,
+      ``,
+      `${p.salutation}, sắp tới đợt làm thủ tục giảm thuế cuối năm (年末調整) rồi ạ. Nếu ${target} có gửi tiền phụng dưỡng người thân ở quê thì chuẩn bị hồ sơ gửi lại cho công ty trước ngày 30/10 nhé:`,
+      `① Điều kiện độ tuổi & mức chuyển tiền (扶養親族の要件):`,
+      `・Người phụ thuộc 16〜30 tuổi hoặc từ 70 tuổi trở lên: Không yêu cầu mức gửi tối thiểu（16〜30歳未満・70歳以上：送金額の下限要件なし）.`,
+      `・Người phụ thuộc 30〜70 tuổi: Cần chứng minh đã gửi từ 38 man Yên trở lên/người/năm（30〜70歳未満：年間38万円以上の送金証明が必須）.`,
+      `② Giấy tờ cần chuẩn bị（必要書類）: Giấy chứng nhận chuyển tiền ngân hàng/app có ghi rõ tên người nhận (送金証明書) + Giấy tờ chứng minh quan hệ gia đình (Giấy khai sinh / Đăng ký kết hôn / Sổ hộ khẩu dịch tiếng Nhật).`,
+      `⏰ Hạn nộp dự kiến: trước ngày 30/10（提出期限：10月30日まで）. Có gì chưa rõ ${target} nhắn để ${self} hướng dẫn chi tiết nha!`,
+    ].join('\n');
+  }
+
   const name = record.fullName || record.fbName || 'bạn';
   const workplace = record.workplaceName || record.companyName || '';
-  const placeSuffixVi = workplace ? ` tại ${workplace}` : '';
   const placeSuffixJp = workplace ? `（${workplace}）` : '';
 
   let baseMsg = '';
 
   if (langCode === 'vi') {
     const p = resolveVietnamesePronouns(record, senderBirthYear);
-    const target = p.addressedTarget;
+    const sal = p.salutation;
+    const target = p.targetPronoun;
     const self = p.senderPronoun;
-    const greeting =
-      self === 'em' ? `Em chào ${target} nhé!` : `Chào ${target} nhé!`;
-    const politeTail = self === 'em' ? 'ạ' : 'nhé';
 
     switch (topicIndex) {
       case 0:
-        baseMsg = `${greeting} Tuần này công việc và sức khỏe của ${target}${placeSuffixVi} thế nào rồi ${politeTail}? Thời tiết dạo này thay đổi, ${target} nhớ ăn uống giữ gìn sức khỏe nhé. Nếu có mệt mỏi hay cần hỗ trợ gì cứ nhắn cho ${self} bất cứ lúc nào nha!`;
+        baseMsg = `${sal}, dạo này đi làm có mệt không? Thời tiết đang thay đổi nên nhớ ăn uống đầy đủ giữ gìn sức khỏe nha. Có gì cần hỗ trợ cứ nhắn cho ${self} bất cứ lúc nào nhé!`;
         break;
       case 1:
-        baseMsg = `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, tuần này công việc${placeSuffixVi} có suôn sẻ không ${politeTail}? Mối quan hệ với quản lý và đồng nghiệp ở nơi làm có điều gì cần trao đổi hoặc hỗ trợ thêm không ${politeTail}? Nếu có khó khăn gì ${target} cứ chia sẻ thẳng thắn để ${self} hỗ trợ kịp thời nhé!`;
+        baseMsg = `${sal}, dạo này công việc ở chỗ làm quen tay hết chưa? Mọi người ở đó đối xử với ${target} tốt chứ? Có khó khăn gì cứ chia sẻ với ${self} nha!`;
         break;
       case 2:
-        baseMsg = `${greeting} Tuần này lịch làm việc (shift) và tình hình chấm công/lương thưởng${placeSuffixVi} của ${target} đều ổn chứ ${politeTail}? Có bị thiếu giờ làm hay có thắc mắc gì về phiếu lương/chế độ không? Nhắn lại để ${self} kiểm tra giúp ${target} nhé!`;
+        baseMsg = `${sal}, tháng này ca làm của ${target} đều chứ, bảng lương nhận được có vấn đề gì thắc mắc không? Cần kiểm tra lại chỗ nào thì nhắn ${self} xem cho nhé!`;
         break;
       case 3:
       default:
-        baseMsg = `${self === 'em' ? `Em chào ${target}` : `Chào ${target}`}, dạo này sinh hoạt hằng ngày ở Nhật và chỗ ở của ${target} mọi thứ ổn định chứ ${politeTail}? Sắp tới bên ${self} có lịch hỏi thăm/mendan định kỳ (面談), nếu ${target} có dự định hoặc vấn đề gì muốn bàn bạc (thủ tục giấy tờ, gia hạn, chuyển việc...) thì báo để ${self} sắp xếp nhé!`;
+        baseMsg = `${sal}, dạo này sinh hoạt ở nhà ổn cả chứ, đồ đạc điện nước có bị hỏng hóc gì không? Có gì bất tiện cứ báo ${self} để bên ${self} hỗ trợ nha!`;
         break;
     }
   } else if (langCode === 'my') {
     switch (topicIndex) {
       case 0:
-        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ်${workplace ? ` (${workplace})` : ''}မှာ အလုပ်နဲ့ ကျန်းမာရေး အခြေအနေ ဘယ်လိုရှိပါသလဲ။ ရာသီဥတု အပြောင်းအလဲရှိလို့ ကျန်းမာရေး ဂရုစိုက်ပါနော်။ အခက်အခဲရှိရင် အချိန်မရွေး ဆက်သွယ်နိုင်ပါတယ်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ်မှာ အလုပ်နဲ့ ကျန်းမာရေး အခြေအနေ ဘယ်လိုရှိပါသလဲ။ ရာသီဥတု အပြောင်းအလဲရှိလို့ ကျန်းမာရေး ဂရုစိုက်ပါနော်။ အခက်အခဲရှိရင် အချိန်မရွေး ဆက်သွယ်နိုင်ပါတယ်။`;
         break;
       case 1:
-        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ခွင်${workplace ? ` (${workplace})` : ''}မှာ အဆင်ပြေပါသလား။ မန်နေဂျာနဲ့ လုပ်ဖော်ကိုင်ဖက်တွေနဲ့ ဆက်ဆံရေးရော ဘယ်လိုရှိပါသလဲ။ တစ်ခုခု အကူအညီလိုရင် ပြောပြပေးပါနော်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ခွင်မှာ အဆင်ပြေပါသလား။ မန်နေဂျာနဲ့ လုပ်ဖော်ကိုင်ဖက်တွေနဲ့ ဆက်ဆံရေးရော ဘယ်လိုရှိပါသလဲ။ တစ်ခုခု အကူအညီလိုရင် ပြောပြပေးပါနော်။`;
         break;
       case 2:
-        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီအပတ် အလုပ်ချိန် (Shift) နဲ့ လစာပိုင်း အခြေအနေ အားလုံး အဆင်ပြေပါသလား။ မေးမြန်းချင်တာရှိရင် အချိန်မရွေး စာပို့နိုင်ပါတယ်။`;
+        baseMsg = `မင်္ဂလာပါ ${name}။ ဒီလ အလုပ်ချိန် (Shift) နဲ့ လစာပိုင်း အခြေအနေ အားလုံး အဆင်ပြေပါသလား။ မေးမြန်းချင်တာရှိရင် စာပို့နိုင်ပါတယ်။`;
         break;
       case 3:
       default:
@@ -1655,82 +1958,81 @@ export function buildWeeklyCheckinMessage(
   } else if (langCode === 'ne') {
     switch (topicIndex) {
       case 0:
-        baseMsg = `नमस्ते ${name} जी! यो हप्ता${workplace ? ` (${workplace})` : ''} मा तपाईंको स्वास्थ्य र काम कस्तो चलिरहेको छ? मौसम परिवर्तन भइरहेकाले स्वास्थ्यको ख्याल राख्नुहोला। कुनै समस्या वा सहयोग चाहिएमा जतिबेला पनि म्यासेज गर्नुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! यो हप्ता तपाईंको स्वास्थ्य र काम कस्तो चलिरहेको छ? मौसम परिवर्तन भइरहेकाले स्वास्थ्यको ख्याल राख्नुहोला। कुनै सहयोग चाहिएमा जतिबेला पनि म्यासेज गर्नुहोला।`;
         break;
       case 1:
-        baseMsg = `नमस्ते ${name} जी! यो हप्ता काम${workplace ? ` (${workplace})` : ''} मा सब ठीक छ नि? म्यानेजर र सहकर्मीहरूसँगको व्यवहारमा कुनै कठिनाइ त छैन? केही कुरा भन्नु छ भने निस्फिक्री बताउनुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! काममा सब ठीक छ नि? म्यानेजर र सहकर्मीहरूसँगको व्यवहार कस्तो छ? केही कठिनाइ भए बताउनुहोला।`;
         break;
       case 2:
-        baseMsg = `नमस्ते ${name} जी! यो हप्ता कामको सिफ्ट (Shift) र तलब सम्बन्धी सबै कुरा ठीक छ नि? समय वा तलब बारेमा कुनै जिज्ञासा भए म्यासेज गर्नुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! यो महिना कामको सिफ्ट (Shift) र तलब सम्बन्धी सबै ठीक छ नि? कुनै जिज्ञासा भए म्यासेज गर्नुहोला।`;
         break;
       case 3:
       default:
-        baseMsg = `नमस्ते ${name} जी! जापानको दैनिक जीवन र बसाइँ कस्तो चलिरहेको छ? नियमित सम्पर्क/अन्तर्वार्ता (面談) वा कागजातको बारेमा सल्लाह गर्नुपरेमा हामीलाई खबर गर्नुहोला।`;
+        baseMsg = `नमस्ते ${name} जी! दैनिक जीवन र बसाइँ कस्तो चलिरहेको छ? कोठा वा उपकरणमा कुनै समस्या भए खबर गर्नुहोला।`;
         break;
     }
   } else if (langCode === 'id') {
     switch (topicIndex) {
       case 0:
-        baseMsg = `Halo ${name}! Bagaimana kabar kesehatan dan pekerjaan minggu ini${workplace ? ` di ${workplace}` : ''}? Jangan lupa jaga kesehatan ya. Kalau ada keluhan atau butuh bantuan, silakan hubungi kami kapan saja.`;
+        baseMsg = `Halo! Bagaimana kabar kesehatan dan pekerjaan minggu ini? Jangan lupa makan teratur dan jaga kesehatan ya. Kalau butuh bantuan, silakan hubungi kami kapan saja.`;
         break;
       case 1:
-        baseMsg = `Halo ${name}, bagaimana situasi kerja${workplace ? ` di ${workplace}` : ''} minggu ini? Apakah komunikasi dengan atasan dan rekan kerja lancar? Jika ada kendala, beri tahu kami ya.`;
+        baseMsg = `Halo, bagaimana situasi kerja minggu ini? Apakah sudah terbiasa dan rekan kerja di sana baik? Jika ada kendala, beri tahu kami ya.`;
         break;
       case 2:
-        baseMsg = `Halo ${name}! Minggu ini jadwal shift dan kondisi gaji${workplace ? ` di ${workplace}` : ''} aman semua? Kalau ada pertanyaan mengenai jam kerja atau slip gaji, kabari kami ya.`;
+        baseMsg = `Halo! Bulan ini jadwal shift dan slip gaji aman semua? Kalau ada pertanyaan mengenai jam kerja atau gaji, kabari kami ya.`;
         break;
       case 3:
       default:
-        baseMsg = `Halo ${name}, bagaimana kehidupan sehari-hari dan tempat tinggal saat ini? Kalau ada hal yang ingin didiskusikan untuk follow-up rutin (面談) atau dokumen, silakan kabari kami ya.`;
+        baseMsg = `Halo, bagaimana kehidupan sehari-hari di rumah/asrama? Ada barang atau fasilitas listrik/air yang rusak tidak? Kabari kami jika butuh bantuan ya.`;
         break;
     }
   } else if (langCode === 'zh') {
     switch (topicIndex) {
       case 0:
-        baseMsg = `${name} 你好！这周${workplace ? `在 ${workplace} ` : ''}工作和身体状况怎么样？最近天气变化比较大，请注意休息和保暖。如果有什么需要帮忙的地方，随时联系我们！`;
+        baseMsg = `${name} 你好！这周工作累不累？最近天气变化大，记得按时吃饭注意身体哦。有什么需要帮忙随时发消息给我们！`;
         break;
       case 1:
-        baseMsg = `${name} 你好！这周工作${workplace ? `（${workplace}）` : ''}进展顺利吗？和店长、同事的相处还习惯吗？如果有任何困扰或需要沟通的地方，请随时告诉我们。`;
+        baseMsg = `${name} 你好！这周工作上手顺利吗？和店长、同事相处得怎么样？有任何困扰请随时告诉我们。`;
         break;
       case 2:
-        baseMsg = `${name} 你好！这周的排班（Shift）和工资明细都正常吗？如果工时或工资单方面有任何疑问，欢迎随时发消息给我确认。`;
+        baseMsg = `${name} 你好！这个月排班和工资单都正常吗？如果有疑问欢迎随时发消息确认。`;
         break;
       case 3:
       default:
-        baseMsg = `${name} 你好！最近在日本的日常生活和住宿都还顺利吗？如果需要安排定期面谈或咨询签证、手续相关事宜，请随时联系我们。`;
+        baseMsg = `${name} 你好！最近宿舍生活还顺利吗？家电水电有没有需要维修的地方？有不便随时联系我们。`;
         break;
     }
   } else if (langCode === 'en') {
     switch (topicIndex) {
       case 0:
-        baseMsg = `Hi ${name}! How are your health and work going this week${workplace ? ` at ${workplace}` : ''}? Please take care of yourself, and feel free to message us anytime if you need support.`;
+        baseMsg = `Hi! How are your health and work going this week? Please eat well and take care of yourself, and feel free to message us anytime if you need support.`;
         break;
       case 1:
-        baseMsg = `Hi ${name}, how is everything at work${workplace ? ` (${workplace})` : ''} this week? Is communication with your manager and coworkers going smoothly? Let us know if anything comes up!`;
+        baseMsg = `Hi, how is work going lately? Are your manager and coworkers treating you well? Let us know anytime if anything comes up!`;
         break;
       case 2:
-        baseMsg = `Hi ${name}! Are your work shifts and salary details going smoothly this week${workplace ? ` at ${workplace}` : ''}? Please let us know if you have any questions about working hours or payslips.`;
+        baseMsg = `Hi! Are your work shifts and payslip going smoothly this month? Please message us if anything looks unclear.`;
         break;
       case 3:
       default:
-        baseMsg = `Hi ${name}, how is daily life and housing in Japan going recently? If there is anything you would like to discuss during our regular check-in (mendan), just let us know!`;
+        baseMsg = `Hi, how is daily life at home/dormitory lately? Are electricity, water, and appliances all working fine? Let us know if you need any help!`;
         break;
     }
   } else {
-    // Japanese ('jp')
     switch (topicIndex) {
       case 0:
         baseMsg = `${name}さん、こんにちは！今週の体調やお仕事${placeSuffixJp}はいかがでしょうか？季節の変わり目ですので体調に気をつけてくださいね。困ったことがあればいつでも連絡してください。`;
         break;
       case 1:
-        baseMsg = `${name}さん、お疲れ様です！今週の職場${placeSuffixJp}や業務は順調ですか？店長や職場の皆さんとの関係で気になることがあれば、遠慮なく教えてくださいね。`;
+        baseMsg = `${name}さん、お疲れ様です！今週の職場${placeSuffixJp}や業務は順調ですか？職場の皆さんとの関係で気になることがあれば遠慮なく教えてくださいね。`;
         break;
       case 2:
-        baseMsg = `${name}さん、こんにちは！今週のシフト状況やお給料の件は問題ありませんか？勤務時間や給与明細について確認したいことがあればいつでもご連絡ください。`;
+        baseMsg = `${name}さん、こんにちは！今月のシフト状況やお給料の件は問題ありませんか？給与明細など確認したいことがあればいつでもご連絡ください。`;
         break;
       case 3:
       default:
-        baseMsg = `${name}さん、お疲れ様です！日本での生活や住まいの状況はお変わりないですか？定期フォロー（面談）や手続きのご相談があればいつでもお知らせください。`;
+        baseMsg = `${name}さん、お疲れ様です！ご自宅の生活や設備はお変わりないですか？水回りや家電の不具合など困りごとがあればいつでもお知らせください。`;
         break;
     }
   }
@@ -1740,11 +2042,119 @@ export function buildWeeklyCheckinMessage(
   return `${baseMsg}${visaSuffix}`;
 }
 
+export function upsertCandidateIntoWeeklyFollowups(
+  candidate: Candidate,
+  existingRecords: WeeklyFollowupRecord[],
+  todayYmd = getJstTodayYmd()
+): {
+  records: WeeklyFollowupRecord[];
+  record: WeeklyFollowupRecord;
+  mergedExisting: boolean;
+} {
+  const candCard = sanitizeResidenceCardNumber(candidate.residenceCardNumber);
+  const candNameKey = normalizePersonNameKey(candidate.name || candidate.fbName);
+  const birthDateYmd = normalizeFlexibleDateToYmd(candidate.birthDate) || '';
+  const birthYear = parseBirthYearFromFlexibleInput(undefined, birthDateYmd);
+
+  const matchIdx = existingRecords.findIndex((rec) => {
+    if (rec.linkedCandidateId && rec.linkedCandidateId === candidate.id) return true;
+    const recCard = sanitizeResidenceCardNumber(rec.residenceCardNumber);
+    if (candCard && recCard && candCard === recCard) return true;
+    const recNameKey = normalizePersonNameKey(rec.fullName);
+    if (candNameKey && recNameKey && candNameKey === recNameKey) return true;
+    return false;
+  });
+
+  const timelineEvent: LifecycleTimelineEvent = {
+    id: `tl_wf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: todayYmd,
+    stage: 'weekly_support',
+    titleJa: '支援中特定技能一覧へ連携（内定応諾）',
+    titleVi: 'Chuyển sang Danh sách Tokutei đang shien (Naitei)',
+    detail: candidate.naiteiCompany || candidate.proposedCompany || undefined,
+  };
+
+  if (matchIdx >= 0) {
+    const cur = normalizeWeeklyFollowupDates(existingRecords[matchIdx]);
+    const updated = normalizeWeeklyFollowupDates({
+      ...cur,
+      linkedCandidateId: cur.linkedCandidateId || candidate.id,
+      nationality: cur.nationality || (candidate.nationality ? normalizeResignationNationality(candidate.nationality) : ''),
+      gender: cur.gender || candidate.gender || '',
+      birthDate: cur.birthDate || birthDateYmd,
+      birthYear: cur.birthYear || birthYear,
+      residenceCardNumber: cur.residenceCardNumber || candCard,
+      visaStatus: cur.visaStatus || candidate.visaStatus || '特定技能1号',
+      visaExpiry: cur.visaExpiry || normalizeFlexibleDateToYmd(candidate.visaExpiry) || '',
+      companyName: candidate.naiteiCompany || candidate.proposedCompany || cur.companyName || '',
+      industry: cur.industry || candidate.desiredIndustry || '',
+      phone: cur.phone || candidate.phone || '',
+      fbName: cur.fbName || candidate.fbName || '',
+      address: cur.address || candidate.address || '',
+      reactionStatus: cur.reactionStatus === 'resigning_excluded' ? 'good' : cur.reactionStatus,
+      lifecycleTimeline: [...(cur.lifecycleTimeline || candidate.lifecycleTimeline || []), timelineEvent].slice(-20),
+      updatedAt: new Date().toISOString(),
+    });
+    const nextList = [...existingRecords];
+    nextList[matchIdx] = updated;
+    return { records: nextList, record: updated, mergedExisting: true };
+  }
+
+  const created = normalizeWeeklyFollowupDates({
+    id: `wf_cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    fullName: candidate.name || candidate.fbName || 'Chưa rõ tên',
+    nationality: candidate.nationality ? normalizeResignationNationality(candidate.nationality) : '',
+    gender: candidate.gender || '',
+    birthDate: birthDateYmd,
+    birthYear,
+    address: candidate.address || '',
+    residenceCardNumber: candCard,
+    visaStatus: candidate.visaStatus || '特定技能1号',
+    visaExpiry: normalizeFlexibleDateToYmd(candidate.visaExpiry) || '',
+    visaProcedureType: /技能実習|留学|特定活動/.test(String(candidate.visaStatus || ''))
+      ? 'henko'
+      : 'koshin',
+    companyName: candidate.naiteiCompany || candidate.proposedCompany || '',
+    industry: candidate.desiredIndustry || '',
+    phone: candidate.phone || '',
+    fbName: candidate.fbName || '',
+    weekdaySchedule: '火曜',
+    contactState: 'not_contacted',
+    topicIndex: 0,
+    reactionStatus: 'good',
+    linkedCandidateId: candidate.id,
+    lifecycleTimeline: [...(candidate.lifecycleTimeline || []), timelineEvent].slice(-20),
+    memo: candidate.expectedJoinDate ? `入社予定: ${candidate.expectedJoinDate}` : '',
+    updatedAt: new Date().toISOString(),
+  });
+
+  return {
+    records: [created, ...existingRecords],
+    record: created,
+    mergedExisting: false,
+  };
+}
+
+export interface WeeklyTransferToResignationOptions {
+  lastWorkDate?: string;
+  paidLeaveDays?: number;
+  dormitoryMoveOutDate?: string;
+  turnoverReasonCategory?: ResignationTurnoverReasonCategory;
+  notes?: string;
+}
+
 export function convertWeeklyFollowupToResignation(
   record: WeeklyFollowupRecord,
-  resignationDate: string
+  resignationDate: string,
+  options?: WeeklyTransferToResignationOptions
 ): ResignationRecord {
   const cleanResigDate = normalizeFlexibleDateToYmd(resignationDate) || getJstTodayYmd();
+  const cleanLastWorkDate = normalizeFlexibleDateToYmd(options?.lastWorkDate) || '';
+  const cleanDormMoveOutDate = normalizeFlexibleDateToYmd(options?.dormitoryMoveOutDate) || '';
+  const paidLeaveDays =
+    typeof options?.paidLeaveDays === 'number' && Number.isFinite(options.paidLeaveDays)
+      ? Math.max(0, Math.round(options.paidLeaveDays))
+      : undefined;
   const paperworkDeadline = subtractDaysFromYmd(cleanResigDate, 3);
   const legal14DayDeadline = addDaysToYmd(cleanResigDate, 14);
   const nationality = record.nationality
@@ -1753,9 +2163,22 @@ export function convertWeeklyFollowupToResignation(
 
   const noteParts = [
     record.workplaceName ? `配属店舗: ${record.workplaceName}` : '',
-    `週1フォロー画面より退職移行 (入管届出法定期限14日以内: ${legal14DayDeadline})`,
+    cleanLastWorkDate ? `最終出社日: ${cleanLastWorkDate}` : '',
+    paidLeaveDays !== undefined ? `有給休暇消化: ${paidLeaveDays}日` : '',
+    cleanDormMoveOutDate ? `寮退去日: ${cleanDormMoveOutDate}` : '',
+    `支援中一覧より退職移行 (第3-1号 入管届出法定期限14日以内: ${legal14DayDeadline})`,
+    options?.notes ? `補足: ${options.notes}` : '',
     record.memo ? `フォローメモ: ${record.memo}` : '',
   ].filter(Boolean);
+
+  const resigEvent: LifecycleTimelineEvent = {
+    id: `tl_resig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: cleanResigDate,
+    stage: 'resignation',
+    titleJa: `退職手続き移行（最終出社 ${cleanLastWorkDate || cleanResigDate} → 正式退職 ${cleanResigDate}）`,
+    titleVi: `Chuyển sang thủ tục nghỉ việc (Làm cuối ${cleanLastWorkDate || cleanResigDate} → Nghỉ chính thức ${cleanResigDate})`,
+    detail: record.companyName || undefined,
+  };
 
   return {
     id: record.transferredResignationId || `resig_wf_${record.id}`,
@@ -1764,7 +2187,10 @@ export function convertWeeklyFollowupToResignation(
     nationality,
     previousCompany: record.companyName || '',
     birthDate: record.birthDate || '',
+    lastWorkDate: cleanLastWorkDate || undefined,
+    paidLeaveDays,
     resignationDate: cleanResigDate,
+    dormitoryMoveOutDate: cleanDormMoveOutDate || undefined,
     paperworkDeadline,
     paperworkStatus: 'Chưa làm',
     gender: record.gender || '',
@@ -1775,6 +2201,14 @@ export function convertWeeklyFollowupToResignation(
     fbName: record.fbName || '',
     industry: record.industry || '',
     resignationReasonCode: DEFAULT_NYUKAN_REASON_CODE,
+    turnoverReasonCategory: options?.turnoverReasonCategory,
+    exitDocsChecklist: {
+      gensen: false,
+      rishokuhyo: false,
+      shakaihoken_loss: false,
+      final_payslip: false,
+    },
+    lifecycleTimeline: [...(record.lifecycleTimeline || []), resigEvent].slice(-20),
     submissionMethod: '電子申請',
     convertedCandidateId: record.linkedCandidateId || undefined,
     handoverNotes: noteParts.join(' / '),
@@ -1805,7 +2239,7 @@ export function buildTransferConfirmationMessages(
     const p = resolveVietnamesePronouns(record, senderBirthYear);
     const selfPrefix = p.senderPronoun === 'em' ? 'Em chào' : 'Chào';
     const polite = p.senderPronoun === 'em' ? 'ạ' : 'nhé';
-    candidateNativeMsg = `${selfPrefix} ${p.addressedTarget}, bên ${p.senderPronoun} xác nhận lịch nghỉ việc tại ${company}${workplace} vào ngày ${cleanResigDate} ${polite}. Để kịp làm thủ tục báo cáo Nyukan đúng hạn (trong vòng 14 ngày kể từ ngày nghỉ: hạn chót ${legal14DayDeadline}), ${p.addressedTarget} nhớ giữ lại thẻ ngoại kiều rõ 2 mặt và báo giúp bên ${p.senderPronoun} nếu chuyển chỗ ở hoặc cần tìm việc mới nhé!`;
+    candidateNativeMsg = `${selfPrefix} ${p.targetPronoun}, bên ${p.senderPronoun} xác nhận lịch nghỉ việc chính thức vào ngày ${cleanResigDate} ${polite}. Để kịp làm thủ tục báo cáo Nyukan đúng hạn (trong vòng 14 ngày kể từ ngày nghỉ: hạn chót ${legal14DayDeadline}), ${p.targetPronoun} nhớ giữ lại thẻ ngoại kiều rõ 2 mặt và báo giúp bên ${p.senderPronoun} nếu chuyển chỗ ở hoặc cần tìm việc mới nhé!`;
   } else if (lang === 'en') {
     candidateNativeMsg = `Hi ${name}, we confirm your resignation date at ${company}${workplace} is ${cleanResigDate}. Please remember that the Immigration (Nyukan) notification must be submitted within 14 days (${legal14DayDeadline}). Let us know if you need support finding a new job or updating your address.`;
   } else if (lang === 'id') {

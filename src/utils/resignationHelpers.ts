@@ -1,9 +1,12 @@
 import * as XLSX from 'xlsx';
 import type {
   Candidate,
+  LifecycleTimelineEvent,
+  ResignationExitDocKey,
   ResignationPaperworkStatus,
   ResignationProtectedField,
   ResignationRecord,
+  ResignationTurnoverReasonCategory,
 } from '../types/crm';
 
 export const RESIGNATION_PROTECTED_FIELDS: ResignationProtectedField[] = [
@@ -779,6 +782,15 @@ export function addDaysToYmd(rawYmd?: string, days = 14): string {
   return subtractDaysFromYmd(rawYmd, -days);
 }
 
+export function diffDaysFromYmd(fromYmd?: string, toYmd?: string): number {
+  const f = normalizeFlexibleDateToYmd(fromYmd);
+  const t = normalizeFlexibleDateToYmd(toYmd);
+  if (!f || !t) return 0;
+  const [fy, fm, fd] = f.split('-').map(Number);
+  const [ty, tm, td] = t.split('-').map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000);
+}
+
 export type NyukanEigyoPresetId =
   | 'nyukan_single'
   | 'nyukan_batch'
@@ -1238,7 +1250,10 @@ const COLUMN_ALIASES: Record<keyof Omit<ResignationRecord, 'id'>, RegExp[]> = {
   previousCompany: [/công\s*ty\s*cũ|nơi\s*làm\s*cũ|前職|退職(?:会社|先|企業)|企業名|会社名|company/i],
   birthDate: [/生年月日|ngày\s*sinh|dob|birth/i],
   joinDate: [/入社日|ngày\s*vào\s*công\s*ty/i],
+  lastWorkDate: [/最終出社日|ngày\s*làm\s*cuối/i],
+  paidLeaveDays: [/有給|phép\s*năm/i],
   resignationDate: [/ngày\s*nghỉ\s*việc|退職日|退社日|resignation\s*date|nghỉ\s*việc/i],
+  dormitoryMoveOutDate: [/退去日|ngày\s*ra\s*ktx/i],
   resignationDateRaw: [],
   paperworkDeadline: [/hạn\s*(?:chót\s*)?(?:làm|nộp)?\s*giấy\s*tờ|hạn\s*nộp|書類提出期限|提出期限|deadline/i],
   paperworkStatus: [/trạng\s*thái|tình\s*trạng|進捗|ステータス|status/i],
@@ -1251,7 +1266,11 @@ const COLUMN_ALIASES: Record<keyof Omit<ResignationRecord, 'id'>, RegExp[]> = {
   address: [/住居地|現住所|địa\s*chỉ|address/i],
   jobCategory: [/業務区分/i],
   resignationReasonCode: [/終了事由|lý\s*do\s*nghỉ/i],
+  turnoverReasonCategory: [],
+  exitDocsChecklist: [],
+  lifecycleTimeline: [],
   supportEndDate: [/支援委託契約終了日/i],
+  supportEndLegalDeadline: [],
   submissionMethod: [/届出方法/i],
   handoverNotes: [/ghi\s*chú\s*bàn\s*giao|bàn\s*giao|ghi\s*chú|メモ|引継|備考|notes?/i],
   newJobNeed: [/nhu\s*cầu\s*chuyển\s*việc|nhu\s*cầu|nguyện\s*vọng|転職希望|希望/i],
@@ -1555,6 +1574,150 @@ export function exportResignationsToExcel(
   return fileName;
 }
 
+export const RESIGNATION_TURNOVER_REASONS: Array<{
+  key: ResignationTurnoverReasonCategory;
+  labelJa: string;
+  labelVi: string;
+}> = [
+  {
+    key: 'salary_shift',
+    labelJa: '給与・シフト不足（手取り少）',
+    labelVi: 'Lương thấp / Ít ca làm',
+  },
+  {
+    key: 'relations_env',
+    labelJa: '人間関係・職場環境',
+    labelVi: 'Quan hệ đồng nghiệp / Môi trường',
+  },
+  {
+    key: 'heavy_night',
+    labelJa: '業務負荷・夜勤・体力面',
+    labelVi: 'Việc nặng / Ca đêm / Sức khỏe',
+  },
+  {
+    key: 'dorm_commute',
+    labelJa: '寮・住環境・通勤アクセス',
+    labelVi: 'Ký túc xá / Đi lại bất tiện',
+  },
+  {
+    key: 'family_return',
+    labelJa: '家族事情・帰国・進学等',
+    labelVi: 'Việc gia đình / Về nước / Cá nhân',
+  },
+];
+
+export const RESIGNATION_EXIT_DOC_ITEMS: Array<{
+  key: ResignationExitDocKey;
+  labelJa: string;
+  labelVi: string;
+}> = [
+  {
+    key: 'gensen',
+    labelJa: '源泉徴収票',
+    labelVi: 'Phiếu khấu trừ thuế (源泉徴収票)',
+  },
+  {
+    key: 'rishokuhyo',
+    labelJa: '離職票',
+    labelVi: 'Giấy xác nhận nghỉ việc (離職票)',
+  },
+  {
+    key: 'shakaihoken_loss',
+    labelJa: '健康保険・厚生年金 資格喪失証明書',
+    labelVi: 'Giấy mất tư cách BH & Nenkin (資格喪失証明書)',
+  },
+  {
+    key: 'final_payslip',
+    labelJa: '最終給与明細',
+    labelVi: 'Bảng lương cuối cùng (最終給与明細)',
+  },
+];
+
+export function inferTurnoverReasonCategory(
+  record: Pick<ResignationRecord, 'turnoverReasonCategory' | 'handoverNotes' | 'rcMemo' | 'newJobNeed' | 'resignationReasonCode'>
+): ResignationTurnoverReasonCategory {
+  if (record.turnoverReasonCategory) return record.turnoverReasonCategory;
+  const text = `${record.handoverNotes || ''} ${record.rcMemo || ''} ${record.newJobNeed || ''} ${record.resignationReasonCode || ''}`.toLowerCase();
+  if (/給与|手取り|給料|安い|少ない|シフト|残業少|lương|ít ca|thấp|tăng ca/.test(text)) {
+    return 'salary_shift';
+  }
+  if (/人間関係|店長|上司|いじめ|パワハラ|環境|雰囲気|quan hệ|môi trường|căng thẳng|quản lý/.test(text)) {
+    return 'relations_env';
+  }
+  if (/夜勤|体力|きつい|重い|腰痛|病気|怪我|nặng|ca đêm|mệt|sức khỏe/.test(text)) {
+    return 'heavy_night';
+  }
+  if (/寮|通勤|駅|遠い|家賃|引っ越し|ktx|ký túc|đi lại|nhà ở/.test(text)) {
+    return 'dorm_commute';
+  }
+  if (/帰国|家族|結婚|出産|進学|gia đình|về nước/.test(text)) {
+    return 'family_return';
+  }
+  return 'relations_env';
+}
+
+export function getTurnoverReasonLabel(
+  category: ResignationTurnoverReasonCategory,
+  lang: 'vi' | 'jp' = 'vi'
+): string {
+  const hit = RESIGNATION_TURNOVER_REASONS.find((item) => item.key === category);
+  if (!hit) return lang === 'jp' ? 'その他' : 'Khác';
+  return lang === 'jp' ? hit.labelJa : hit.labelVi;
+}
+
+export function assessPostResignationExitDocs(
+  record: ResignationRecord,
+  todayYmd = getJstTodayYmd()
+): {
+  daysSinceResig: number | null;
+  isReminderWindow: boolean;
+  isOverdue: boolean;
+  completedCount: number;
+  totalCount: number;
+  missingDocs: typeof RESIGNATION_EXIT_DOC_ITEMS;
+  workerGuidanceMsg: string;
+} {
+  const checklist = record.exitDocsChecklist || {};
+  const missingDocs = RESIGNATION_EXIT_DOC_ITEMS.filter((item) => !checklist[item.key]);
+  const completedCount = RESIGNATION_EXIT_DOC_ITEMS.length - missingDocs.length;
+
+  const resigYmd = normalizeFlexibleDateToYmd(record.resignationDate);
+  let daysSinceResig: number | null = null;
+  if (resigYmd && /^\d{4}-\d{2}-\d{2}$/.test(todayYmd)) {
+    const [ry, rm, rd] = resigYmd.split('-').map(Number);
+    const [ty, tm, td] = todayYmd.split('-').map(Number);
+    daysSinceResig = Math.round(
+      (Date.UTC(ty, tm - 1, td) - Date.UTC(ry, rm - 1, rd)) / 86400000
+    );
+  }
+
+  const isReminderWindow =
+    daysSinceResig !== null && daysSinceResig >= 14 && missingDocs.length > 0;
+  const isOverdue =
+    daysSinceResig !== null && daysSinceResig >= 30 && missingDocs.length > 0;
+
+  const missingLines = (missingDocs.length > 0 ? missingDocs : RESIGNATION_EXIT_DOC_ITEMS)
+    .map((d, idx) => `${idx + 1}. ${d.labelJa}（${d.labelVi}）`)
+    .join('\n');
+
+  const workerGuidanceMsg = [
+    `Sau khi nghỉ việc chính thức (${resigYmd || '...'}), trong khoảng 2 tuần ~ 1 tháng công ty cũ sẽ gửi các giấy tờ sau về nhà hoặc qua bưu điện. Khi nhận được bạn nhớ chụp ảnh giữ lại cẩn thận và báo bên mình nhé:`,
+    missingLines,
+    ``,
+    `※ Nếu sau 1 tháng chưa nhận được 離職票 / 資格喪失証明書 / 源泉徴収票 thì nhắn bên mình hỗ trợ liên hệ công ty cũ xin cấp lại ạ.`,
+  ].join('\n');
+
+  return {
+    daysSinceResig,
+    isReminderWindow,
+    isOverdue,
+    completedCount,
+    totalCount: RESIGNATION_EXIT_DOC_ITEMS.length,
+    missingDocs,
+    workerGuidanceMsg,
+  };
+}
+
 export function convertResignationToCandidate(record: ResignationRecord): Candidate {
   const todayYmd = getJstTodayYmd();
   const normalizedNationality = normalizeResignationNationality(record.nationality);
@@ -1575,6 +1738,16 @@ export function convertResignationToCandidate(record: ResignationRecord): Candid
   ]
     .filter(Boolean)
     .join('\n');
+
+  const reemploymentEvent: LifecycleTimelineEvent = {
+    id: `tl_reemp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: todayYmd,
+    stage: 'reemployment',
+    titleJa: '再就職希望（退職者管理から求職者一覧へ複製）',
+    titleVi: 'Muốn tìm việc mới (Sao chép từ Quản lý nghỉ việc)',
+    detail: record.previousCompany ? `前職: ${record.previousCompany}` : undefined,
+  };
+  const mergedTimeline = [...(record.lifecycleTimeline || []), reemploymentEvent].slice(-20);
 
   return {
     id: `cand_resig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1600,6 +1773,7 @@ export function convertResignationToCandidate(record: ResignationRecord): Candid
     lastContactDate: todayYmd,
     negotiationLog: fullNotes,
     memo: fullNotes,
+    lifecycleTimeline: mergedTimeline,
   };
 }
 
@@ -1607,6 +1781,7 @@ export function mergeResignationIntoExistingCandidate(
   existing: Candidate,
   record: ResignationRecord
 ): Candidate {
+  const todayYmd = getJstTodayYmd();
   const normalizedNationality = normalizeResignationNationality(record.nationality);
   const existingNat = String(existing.nationality || '').trim();
   const shouldUpdateNat =
@@ -1636,6 +1811,16 @@ export function mergeResignationIntoExistingCandidate(
           .join('\n\n')
       : existing.memo;
 
+  const reemploymentEvent: LifecycleTimelineEvent = {
+    id: `tl_reemp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: todayYmd,
+    stage: 'reemployment',
+    titleJa: '再就職希望（退職者管理と連携同期）',
+    titleVi: 'Đồng bộ tìm việc mới từ Quản lý nghỉ việc',
+    detail: record.previousCompany ? `前職: ${record.previousCompany}` : undefined,
+  };
+  const baseTimeline = existing.lifecycleTimeline || record.lifecycleTimeline || [];
+
   return {
     ...existing,
     nationality: shouldUpdateNat ? normalizedNationality : existing.nationality,
@@ -1657,5 +1842,6 @@ export function mergeResignationIntoExistingCandidate(
       record.newJobNeed ||
       `Chuyển đổi việc mới sau khi nghỉ tại ${record.previousCompany}`,
     memo: nextMemo,
+    lifecycleTimeline: [...baseTimeline, reemploymentEvent].slice(-20),
   };
 }

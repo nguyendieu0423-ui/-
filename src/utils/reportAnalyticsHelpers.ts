@@ -1,0 +1,710 @@
+import type {
+  Candidate,
+  KyujinCompany,
+  ResignationRecord,
+  ResignationTurnoverReasonCategory,
+  WeeklyFollowupRecord,
+} from '../types/crm';
+import {
+  getJstTodayYmd,
+  normalizeFlexibleDateToYmd,
+} from './resignationHelpers';
+import {
+  getTurnoverReasonLabel,
+  inferTurnoverReasonCategory,
+} from './resignationHelpers';
+import {
+  normalizeCompanyMatchKey,
+  normalizePersonNameKey,
+} from './nyukanHelpers';
+import { splitDesiredIndustriesSafely } from './crmHelpers';
+
+export type TrendVelocityTag = 'hot_surge' | 'rising' | 'steady' | 'cooling';
+
+export interface IndustryTrendItem {
+  industry: string;
+  currentMonthCount: number;
+  prevMonthCount: number;
+  totalCount: number;
+  sharePct: number;
+  deltaCount: number;
+  growthPct: number;
+  tag: TrendVelocityTag;
+}
+
+export interface AreaTrendItem {
+  area: string;
+  currentMonthCount: number;
+  prevMonthCount: number;
+  totalCount: number;
+  sharePct: number;
+  tag: TrendVelocityTag;
+}
+
+export interface ConditionDemandRankItem {
+  key: string;
+  labelJa: string;
+  labelVi: string;
+  demandCount: number;
+  demandPct: number;
+  openKyujinCount: number;
+}
+
+export interface JobSeekingMotiveItem {
+  key: string;
+  labelJa: string;
+  labelVi: string;
+  count: number;
+  pct: number;
+}
+
+export interface SupplyDemandGapItem {
+  industry: string;
+  candidateDemand: number;
+  openKyujinSlots: number;
+  gap: number;
+  status: 'need_more_jobs' | 'need_more_candidates' | 'balanced';
+}
+
+export interface TrendActionProposal {
+  id: string;
+  category: 'fb_ad' | 'eigyo' | 'followup';
+  titleJa: string;
+  titleVi: string;
+  detailJa: string;
+  detailVi: string;
+}
+
+export interface CandidateTrendsAnalysis {
+  currentMonthYm: string;
+  prevMonthYm: string;
+  currentMonthNewCount: number;
+  prevMonthNewCount: number;
+  industryTrends: IndustryTrendItem[];
+  areaTrends: AreaTrendItem[];
+  topConditions: ConditionDemandRankItem[];
+  motives: JobSeekingMotiveItem[];
+  supplyDemandGaps: SupplyDemandGapItem[];
+  proposals: TrendActionProposal[];
+}
+
+export interface CompanyTurnoverItem {
+  companyName: string;
+  activeSupportedCount: number;
+  naiteiCount: number;
+  resignationCount: number;
+  earlyTurnoverCount: number; // < 6 months
+  totalRoster: number;
+  turnoverRatePct: number;
+  topReasonCategory: ResignationTurnoverReasonCategory;
+  topReasonJa: string;
+  topReasonVi: string;
+  isHighTurnover: boolean; // >= 25%
+}
+
+function getPreviousMonthYm(currentYm: string): string {
+  const m = currentYm.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return currentYm;
+  let year = Number(m[1]);
+  let month = Number(m[2]) - 1;
+  if (month === 0) {
+    month = 12;
+    year -= 1;
+  }
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function extractCandidateMonthYm(c: Candidate): string {
+  const candidates = [c.lastContactDate, c.proposalDate, c.updatedAt?.slice(0, 10)];
+  for (const raw of candidates) {
+    const ymd = normalizeFlexibleDateToYmd(raw);
+    if (ymd && /^\d{4}-\d{2}/.test(ymd)) return ymd.slice(0, 7);
+  }
+  return '';
+}
+
+function normalizeTrendIndustry(raw?: string): string[] {
+  const tokens = splitDesiredIndustriesSafely(raw || '');
+  const mapped: string[] = [];
+  for (const t of tokens) {
+    if (/外食|飲食店|居酒屋|レストラン|nhà hàng/i.test(t)) mapped.push('外食');
+    else if (/介護|kaigo/i.test(t)) mapped.push('介護');
+    else if (/宿泊|ホテル|旅館|khách sạn/i.test(t)) mapped.push('宿泊');
+    else if (/飲食料品|食品製造|弁当|惣菜|chế biến thực phẩm/i.test(t)) mapped.push('食品製造');
+    else if (/ビルクリーニング|清掃|vệ sinh/i.test(t)) mapped.push('ビルクリーニング');
+    else if (/自動車運送|ドライバー|トラック|タクシー|lái xe|vận tải/i.test(t)) mapped.push('自動車運送');
+    else if (t) mapped.push(t);
+  }
+  return Array.from(new Set(mapped));
+}
+
+function normalizeTrendArea(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/関東|東京|神奈川|埼玉|千葉|茨城|栃木|群馬/.test(s)) return '関東';
+  if (/関西|大阪|兵庫|京都|奈良|滋賀|和歌山/.test(s)) return '関西';
+  if (/東海|愛知|静岡|岐阜|三重/.test(s)) return '東海';
+  if (/九州|福岡|熊本|鹿児島|大分|長崎|佐賀|宮崎|沖縄/.test(s)) return '九州・沖縄';
+  if (/北海道|東北|宮城|福島|青森|岩手|秋田|山形/.test(s)) return '北海道・東北';
+  if (/中国|四国|広島|岡山|香川|愛媛/.test(s)) return '中国・四国';
+  if (/北陸|甲信越|新潟|長野|石川|富山|福井/.test(s)) return '北陸・甲信越';
+  return s.slice(0, 10);
+}
+
+function classifyVelocity(cur: number, prev: number): TrendVelocityTag {
+  if (cur >= 3 && cur >= prev * 1.4 && cur - prev >= 2) return 'hot_surge';
+  if (cur > prev) return 'rising';
+  if (cur < prev && prev > 0) return 'cooling';
+  return 'steady';
+}
+
+export function getTrendVelocityBadge(
+  tag: TrendVelocityTag,
+  lang: 'vi' | 'jp' = 'vi'
+): { label: string; badgeClass: string } {
+  if (tag === 'hot_surge') {
+    return {
+      label: lang === 'jp' ? '🔥 急増中' : '🔥 Tăng mạnh',
+      badgeClass: 'border-rose-200 bg-rose-50 text-rose-700',
+    };
+  }
+  if (tag === 'rising') {
+    return {
+      label: lang === 'jp' ? '↗️ 上昇傾向' : '↗️ Xu hướng tăng',
+      badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    };
+  }
+  if (tag === 'cooling') {
+    return {
+      label: lang === 'jp' ? '↘️ 減少' : '↘️ Giảm nhẹ',
+      badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
+    };
+  }
+  return {
+    label: lang === 'jp' ? '➡️ 横ばい' : '➡️ Ổn định',
+    badgeClass: 'border-slate-200 bg-slate-50 text-slate-700',
+  };
+}
+
+export function evaluateCandidateTrendsAndSupplyGap(params: {
+  candidates: Candidate[];
+  resignations: ResignationRecord[];
+  kyujins: KyujinCompany[];
+  todayYmd?: string;
+}): CandidateTrendsAnalysis {
+  const { candidates, resignations, kyujins, todayYmd = getJstTodayYmd() } = params;
+  const currentMonthYm = todayYmd.slice(0, 7);
+  const prevMonthYm = getPreviousMonthYm(currentMonthYm);
+
+  const indMap: Record<string, { cur: number; prev: number; total: number }> = {};
+  const areaMap: Record<string, { cur: number; prev: number; total: number }> = {};
+
+  let currentMonthNewCount = 0;
+  let prevMonthNewCount = 0;
+
+  const conditionStats = {
+    housing: 0,
+    bonus: 0,
+    immediate: 0,
+    n4_beginner: 0,
+    friends_pair: 0,
+  };
+
+  const motiveCounts = {
+    salary_up: 0,
+    shift_env: 0,
+    career_change: 0,
+    area_move: 0,
+    overseas_or_student: 0,
+  };
+
+  const resigNameKeys = new Set(
+    resignations.map((r) => normalizePersonNameKey(r.fullName)).filter(Boolean)
+  );
+
+  for (const c of candidates) {
+    const ym = extractCandidateMonthYm(c);
+    if (ym === currentMonthYm) currentMonthNewCount += 1;
+    else if (ym === prevMonthYm) prevMonthNewCount += 1;
+
+    const inds = normalizeTrendIndustry(c.desiredIndustry);
+    for (const ind of inds) {
+      if (!indMap[ind]) indMap[ind] = { cur: 0, prev: 0, total: 0 };
+      indMap[ind].total += 1;
+      if (ym === currentMonthYm) indMap[ind].cur += 1;
+      else if (ym === prevMonthYm) indMap[ind].prev += 1;
+    }
+
+    const area = normalizeTrendArea(c.desiredArea);
+    if (area) {
+      if (!areaMap[area]) areaMap[area] = { cur: 0, prev: 0, total: 0 };
+      areaMap[area].total += 1;
+      if (ym === currentMonthYm) areaMap[area].cur += 1;
+      else if (ym === prevMonthYm) areaMap[area].prev += 1;
+    }
+
+    const haystack = `${c.conversionGoal || ''} ${c.salaryExpectation || ''} ${c.memo || ''} ${
+      c.negotiationLog || ''
+    } ${c.jlpt || ''} ${c.startDate || ''} ${c.visaStatus || ''}`.toLowerCase();
+
+    if (/寮|社宅|住居|ktx|ký túc|nhà ở|hỗ trợ nhà/.test(haystack)) conditionStats.housing += 1;
+    if (/賞与|ボーナス|thưởng|bonus|lương cao/.test(haystack)) conditionStats.bonus += 1;
+    if (/即日|すぐ|ngay lập tức|nhận việc sớm|đang thất nghiệp/.test(haystack)) {
+      conditionStats.immediate += 1;
+    }
+    if (
+      /n4|n5|未経験|chưa có kinh nghiệm|日常会話/.test(haystack) ||
+      c.jlpt === 'N4' ||
+      c.jlpt === 'N5'
+    ) {
+      conditionStats.n4_beginner += 1;
+    }
+    if (/友人|友達|カップル|ペア|vợ chồng|bạn bè|đi cùng|2 người/.test(haystack)) {
+      conditionStats.friends_pair += 1;
+    }
+
+    const isFromResig =
+      resigNameKeys.has(normalizePersonNameKey(c.name)) ||
+      /退職|nghỉ việc|chuyển việc/.test(haystack);
+
+    if (/給与|手取り|昇給|賞与|lương|thu nhập|thưởng|man/.test(haystack)) {
+      motiveCounts.salary_up += 1;
+    }
+    if (isFromResig || /シフト|人間関係|環境|ít ca|môi trường/.test(haystack)) {
+      motiveCounts.shift_env += 1;
+    }
+    if (/転職|他分野|別職種|キャリア|đổi ngành|chuyển ngành/.test(haystack)) {
+      motiveCounts.career_change += 1;
+    }
+    if (/転居|引っ越し|東京|大阪|エリア|chuyển vùng|lên thành phố/.test(haystack)) {
+      motiveCounts.area_move += 1;
+    }
+    if (c.channel === 'school' || /留学|海外|来日|du học|ở việt nam|mới sang/.test(haystack)) {
+      motiveCounts.overseas_or_student += 1;
+    }
+  }
+
+  const safeTotalCandidates = candidates.length || 1;
+  const industryTrends: IndustryTrendItem[] = Object.entries(indMap)
+    .map(([industry, counts]) => {
+      const deltaCount = counts.cur - counts.prev;
+      const growthPct =
+        counts.prev > 0
+          ? Math.round((deltaCount / counts.prev) * 100)
+          : counts.cur > 0
+          ? 100
+          : 0;
+      return {
+        industry,
+        currentMonthCount: counts.cur,
+        prevMonthCount: counts.prev,
+        totalCount: counts.total,
+        sharePct: Math.round((counts.total / safeTotalCandidates) * 100),
+        deltaCount,
+        growthPct,
+        tag: classifyVelocity(counts.cur, counts.prev),
+      };
+    })
+    .sort((a, b) => b.totalCount - a.totalCount)
+    .slice(0, 8);
+
+  const areaTrends: AreaTrendItem[] = Object.entries(areaMap)
+    .map(([area, counts]) => ({
+      area,
+      currentMonthCount: counts.cur,
+      prevMonthCount: counts.prev,
+      totalCount: counts.total,
+      sharePct: Math.round((counts.total / safeTotalCandidates) * 100),
+      tag: classifyVelocity(counts.cur, counts.prev),
+    }))
+    .sort((a, b) => b.totalCount - a.totalCount)
+    .slice(0, 7);
+
+  // Count open kyujin slots supporting each condition & industry
+  const kyujinOpenByInd: Record<string, number> = {};
+  let openHousingSlots = 0;
+  let openBonusSlots = 0;
+  let openImmediateSlots = 0;
+  let openN4Slots = 0;
+  let openFriendsSlots = 0;
+
+  for (const comp of kyujins) {
+    for (const sl of comp.areaBreakdown || []) {
+      if (sl.recruitmentStatus === '募集終了') continue;
+      const normalizedInds = normalizeTrendIndustry(sl.industry || comp.industry);
+      const targetInd = normalizedInds[0] || sl.industry || comp.industry || 'その他';
+      kyujinOpenByInd[targetInd] = (kyujinOpenByInd[targetInd] || 0) + 1;
+
+      if (String(sl.housingSupport || '').includes('あり')) openHousingSlots += 1;
+      if (sl.bonus === '賞与あり') openBonusSlots += 1;
+      if (/即日/.test(`${sl.jobDescription || ''} ${sl.specialBenefits || ''}`)) {
+        openImmediateSlots += 1;
+      }
+      if (/N4|N5|不問/.test(`${sl.minJlpt || ''}`)) openN4Slots += 1;
+      if (/友人|ペア|複数/.test(`${sl.jobDescription || ''} ${sl.specialBenefits || ''}`)) {
+        openFriendsSlots += 1;
+      }
+    }
+  }
+
+  const topConditions: ConditionDemandRankItem[] = [
+    {
+      key: 'housing',
+      labelJa: '寮・社宅あり',
+      labelVi: 'Có KTX / Hỗ trợ nhà ở',
+      demandCount: conditionStats.housing,
+      demandPct: Math.round((conditionStats.housing / safeTotalCandidates) * 100),
+      openKyujinCount: openHousingSlots,
+    },
+    {
+      key: 'bonus',
+      labelJa: '賞与あり（給与水準重視）',
+      labelVi: 'Có thưởng (Bonus) / Lương tốt',
+      demandCount: conditionStats.bonus,
+      demandPct: Math.round((conditionStats.bonus / safeTotalCandidates) * 100),
+      openKyujinCount: openBonusSlots,
+    },
+    {
+      key: 'n4_beginner',
+      labelJa: 'N4・未経験可',
+      labelVi: 'Nhận N4 / Chưa có kinh nghiệm',
+      demandCount: conditionStats.n4_beginner,
+      demandPct: Math.round((conditionStats.n4_beginner / safeTotalCandidates) * 100),
+      openKyujinCount: openN4Slots,
+    },
+    {
+      key: 'immediate',
+      labelJa: '即日入社希望',
+      labelVi: 'Muốn đi làm ngay (即日)',
+      demandCount: conditionStats.immediate,
+      demandPct: Math.round((conditionStats.immediate / safeTotalCandidates) * 100),
+      openKyujinCount: openImmediateSlots,
+    },
+    {
+      key: 'friends_pair',
+      labelJa: '友人・ペア同士OK',
+      labelVi: 'Đi cùng bạn bè / Cặp đôi',
+      demandCount: conditionStats.friends_pair,
+      demandPct: Math.round((conditionStats.friends_pair / safeTotalCandidates) * 100),
+      openKyujinCount: openFriendsSlots,
+    },
+  ].sort((a, b) => b.demandCount - a.demandCount);
+
+  const totalMotiveHits =
+    motiveCounts.salary_up +
+      motiveCounts.shift_env +
+      motiveCounts.career_change +
+      motiveCounts.area_move +
+      motiveCounts.overseas_or_student || 1;
+
+  const motives: JobSeekingMotiveItem[] = [
+    {
+      key: 'salary_up',
+      labelJa: '給与UP・賞与希望',
+      labelVi: 'Tăng lương & có thưởng',
+      count: motiveCounts.salary_up,
+      pct: Math.round((motiveCounts.salary_up / totalMotiveHits) * 100),
+    },
+    {
+      key: 'shift_env',
+      labelJa: 'シフト減少・職場環境改善',
+      labelVi: 'Thiếu ca / Cải thiện môi trường',
+      count: motiveCounts.shift_env,
+      pct: Math.round((motiveCounts.shift_env / totalMotiveHits) * 100),
+    },
+    {
+      key: 'career_change',
+      labelJa: '他分野へのキャリアチェンジ',
+      labelVi: 'Chuyển sang ngành khác',
+      count: motiveCounts.career_change,
+      pct: Math.round((motiveCounts.career_change / totalMotiveHits) * 100),
+    },
+    {
+      key: 'area_move',
+      labelJa: '希望エリアへの転居',
+      labelVi: 'Chuyển khu vực sinh sống',
+      count: motiveCounts.area_move,
+      pct: Math.round((motiveCounts.area_move / totalMotiveHits) * 100),
+    },
+    {
+      key: 'overseas_or_student',
+      labelJa: '海外からの新規来日・留学生就職',
+      labelVi: 'Du học sinh / Tuyển mới từ nước ngoài',
+      count: motiveCounts.overseas_or_student,
+      pct: Math.round((motiveCounts.overseas_or_student / totalMotiveHits) * 100),
+    },
+  ].sort((a, b) => b.count - a.count);
+
+  const allGapIndustries = Array.from(
+    new Set([...Object.keys(indMap), ...Object.keys(kyujinOpenByInd)])
+  );
+  const supplyDemandGaps: SupplyDemandGapItem[] = allGapIndustries
+    .map((industry) => {
+      const candidateDemand = indMap[industry]?.total || 0;
+      const openKyujinSlots = kyujinOpenByInd[industry] || 0;
+      const gap = candidateDemand - openKyujinSlots;
+      const status: SupplyDemandGapItem['status'] =
+        candidateDemand >= openKyujinSlots * 1.5 && candidateDemand >= 3
+          ? 'need_more_jobs'
+          : openKyujinSlots >= candidateDemand * 2 && openKyujinSlots >= 3
+          ? 'need_more_candidates'
+          : 'balanced';
+      return {
+        industry,
+        candidateDemand,
+        openKyujinSlots,
+        gap,
+        status,
+      };
+    })
+    .filter((item) => item.candidateDemand > 0 || item.openKyujinSlots > 0)
+    .sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap))
+    .slice(0, 6);
+
+  // 3 Actionable Local Proposals
+  const topHotIndustry = industryTrends[0]?.industry || '外食';
+  const topHotArea = areaTrends[0]?.area || '関東';
+  const shortageIndustry =
+    supplyDemandGaps.find((g) => g.status === 'need_more_jobs')?.industry || topHotIndustry;
+  const excessJobIndustry =
+    supplyDemandGaps.find((g) => g.status === 'need_more_candidates')?.industry || '介護';
+  const topCondition = topConditions[0];
+
+  const proposals: TrendActionProposal[] = [
+    {
+      id: 'prop_eigyo',
+      category: 'eigyo',
+      titleJa: `① 営業へ「${shortageIndustry} × ${topHotArea}」求人の追加開拓を提案`,
+      titleVi: `① Đề xuất Eigyo mở thêm đơn hàng「${shortageIndustry} · ${topHotArea}」`,
+      detailJa: `${shortageIndustry}分野は求職者ニーズが高く（${indMap[shortageIndustry]?.total || 0}名）に対し募集枠が${kyujinOpenByInd[shortageIndustry] || 0}枠のため、${topCondition?.labelJa || '寮・賞与あり'}案件の獲得が内定率UPに直結します。`,
+      detailVi: `Ngành ${shortageIndustry} đang có ${indMap[shortageIndustry]?.total || 0} ứng viên quan tâm trong khi kho việc còn ${kyujinOpenByInd[shortageIndustry] || 0} vị trí mở — bổ sung đơn có "${topCondition?.labelVi}" sẽ chốt Naitei rất nhanh.`,
+    },
+    {
+      id: 'prop_fb',
+      category: 'fb_ad',
+      titleJa: `② FB採用配信を「${excessJobIndustry}（N4可・寮付）」向けに強化`,
+      titleVi: `② Đẩy bài tuyển FB cho đơn「${excessJobIndustry} (Nhận N4 · KTX)」`,
+      detailJa: `${excessJobIndustry}分野は現在 ${kyujinOpenByInd[excessJobIndustry] || 0}枠の求人余裕があるため、「寮あり・賞与あり・N4応募可」を前面に出したベトナム語投稿が効果的です。`,
+      detailVi: `Kho đơn ${excessJobIndustry} hiện còn ${kyujinOpenByInd[excessJobIndustry] || 0} vị trí trống — nên chạy bài FB nhấn mạnh KTX, thưởng & nhận N4 để lấp đơn ngay.`,
+    },
+    {
+      id: 'prop_followup',
+      category: 'followup',
+      titleJa: `③ 退職者・現職フォロー層へ「${motives[0]?.labelJa || '給与UP'}」特化マッチング`,
+      titleVi: `③ Gợi ý việc theo động cơ số 1「${motives[0]?.labelVi || 'Tăng lương'}」cho nhóm đang tìm việc`,
+      detailJa: `登録者・転職希望者の${motives[0]?.pct || 0}%が「${motives[0]?.labelJa || '給与UP'}」を重視。休眠中の退職者データへ好条件3件の一括再提案が有効です。`,
+      detailVi: `${motives[0]?.pct || 0}% ứng viên chuyển việc quan tâm "${motives[0]?.labelVi}". Nên lọc lại hồ sơ đã nghỉ việc ở công ty cũ để gửi top 3 đơn lương thưởng cao.`,
+    },
+  ];
+
+  return {
+    currentMonthYm,
+    prevMonthYm,
+    currentMonthNewCount,
+    prevMonthNewCount,
+    industryTrends,
+    areaTrends,
+    topConditions,
+    motives,
+    supplyDemandGaps,
+    proposals,
+  };
+}
+
+export function evaluateCompanyTurnoverRanking(params: {
+  resignations: ResignationRecord[];
+  weeklyFollowups: WeeklyFollowupRecord[];
+  candidates: Candidate[];
+}): CompanyTurnoverItem[] {
+  const { resignations, weeklyFollowups, candidates } = params;
+
+  type Bucket = {
+    displayName: string;
+    activeSet: Set<string>;
+    naiteiSet: Set<string>;
+    resigList: ResignationRecord[];
+    earlyCount: number;
+    reasonCounts: Record<ResignationTurnoverReasonCategory, number>;
+  };
+
+  const buckets = new Map<string, Bucket>();
+
+  const ensureBucket = (rawCompany?: string): Bucket | null => {
+    const clean = String(rawCompany || '').trim();
+    if (!clean) return null;
+    const key = normalizeCompanyMatchKey(clean) || clean.toLowerCase();
+    const hit = buckets.get(key);
+    if (hit) {
+      if (clean.length > hit.displayName.length) hit.displayName = clean;
+      return hit;
+    }
+    const created: Bucket = {
+      displayName: clean,
+      activeSet: new Set<string>(),
+      naiteiSet: new Set<string>(),
+      resigList: [],
+      earlyCount: 0,
+      reasonCounts: {
+        salary_shift: 0,
+        relations_env: 0,
+        heavy_night: 0,
+        dorm_commute: 0,
+        family_return: 0,
+      },
+    };
+    buckets.set(key, created);
+    return created;
+  };
+
+  for (const w of weeklyFollowups) {
+    if (w.reactionStatus === 'resigning_excluded') continue;
+    const bucket = ensureBucket(w.companyName);
+    if (!bucket) continue;
+    const personKey = normalizePersonNameKey(w.fullName) || w.id;
+    bucket.activeSet.add(personKey);
+  }
+
+  for (const c of candidates) {
+    if (!['内定承諾', '入社手続き中', '入社済み'].includes(String(c.progressStatus || '').trim())) {
+      continue;
+    }
+    const bucket = ensureBucket(c.naiteiCompany || c.proposedCompany);
+    if (!bucket) continue;
+    const personKey = normalizePersonNameKey(c.name || c.fbName) || c.id;
+    bucket.naiteiSet.add(personKey);
+  }
+
+  for (const r of resignations) {
+    const bucket = ensureBucket(r.previousCompany);
+    if (!bucket) continue;
+    bucket.resigList.push(r);
+    const reasonCat = inferTurnoverReasonCategory(r);
+    bucket.reasonCounts[reasonCat] += 1;
+
+    const joinYmd = normalizeFlexibleDateToYmd(r.joinDate);
+    const resigYmd = normalizeFlexibleDateToYmd(r.resignationDate);
+    if (joinYmd && resigYmd) {
+      const [jy, jm, jd] = joinYmd.split('-').map(Number);
+      const [ry, rm, rd] = resigYmd.split('-').map(Number);
+      const diffDays = Math.round(
+        (Date.UTC(ry, rm - 1, rd) - Date.UTC(jy, jm - 1, jd)) / 86400000
+      );
+      if (diffDays >= 0 && diffDays <= 183) {
+        bucket.earlyCount += 1;
+      }
+    }
+  }
+
+  const rows: CompanyTurnoverItem[] = [];
+  buckets.forEach((b) => {
+    const activeSupportedCount = b.activeSet.size;
+    const naiteiCount = b.naiteiSet.size;
+    const resignationCount = b.resigList.length;
+    if (resignationCount === 0 && activeSupportedCount === 0) return;
+
+    const retainedBase = Math.max(activeSupportedCount, naiteiCount);
+    const totalRoster = retainedBase + resignationCount;
+    const turnoverRatePct =
+      totalRoster > 0 ? Math.round((resignationCount / totalRoster) * 100) : 0;
+
+    let topReasonCategory: ResignationTurnoverReasonCategory = 'relations_env';
+    let bestCount = -1;
+    (Object.entries(b.reasonCounts) as Array<[ResignationTurnoverReasonCategory, number]>).forEach(
+      ([cat, cnt]) => {
+        if (cnt > bestCount) {
+          bestCount = cnt;
+          topReasonCategory = cat;
+        }
+      }
+    );
+
+    rows.push({
+      companyName: b.displayName,
+      activeSupportedCount,
+      naiteiCount,
+      resignationCount,
+      earlyTurnoverCount: b.earlyCount,
+      totalRoster,
+      turnoverRatePct,
+      topReasonCategory,
+      topReasonJa: getTurnoverReasonLabel(topReasonCategory, 'jp'),
+      topReasonVi: getTurnoverReasonLabel(topReasonCategory, 'vi'),
+      isHighTurnover: resignationCount >= 2 && turnoverRatePct >= 25,
+    });
+  });
+
+  return rows
+    .sort((a, b) => {
+      if (b.resignationCount !== a.resignationCount) {
+        return b.resignationCount - a.resignationCount;
+      }
+      return b.turnoverRatePct - a.turnoverRatePct;
+    })
+    .slice(0, 15);
+}
+
+export function buildThreePillarSummaryLines(params: {
+  trends: CandidateTrendsAnalysis;
+  turnoverRanking: CompanyTurnoverItem[];
+  lang: 'vi' | 'jp';
+}): string[] {
+  const { trends, turnoverRanking, lang } = params;
+  const highRiskCompanies = turnoverRanking.filter((c) => c.isHighTurnover);
+  const topInds = trends.industryTrends
+    .slice(0, 4)
+    .map(
+      (t) =>
+        `${t.industry} (${t.totalCount}名 / ${getTrendVelocityBadge(t.tag, lang).label})`
+    )
+    .join(' · ');
+  const topAreas = trends.areaTrends
+    .slice(0, 3)
+    .map((a) => `${a.area} (${a.sharePct}%)`)
+    .join(' · ');
+  const topConds = trends.topConditions
+    .slice(0, 3)
+    .map((c) => `${lang === 'jp' ? c.labelJa : c.labelVi}: ${c.demandPct}%`)
+    .join(' / ');
+
+  if (lang === 'jp') {
+    return [
+      ``,
+      `【第2の柱：求職者トレンド・人気仕事傾向】`,
+      `■ 人気分野: ${topInds || '-'}`,
+      `■ 人気エリア: ${topAreas || '-'}`,
+      `■ 重視条件TOP3: ${topConds || '-'}`,
+      ...trends.proposals.map((p) => `  ${p.titleJa}`),
+      ``,
+      `【第3の柱：受入企業別 離職率・定着分析】`,
+      highRiskCompanies.length > 0
+        ? `🚨 離職率高（25%以上）警戒企業: ${highRiskCompanies
+            .map((c) => `${c.companyName} (${c.turnoverRatePct}% · 離職${c.resignationCount}名 · 主因:${c.topReasonJa})`)
+            .join(' / ')}`
+        : `✅ 離職率25%以上の警戒企業はありません。`,
+      ...turnoverRanking.slice(0, 4).map(
+        (c) =>
+          `  - ${c.companyName}: 離職${c.resignationCount}名 / 支援中${c.activeSupportedCount}名 (離職率 ${c.turnoverRatePct}% · 6ヶ月以内 ${c.earlyTurnoverCount}名)`
+      ),
+    ];
+  }
+
+  return [
+    ``,
+    `【TRỤ CỘT 2: XU HƯỚNG VIỆC LÀM & NHU CẦU ỨNG VIÊN】`,
+    `■ Ngành hot: ${topInds || '-'}`,
+    `■ Khu vực hot: ${topAreas || '-'}`,
+    `■ Top 3 điều kiện hỏi nhiều nhất: ${topConds || '-'}`,
+    ...trends.proposals.map((p) => `  ${p.titleVi}`),
+    ``,
+    `【TRỤ CỘT 3: TỶ LỆ NGHỈ VIỆC & LÝ DO THEO CÔNG TY】`,
+    highRiskCompanies.length > 0
+      ? `🚨 Cảnh báo công ty nghỉ việc cao (>=25%): ${highRiskCompanies
+          .map((c) => `${c.companyName} (${c.turnoverRatePct}% · Nghỉ ${c.resignationCount} · Lý do: ${c.topReasonVi})`)
+          .join(' / ')}`
+      : `✅ Hiện không có công ty nào vượt ngưỡng cảnh báo nghỉ việc 25%.`,
+    ...turnoverRanking.slice(0, 4).map(
+      (c) =>
+        `  - ${c.companyName}: Nghỉ ${c.resignationCount} / Đang shien ${c.activeSupportedCount} (Tỉ lệ ${c.turnoverRatePct}% · Nghỉ sớm <6T: ${c.earlyTurnoverCount})`
+    ),
+  ];
+}

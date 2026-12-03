@@ -195,6 +195,7 @@ import {
 } from './utils/imageCompression';
 import {
   applyManualProtectionOnResignationSave,
+  assessPostResignationExitDocs,
   assessResignationDeadline,
   buildResignationReminderMessages,
   convertResignationToCandidate,
@@ -221,10 +222,19 @@ import {
   normalizeManualKyujinSalaryInput,
 } from './utils/salaryParser';
 import {
+  assessWeeklyMendanSchedule,
   computeWeeklyFollowupScheduleStatus,
   convertWeeklyFollowupToResignation,
   normalizeWeeklyFollowupDates,
+  upsertCandidateIntoWeeklyFollowups,
+  type WeeklyTransferToResignationOptions,
 } from './utils/weeklyFollowupHelpers';
+import {
+  buildThreePillarSummaryLines,
+  evaluateCandidateTrendsAndSupplyGap,
+  evaluateCompanyTurnoverRanking,
+  getTrendVelocityBadge,
+} from './utils/reportAnalyticsHelpers';
 
 const MESSENGER_WEBHOOK_URL = 'https://fb-crm.ai.studio/api/webhooks/messenger';
 const FB_PAGE_LINK_STORAGE_KEY = 'tokutei_fb_page_link_v1';
@@ -498,7 +508,7 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [candidateVisibleLimit, setCandidateVisibleLimit] = useState(20);
+  const [candidateVisibleLimit, setCandidateVisibleLimit] = useState(25);
   const [careFilter, setCareFilter] = useState<CareFilterType>('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [industryFilter, setIndustryFilter] = useState('all');
@@ -513,12 +523,12 @@ export default function App() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearchQuery(searchQuery);
-    }, 300);
+    }, 250);
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
   useEffect(() => {
-    setCandidateVisibleLimit(20);
+    setCandidateVisibleLimit(25);
   }, [
     activeTab,
     debouncedSearchQuery,
@@ -1997,24 +2007,36 @@ export default function App() {
   );
 
   const handleTransferWeeklyToResignation = useCallback(
-    (record: WeeklyFollowupRecord, resignationDate: string) => {
+    (
+      record: WeeklyFollowupRecord,
+      resignationDate: string,
+      options?: WeeklyTransferToResignationOptions
+    ) => {
       const converted = normalizeAndAutoComputeResignationDates(
-        convertWeeklyFollowupToResignation(record, resignationDate)
+        convertWeeklyFollowupToResignation(record, resignationDate, options)
       );
       setResignations((prev) => {
         const existingIdx = prev.findIndex(
           (r) =>
             r.id === converted.id ||
+            (r.residenceCardNumber &&
+              converted.residenceCardNumber &&
+              r.residenceCardNumber.toUpperCase() === converted.residenceCardNumber.toUpperCase()) ||
             (r.fullName.trim().toLowerCase() === converted.fullName.trim().toLowerCase() &&
               r.previousCompany.trim().toLowerCase() ===
                 converted.previousCompany.trim().toLowerCase())
         );
         if (existingIdx >= 0) {
           const existing = prev[existingIdx];
+          const mergedTimeline = [
+            ...(converted.lifecycleTimeline || []),
+            ...(existing.lifecycleTimeline || []),
+          ].slice(0, 20);
           const updatedExisting = applyManualProtectionOnResignationSave(existing, {
             ...existing,
             ...converted,
             id: existing.id,
+            lifecycleTimeline: mergedTimeline,
           });
           const next = [...prev];
           next[existingIdx] = updatedExisting;
@@ -2027,8 +2049,19 @@ export default function App() {
           w.id === record.id
             ? {
                 ...w,
-                reactionStatus: 'resigning_excluded',
+                reactionStatus: 'resigning_excluded' as const,
                 transferredResignationId: converted.id,
+                lifecycleTimeline: [
+                  {
+                    id: `tl_resig_${Date.now()}`,
+                    date: converted.resignationDate || getJstTodayYmd(),
+                    stage: 'resignation' as const,
+                    titleJa: '退職者管理へ移行',
+                    titleVi: 'Chuyển sang Quản lý nghỉ việc',
+                    detail: converted.previousCompany,
+                  },
+                  ...(w.lifecycleTimeline || []),
+                ].slice(0, 20),
                 updatedAt: new Date().toISOString(),
               }
             : w
@@ -2036,11 +2069,57 @@ export default function App() {
       );
       showToast(
         uiLang === 'jp'
-          ? `✅ 「${record.fullName}」さんを退職者管理へ移行しました（14日以内の入管届出期限を自動設定）`
-          : `✅ Đã chuyển "${record.fullName}" sang Quản lý nghỉ việc (tự đặt hạn 14 ngày Nyukan)`
+          ? `✅ 「${record.fullName}」さんを退職者管理へ移行しました（14日以内の入管届出期限・退職後4書類チェックを自動設定）`
+          : `✅ Đã chuyển "${record.fullName}" sang Quản lý nghỉ việc (tự đặt hạn 14 ngày Nyukan & checklist 4 giấy tờ)`
       );
     },
     [showToast, uiLang]
+  );
+
+  const handleTransferCandidateToWeeklyFollowup = useCallback(
+    (person: Candidate, isSchool: boolean) => {
+      const todayIso = getJstTodayYmd();
+      const nowIso = new Date().toISOString();
+      const { records: nextRecords, record: targetRecord, mergedExisting } =
+        upsertCandidateIntoWeeklyFollowups(person, weeklyFollowups, todayIso);
+      setWeeklyFollowups(nextRecords);
+
+      const displayName = getCandidateDisplayName(person, uiLang);
+      const compName = person.naiteiCompany || person.proposedCompany || '';
+      const tlEvent = {
+        id: `tl_wf_move_${Date.now()}`,
+        date: todayIso,
+        stage: 'weekly_support' as const,
+        titleJa: '支援中特定技能一覧へ移行',
+        titleVi: 'Chuyển sang DS đang shien',
+        detail: compName || undefined,
+      };
+      const updater = (list: Candidate[]) =>
+        list.map((p) =>
+          p.id === person.id
+            ? {
+                ...p,
+                movedToWeeklyFollowupId: targetRecord.id,
+                naiteiAcceptedDate: p.naiteiAcceptedDate || todayIso,
+                lifecycleTimeline: [tlEvent, ...(p.lifecycleTimeline || [])].slice(0, 20),
+                updatedAt: nowIso,
+              }
+            : p
+        );
+      if (isSchool) setSchoolStudents(updater);
+      else setCandidates(updater);
+
+      showToast(
+        mergedExisting
+          ? uiLang === 'jp'
+            ? `🚀 「${displayName}」さんを既存の支援中リストと重複統合しました`
+            : `🚀 Đã gộp "${displayName}" vào hồ sơ đang shien sẵn có (không tạo trùng)`
+          : uiLang === 'jp'
+          ? `🚀 「${displayName}」さんを支援中特定技能一覧へ移行しました`
+          : `🚀 Đã chuyển "${displayName}" sang DS Tokutei đang shien (支援中)`
+      );
+    },
+    [weeklyFollowups, showToast, uiLang]
   );
 
   const handleTestMessengerWebhook = useCallback(async () => {
@@ -4602,7 +4681,63 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       }
     });
 
-    return items.slice(0, 20);
+    // 5. Weekly Support Periodic Mendan (3-month schedule <= 14 days or overdue)
+    weeklyFollowups.forEach((rec) => {
+      if (
+        rec.reactionStatus === 'resigning_excluded' ||
+        rec.reactionStatus === 'self_support_switched'
+      ) {
+        return;
+      }
+      const mendan = assessWeeklyMendanSchedule(rec, todayYmd);
+      if (mendan.isDueSoonOrOverdue) {
+        items.push({
+          id: `focus_mendan3m_${rec.id}`,
+          category: 'weekly_mendan',
+          title:
+            mendan.isOverdue
+              ? uiLang === 'jp'
+                ? `🗓️ [定期面談超過 ${Math.abs(mendan.daysUntilNext ?? 0)}日] ${rec.fullName}`
+                : `🗓️ [Quá hạn mặt định kỳ ${Math.abs(mendan.daysUntilNext ?? 0)} ngày] ${rec.fullName}`
+              : uiLang === 'jp'
+              ? `🗓️ [定期面談 残${mendan.daysUntilNext ?? 0}日] ${rec.fullName}`
+              : `🗓️ [Mặt định kỳ còn ${mendan.daysUntilNext ?? 0} ngày] ${rec.fullName}`,
+          subtitle: `${rec.companyName || '-'} · ${
+            uiLang === 'jp' ? '次回予定' : 'Dự kiến'
+          }: ${mendan.nextMendanDate || '-'}`,
+          urgency: mendan.isOverdue ? 'critical' : 'warning',
+          targetTab: 'weekly_followup',
+          entityId: rec.id,
+        });
+      }
+    });
+
+    // 6. Post-Resignation 4 Exit Documents (>= 14 days post resignation & incomplete)
+    resignations.forEach((rec) => {
+      const docs = assessPostResignationExitDocs(rec, todayYmd);
+      if (docs.isReminderWindow) {
+        const displayName = getResignationDisplayName(rec, uiLang);
+        const compLabel = getResignationCompanyLabel(rec.previousCompany, uiLang);
+        items.push({
+          id: `focus_exitdocs_${rec.id}`,
+          category: 'resignation_exit_docs',
+          title:
+            uiLang === 'jp'
+              ? `📄 [退職後4書類 未回収 (${docs.completedCount}/${docs.totalCount})] ${displayName}`
+              : `📄 [Thiếu giấy tờ sau nghỉ (${docs.completedCount}/${docs.totalCount})] ${displayName}`,
+          subtitle: `${compLabel} · ${
+            uiLang === 'jp'
+              ? `退職${docs.daysSinceResig ?? 0}日経過`
+              : `Sau nghỉ ${docs.daysSinceResig ?? 0} ngày`
+          }`,
+          urgency: 'warning',
+          targetTab: 'resignation',
+          entityId: rec.id,
+        });
+      }
+    });
+
+    return items.slice(0, 24);
   }, [
     allPeopleCombined,
     resignations,
@@ -5053,6 +5188,35 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     } else {
       showToast(t.toasts.contactedUpdated(getCandidateDisplayName(person, uiLang), todayIso));
     }
+  };
+
+  const handleQuickClearContactBadge = (person: Candidate, isSchool: boolean) => {
+    const todayIso = getJstTodayYmd();
+    const nowIso = new Date().toISOString();
+    const displayName = getCandidateDisplayName(person, uiLang);
+    const contactNote =
+      uiLang === 'jp'
+        ? `[${todayIso} 連絡済] 応答確認・連絡カウンター解除`
+        : `[${todayIso} Đã liên hệ] Đã kết nối · Xóa cảnh báo mất liên lạc`;
+    const updater = (list: Candidate[]) =>
+      list.map((p) =>
+        p.id === person.id
+          ? {
+              ...p,
+              lastContactDate: todayIso,
+              contactAttemptCount: 0,
+              memo: p.memo ? `${contactNote}\n${p.memo}` : contactNote,
+              updatedAt: nowIso,
+            }
+          : p
+      );
+    if (isSchool) setSchoolStudents(updater);
+    else setCandidates(updater);
+    showToast(
+      uiLang === 'jp'
+        ? `💬 ${displayName}: 本日連絡済に更新し、不通バッジ(📵)を解除しました`
+        : `💬 ${displayName}: Đã đánh dấu Đã liên hệ & xóa cảnh báo 📵`
+    );
   };
 
   const handleQuickStatusChange = (personId: string, isSchool: boolean, newStatus: string) => {
@@ -7429,19 +7593,48 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               ![...PROPOSED_NAITEI_STATUSES, ...PROPOSED_JITAI_STATUSES].includes(
                 person.progressStatus || ''
               ) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleQuickStatusChange(person.id, isSchool, '辞退・終了（連絡不通）');
-                    setReplyModal({ person, scenario: 'no_response_close' });
-                  }}
-                  className="rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {uiLang === 'jp'
-                    ? '📵 連絡不通・終了＆案内文'
-                    : '📵 Đóng mất liên lạc & Gửi tin'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickClearContactBadge(person, isSchool)}
+                    className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    💬 {uiLang === 'jp' ? '連絡済 (📵解除)' : 'Đã liên hệ'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleQuickStatusChange(person.id, isSchool, '辞退・終了（連絡不通）');
+                      setReplyModal({ person, scenario: 'no_response_close' });
+                    }}
+                    className="rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {uiLang === 'jp'
+                      ? '📵 連絡不通・終了＆案内文'
+                      : '📵 Đóng mất liên lạc & Gửi tin'}
+                  </button>
+                </>
               )}
+
+            {PROPOSED_NAITEI_STATUSES.includes(person.progressStatus || '') && (
+              <button
+                type="button"
+                onClick={() => handleTransferCandidateToWeeklyFollowup(person, isSchool)}
+                className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  person.movedToWeeklyFollowupId
+                    ? 'border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                    : 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
+                }`}
+              >
+                {person.movedToWeeklyFollowupId
+                  ? uiLang === 'jp'
+                    ? '✅ 支援中連携済・再同期'
+                    : '✅ Đang shien (Đồng bộ lại)'
+                  : uiLang === 'jp'
+                  ? '🚀 支援中リストへ移行'
+                  : '🚀 Chuyển sang DS đang shien'}
+              </button>
+            )}
 
             {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(
               person.progressStatus || ''
@@ -7742,6 +7935,30 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   person.memo ? `\n\n--- ${t.cardLabels.extraNotes} ---\n${person.memo}` : ''
                 }`
               : person.memo || person.negotiationLog}
+          </div>
+        )}
+
+        {person.lifecycleTimeline && person.lifecycleTimeline.length > 0 && (
+          <div className="mt-2 rounded-md border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-[11px]">
+            <div className="font-bold text-indigo-900">
+              {uiLang === 'jp' ? '🧭 ライフサイクル履歴' : '🧭 Dòng thời gian hồ sơ'}
+            </div>
+            <div className="mt-1 flex flex-wrap gap-2">
+              {person.lifecycleTimeline.slice(0, 4).map((ev) => (
+                <span
+                  key={ev.id}
+                  className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-white px-2 py-0.5 text-[10px] text-[#334155]"
+                >
+                  <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                    {ev.date}
+                  </span>
+                  <span className="font-semibold text-indigo-700">
+                    {uiLang === 'jp' ? ev.titleJa : ev.titleVi}
+                  </span>
+                  {ev.detail && <span className="text-[#64748B]">({ev.detail})</span>}
+                </span>
+              ))}
+            </div>
           </div>
         )}
 
@@ -9295,6 +9512,44 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         {uiLang === 'jp' ? '📋 営業確認' : '📋 Eigyo'}
                                       </button>
                                     )}
+                                    {isNaitei && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleTransferCandidateToWeeklyFollowup(person, isSchool)}
+                                        title={
+                                          uiLang === 'jp'
+                                            ? '支援中特定技能一覧へコピー・移行'
+                                            : 'Chuyển sang danh sách Tokutei đang shien'
+                                        }
+                                        className={`rounded border px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
+                                          person.movedToWeeklyFollowupId
+                                            ? 'border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                                            : 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
+                                        }`}
+                                      >
+                                        {person.movedToWeeklyFollowupId
+                                          ? uiLang === 'jp'
+                                            ? '✅ 支援中'
+                                            : '✅ Đang shien'
+                                          : uiLang === 'jp'
+                                          ? '🚀 支援中リストへ移行'
+                                          : '🚀 Sang đang shien'}
+                                      </button>
+                                    )}
+                                    {(person.contactAttemptCount || 0) > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickClearContactBadge(person, isSchool)}
+                                        title={
+                                          uiLang === 'jp'
+                                            ? '1クリックで連絡済みに更新し、不通バッジを解除'
+                                            : 'Đánh dấu Đã liên hệ hôm nay & xóa cảnh báo 📵'
+                                        }
+                                        className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                                      >
+                                        💬 {uiLang === 'jp' ? '連絡済' : 'Đã LL'}
+                                      </button>
+                                    )}
                                     {(person.contactAttemptCount || 0) >= 3 &&
                                       ![...PROPOSED_NAITEI_STATUSES, ...PROPOSED_JITAI_STATUSES].includes(
                                         st
@@ -9362,12 +9617,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setCandidateVisibleLimit((prev) => prev + 20)}
+                        onClick={() => setCandidateVisibleLimit((prev) => prev + 25)}
                         className="rounded-md border border-[#16A34A] bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
                       >
                         {uiLang === 'jp'
-                          ? `もっと見る (+20件 / 残り${filteredCandidates.length - visibleCandidates.length}件)`
-                          : `Xem thêm (+20 / còn ${filteredCandidates.length - visibleCandidates.length})`}
+                          ? `もっと見る (+25件 / 残り${filteredCandidates.length - visibleCandidates.length}件)`
+                          : `Xem thêm (+25 / còn ${filteredCandidates.length - visibleCandidates.length})`}
                       </button>
                       <button
                         type="button"
@@ -10690,6 +10945,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   .map(([nat, count]) => ({ nat, count }))
                   .sort((a, b) => b.count - a.count);
 
+                const candidateTrends = evaluateCandidateTrendsAndSupplyGap({
+                  candidates: allPeopleCombined,
+                  resignations,
+                  kyujins,
+                  todayYmd: getJstTodayYmd(),
+                });
+                const companyTurnoverRanking = evaluateCompanyTurnoverRanking({
+                  resignations,
+                  weeklyFollowups,
+                  candidates: allPeopleCombined,
+                });
+
                 const handleCopyBossReport = async () => {
                   const todayStr = getJstTodayYmd();
                   const channelLines = channelBreakdown
@@ -10702,6 +10969,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     .slice(0, 4)
                     .map((c) => `${c.company}: ${c.count}${t.report.peopleUnit}`)
                     .join(' / ');
+                  const pillar23Lines = buildThreePillarSummaryLines({
+                    trends: candidateTrends,
+                    turnoverRanking: companyTurnoverRanking,
+                    lang: uiLang,
+                  });
                   const summaryText =
                     uiLang === 'jp'
                       ? [
@@ -10717,8 +10989,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           ``,
                           `【選考パイプライン (6段階)】`,
                           pipeLines,
+                          ``,
+                          ...pillar23Lines,
                         ]
-                          .filter(Boolean)
+                          .filter((line) => line !== null && line !== undefined)
                           .join('\n')
                       : [
                           `【BÁO CÁO TÓM TẮT TUYỂN DỤNG TOKUTEI (${todayStr})】`,
@@ -10733,8 +11007,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           ``,
                           `【Phễu tiến độ tuyển chọn (6 giai đoạn)】`,
                           pipeLines,
+                          ``,
+                          ...pillar23Lines,
                         ]
-                          .filter(Boolean)
+                          .filter((line) => line !== null && line !== undefined)
                           .join('\n');
                   const ok = await copyTextSafely(summaryText);
                   showToast(ok ? t.report.copiedBossSummaryToast : t.toasts.copyFailed);
@@ -11304,6 +11580,359 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       </div>
                     </div>
 
+                    {/* KHỐI 2: 📈 求職者トレンド・人気仕事傾向・需給ギャップ分析 (0ms Local Analytics) */}
+                    <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)] space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-3">
+                        <div>
+                          <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                            {uiLang === 'jp' ? '第2の柱 · 求職者トレンド分析' : 'TRỤ CỘT 2 · XU HƯỚNG ỨNG VIÊN & CUNG CẦU'}
+                          </div>
+                          <h3 className="text-sm font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '📈 求職者トレンド・人気仕事傾向・需給ギャップ分析'
+                              : '📈 Phân tích xu hướng ứng viên, điều kiện job hot & chênh lệch cung cầu'}
+                          </h3>
+                          <p className="text-[11px] text-[#64748B]">
+                            {uiLang === 'jp'
+                              ? `当月(${candidateTrends.currentMonthYm}) vs 前月(${candidateTrends.prevMonthYm}) の登録・相談傾向をローカル即時集計`
+                              : `Đối chiếu trực tiếp tháng này (${candidateTrends.currentMonthYm}) vs tháng trước (${candidateTrends.prevMonthYm}) · 0ms`}
+                          </p>
+                        </div>
+                        <span className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-800 tabular-nums">
+                          {uiLang === 'jp'
+                            ? `登録 ${allPeopleCombined.length}名 (今月+${candidateTrends.currentMonthNewCount})`
+                            : `Tổng ${allPeopleCombined.length} UV (Tháng này +${candidateTrends.currentMonthNewCount})`}
+                        </span>
+                      </div>
+
+                      {/* Industry & Area MoM Trend Grid */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '🏭 職種別 増減トレンド（前月比）'
+                              : '🏭 Xu hướng tăng/giảm theo Ngành nghề'}
+                          </div>
+                          <div className="space-y-2">
+                            {candidateTrends.industryTrends.slice(0, 6).map((row) => {
+                              const vel = getTrendVelocityBadge(row.tag, uiLang);
+                              return (
+                                <div
+                                  key={row.industry}
+                                  className="flex items-center justify-between gap-2 rounded border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="truncate font-semibold text-[#0F172A]">
+                                      {row.industry}
+                                    </div>
+                                    <div className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                                      {uiLang === 'jp'
+                                        ? `累計 ${row.totalCount}名 (${row.sharePct}%) · 今月 ${row.currentMonthCount} / 先月 ${row.prevMonthCount}`
+                                        : `Tổng ${row.totalCount} (${row.sharePct}%) · Tháng này ${row.currentMonthCount} / trước ${row.prevMonthCount}`}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`rounded border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums ${vel.badgeClass}`}
+                                  >
+                                    {vel.label} ({row.deltaCount >= 0 ? `+${row.deltaCount}` : row.deltaCount})
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '📍 エリア別 人気トレンド（前月比）'
+                              : '📍 Xu hướng theo Khu vực mong muốn'}
+                          </div>
+                          <div className="space-y-2">
+                            {candidateTrends.areaTrends.slice(0, 6).map((row) => {
+                              const vel = getTrendVelocityBadge(row.tag, uiLang);
+                              const areaDelta = row.currentMonthCount - row.prevMonthCount;
+                              return (
+                                <div
+                                  key={row.area}
+                                  className="flex items-center justify-between gap-2 rounded border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="truncate font-semibold text-[#0F172A]">
+                                      {row.area}
+                                    </div>
+                                    <div className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                                      {uiLang === 'jp'
+                                        ? `累計 ${row.totalCount}名 (${row.sharePct}%) · 今月 ${row.currentMonthCount} / 先月 ${row.prevMonthCount}`
+                                        : `Tổng ${row.totalCount} (${row.sharePct}%) · Tháng này ${row.currentMonthCount} / trước ${row.prevMonthCount}`}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`rounded border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums ${vel.badgeClass}`}
+                                  >
+                                    {vel.label} ({areaDelta >= 0 ? `+${areaDelta}` : areaDelta})
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Top 5 Conditions + 5 Motives */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        <div className="rounded-md border border-[#E2E8F0] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '⭐ 候補者がよく求める人気労働条件 TOP5'
+                              : '⭐ Top 5 điều kiện việc làm được ứng viên hỏi nhiều nhất'}
+                          </div>
+                          <div className="space-y-1.5">
+                            {candidateTrends.topConditions.map((cond, idx) => (
+                              <div key={cond.key} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-semibold text-[#0F172A]">
+                                    #{idx + 1} {uiLang === 'jp' ? cond.labelJa : cond.labelVi}
+                                  </span>
+                                  <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                    {cond.demandCount} ({cond.demandPct}%)
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                  <div
+                                    style={{ width: `${Math.max(4, cond.demandPct)}%` }}
+                                    className="h-full rounded-full bg-[#16A34A]"
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="rounded-md border border-[#E2E8F0] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '🧭 転職・求職の主な動機（5分類）'
+                              : '🧭 5 nhóm lý do / động lực tìm việc chính'}
+                          </div>
+                          <div className="space-y-1.5">
+                            {candidateTrends.motives.map((m) => (
+                              <div key={m.key} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-medium text-[#334155]">
+                                    {uiLang === 'jp' ? m.labelJa : m.labelVi}
+                                  </span>
+                                  <span className="font-mono font-bold text-sky-700 tabular-nums">
+                                    {m.count} ({m.pct}%)
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                  <div
+                                    style={{ width: `${Math.max(4, m.pct)}%` }}
+                                    className="h-full rounded-full bg-sky-500"
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Supply vs Demand Gap & 3 Proposals */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        <div className="rounded-md border border-[#E2E8F0] p-3">
+                          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '⚖️ 求職需要 vs 求人枠（需給ギャップ）'
+                              : '⚖️ Chênh lệch Cung (Kyujin mở) - Cầu (Ứng viên)'}
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full border-collapse text-left text-xs">
+                              <thead>
+                                <tr className="border-b border-[#E2E8F0] text-[10px] font-semibold uppercase text-[#64748B]">
+                                  <th className="py-1.5 pr-2">{uiLang === 'jp' ? '分野' : 'Ngành'}</th>
+                                  <th className="px-2 py-1.5 text-right">{uiLang === 'jp' ? '求職者' : 'Ứng viên'}</th>
+                                  <th className="px-2 py-1.5 text-right">{uiLang === 'jp' ? '募集中枠' : 'Slot mở'}</th>
+                                  <th className="py-1.5 pl-2 text-right">{uiLang === 'jp' ? '判定' : 'Trạng thái'}</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#F1F5F9]">
+                                {candidateTrends.supplyDemandGaps.slice(0, 6).map((g) => (
+                                  <tr key={g.industry}>
+                                    <td className="py-1.5 pr-2 font-semibold text-[#0F172A]">{g.industry}</td>
+                                    <td className="px-2 py-1.5 text-right font-mono tabular-nums">
+                                      {g.candidateDemand}
+                                    </td>
+                                    <td className="px-2 py-1.5 text-right font-mono tabular-nums">
+                                      {g.openKyujinSlots}
+                                    </td>
+                                    <td className="py-1.5 pl-2 text-right">
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                          g.status === 'need_more_jobs'
+                                            ? 'border-rose-300 bg-rose-50 text-rose-700'
+                                            : g.status === 'need_more_candidates'
+                                            ? 'border-sky-300 bg-sky-50 text-sky-800'
+                                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        }`}
+                                      >
+                                        {g.status === 'need_more_jobs'
+                                          ? uiLang === 'jp'
+                                            ? '求人不足'
+                                            : 'Thiếu đơn'
+                                          : g.status === 'need_more_candidates'
+                                          ? uiLang === 'jp'
+                                            ? '候補者募集余地'
+                                            : 'Dư đơn'
+                                          : uiLang === 'jp'
+                                          ? '均衡'
+                                          : 'Cân bằng'}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        <div className="rounded-md border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
+                          <div className="text-xs font-bold text-emerald-900">
+                            {uiLang === 'jp'
+                              ? '💡 採用・FB広告・企業営業の自動アクション提案（3案）'
+                              : '💡 3 Đề xuất hành động ngay (Tuyển dụng · FB Ads · Eigyo)'}
+                          </div>
+                          {candidateTrends.proposals.map((prop) => (
+                            <div
+                              key={prop.id}
+                              className="rounded border border-emerald-200 bg-white p-2.5 text-xs"
+                            >
+                              <div className="font-bold text-[#0F172A]">
+                                {uiLang === 'jp' ? prop.titleJa : prop.titleVi}
+                              </div>
+                              <div className="mt-0.5 text-[11px] leading-relaxed text-[#475569]">
+                                {uiLang === 'jp' ? prop.detailJa : prop.detailVi}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* KHỐI 3: 🏢 受入企業別 離職率・定着ランキング */}
+                    {(() => {
+                      const totalCompanies = companyTurnoverRanking.length;
+                      const highTurnoverCount = companyTurnoverRanking.filter((r) => r.isHighTurnover).length;
+                      const sumResig = companyTurnoverRanking.reduce((s, r) => s + r.resignationCount, 0);
+                      const sumRoster = companyTurnoverRanking.reduce((s, r) => s + r.totalRoster, 0);
+                      const overallTurnoverRatePct =
+                        sumRoster > 0 ? Math.round((sumResig / sumRoster) * 100) : 0;
+                      return (
+                    <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-3">
+                        <div>
+                          <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-rose-700">
+                            {uiLang === 'jp' ? '第3の柱 · 定着・離職率ガバナンス' : 'TRỤ CỘT 3 · TỈ LỆ NGHỈ VIỆC & GIỮ CHÂN THEO CÔNG TY'}
+                          </div>
+                          <h3 className="text-sm font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '🏢 受入企業別 離職率・定着ランキング（離職率25%以上アラート）'
+                              : '🏢 Bảng xếp hạng Tỉ lệ nghỉ việc & Giữ chân theo Công ty tiếp nhận'}
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+                          <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-semibold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? `分析対象: ${totalCompanies}社`
+                              : `${totalCompanies} công ty`}
+                          </span>
+                          <span className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1 font-bold text-amber-800">
+                            {uiLang === 'jp'
+                              ? `全体離職率: ${overallTurnoverRatePct}%`
+                              : `TB nghỉ: ${overallTurnoverRatePct}%`}
+                          </span>
+                          <span className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700">
+                            {uiLang === 'jp'
+                              ? `🚨 高離職警戒(≥25%): ${highTurnoverCount}社`
+                              : `🚨 Cảnh báo ≥25%: ${highTurnoverCount} Cty`}
+                          </span>
+                        </div>
+                      </div>
+
+                      {companyTurnoverRanking.length === 0 ? (
+                        <p className="text-xs text-[#64748B]">
+                          {uiLang === 'jp'
+                            ? '企業別の在籍・退職データが蓄積されると自動表示されます。'
+                            : 'Chưa có đủ dữ liệu công ty để xếp hạng.'}
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold uppercase text-[#64748B]">
+                                <th className="px-3 py-2">{uiLang === 'jp' ? '受入企業名' : 'Công ty tiếp nhận'}</th>
+                                <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '支援・配属母数' : 'Đang shien + Đã nghỉ'}</th>
+                                <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '退職者数' : 'Số ca nghỉ'}</th>
+                                <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '6ヶ月未満早期' : 'Nghỉ <6 tháng'}</th>
+                                <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '離職率' : 'Tỉ lệ nghỉ'}</th>
+                                <th className="px-3 py-2">{uiLang === 'jp' ? '主な離職理由' : 'Lý do chính'}</th>
+                                <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '判定' : 'Đánh giá'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E2E8F0]">
+                              {companyTurnoverRanking.slice(0, 15).map((row) => (
+                                <tr
+                                  key={row.companyName}
+                                  className={row.isHighTurnover ? 'bg-rose-50/50' : 'hover:bg-[#F8FAFC]'}
+                                >
+                                  <td className="px-3 py-2 font-semibold text-[#0F172A]">
+                                    {row.companyName}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                    {row.totalRoster}{' '}
+                                    <span className="text-[10px] text-[#64748B]">
+                                      ({uiLang === 'jp' ? `在籍${row.activeSupportedCount}` : `shien ${row.activeSupportedCount}`})
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono font-bold text-[#0F172A] tabular-nums">
+                                    {row.resignationCount}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono text-amber-800 tabular-nums">
+                                    {row.earlyTurnoverCount}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono font-bold tabular-nums">
+                                    <span className={row.isHighTurnover ? 'text-rose-700' : 'text-[#0F172A]'}>
+                                      {row.turnoverRatePct}%
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-[#475569]">
+                                    {uiLang === 'jp' ? row.topReasonJa : row.topReasonVi}
+                                  </td>
+                                  <td className="px-3 py-2 text-right">
+                                    {row.isHighTurnover ? (
+                                      <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 whitespace-nowrap">
+                                        {uiLang === 'jp' ? '🚨 離職率高 (≥25%)' : '🚨 Tỉ lệ nghỉ cao (≥25%)'}
+                                      </span>
+                                    ) : row.resignationCount === 0 ? (
+                                      <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
+                                        {uiLang === 'jp' ? '🟢 定着良好' : '🟢 Giữ chân tốt'}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                                        {uiLang === 'jp' ? '🟡 要観察' : '🟡 Theo dõi'}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                      );
+                    })()}
+
                     {/* Facebook Messenger Webhook Panel */}
                     <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -11703,9 +12332,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               item.entityId &&
                               item.category !== 'resignation' &&
                               item.category !== 'resignation_unconfirmed' &&
+                              item.category !== 'resignation_exit_docs' &&
                               item.category !== 'contract_change' &&
                               item.category !== 'contract_change_unconfirmed' &&
-                              item.category !== 'self_support_3_3'
+                              item.category !== 'self_support_3_3' &&
+                              item.category !== 'weekly_mendan'
                             ) {
                               setDrawerCandidateId(item.entityId);
                             }

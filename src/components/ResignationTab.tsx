@@ -34,7 +34,9 @@ import type {
   Candidate,
   NyukanCompanyMaster,
   RegisteredSupportOrgMaster,
+  ResignationExitDocKey,
   ResignationRecord,
+  ResignationTurnoverReasonCategory,
 } from '../types/crm';
 import {
   INDUSTRIES,
@@ -44,6 +46,7 @@ import {
 } from '../data/seedData';
 import {
   applyManualProtectionOnResignationSave,
+  assessPostResignationExitDocs,
   assessResignationDeadline,
   assessVisaExpiryForResignation,
   auditResignationsNationalities,
@@ -56,7 +59,9 @@ import {
   extractResignationDateFromText,
   getResignationCompanyLabel,
   getResignationStatusLabel,
+  getTurnoverReasonLabel,
   hasUnconfirmedResignationDate,
+  inferTurnoverReasonCategory,
   mapIndustryToDefaultJobCategory,
   normalizeAndAutoComputeResignationDates,
   normalizeResignationNationality,
@@ -64,6 +69,8 @@ import {
   NYUKAN_SUBMISSION_METHODS,
   parseResignationSpreadsheetFile,
   requiresForm34ForReason,
+  RESIGNATION_EXIT_DOC_ITEMS,
+  RESIGNATION_TURNOVER_REASONS,
   subtractDaysFromYmd,
   suggestNationalityFromName,
   type NyukanEigyoPresetId,
@@ -123,9 +130,13 @@ const EMPTY_FORM: Omit<ResignationRecord, 'id'> = {
   fullName: '',
   nationality: '国籍不明',
   previousCompany: '',
+  lastWorkDate: '',
+  paidLeaveDays: 0,
   resignationDate: '',
+  dormitoryMoveOutDate: '',
   paperworkDeadline: '',
   paperworkStatus: 'Chưa làm',
+  turnoverReasonCategory: 'salary_shift',
   handoverNotes: '',
   newJobNeed: '',
   phone: '',
@@ -205,8 +216,8 @@ const RESIG_COPY = {
     openCalTitle: 'Mở sự kiện trên Google Calendar',
     createReminderBtn: 'Tạo tin nhắn nhắc nộp giấy tờ',
     askDateBtn: '📩 Tạo tin nhắn hỏi ngày nghỉ',
-    convertedBtn: 'Đã chuyển (Tạo lại UV mới)',
-    convertBtn: 'Chuyển sang Ứng viên tìm việc mới',
+    convertedBtn: '🔄 Đã sao chép tìm việc mới (Tạo lại UV)',
+    convertBtn: '🔄 Muốn tìm việc mới (Sao chép sang Ứng viên)',
     editBtn: 'Sửa',
     deleteBtn: 'Xóa',
     modalEditTitle: 'Cập nhật hồ sơ nghỉ việc',
@@ -325,8 +336,8 @@ const RESIG_COPY = {
     openCalTitle: 'Googleカレンダーで予定を開く',
     createReminderBtn: '書類リマインド文を作成',
     askDateBtn: '📩 退職日確認文を作成',
-    convertedBtn: '移行済（新規求職者として再作成）',
-    convertBtn: '新規求職者へ移行する',
+    convertedBtn: '🔄 再就職複製済（求職者一覧へ再作成）',
+    convertBtn: '🔄 再就職希望（求職者一覧へ複製）',
     editBtn: '編集',
     deleteBtn: '削除',
     modalEditTitle: '退職者情報の編集',
@@ -424,15 +435,15 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   const [unconfirmedOnly, setUnconfirmedOnly] = useState(false);
   const [resigMonthFilter, setResigMonthFilter] = useState('all');
   const [resigIndustryFilter, setResigIndustryFilter] = useState('all');
-  const [visibleLimit, setVisibleLimit] = useState(20);
+  const [visibleLimit, setVisibleLimit] = useState(25);
 
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    const t = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 250);
     return () => window.clearTimeout(t);
   }, [searchQuery]);
 
   useEffect(() => {
-    setVisibleLimit(20);
+    setVisibleLimit(25);
   }, [
     debouncedSearchQuery,
     statusFilter,
@@ -699,9 +710,14 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       fullName: normalized.fullName,
       nationality: isPresetNat ? normNat : 'その他',
       previousCompany: normalized.previousCompany,
+      lastWorkDate: normalized.lastWorkDate || '',
+      paidLeaveDays: normalized.paidLeaveDays ?? 0,
       resignationDate: normalized.resignationDate || '',
+      dormitoryMoveOutDate: normalized.dormitoryMoveOutDate || '',
       paperworkDeadline: normalized.paperworkDeadline || '',
       paperworkStatus: normalized.paperworkStatus || 'Chưa làm',
+      turnoverReasonCategory:
+        normalized.turnoverReasonCategory || inferTurnoverReasonCategory(normalized),
       handoverNotes: normalized.handoverNotes || '',
       newJobNeed: normalized.newJobNeed || '',
       phone: normalized.phone || '',
@@ -722,6 +738,8 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       convertedCandidateId: normalized.convertedCandidateId,
       googleCalendarEventId: normalized.googleCalendarEventId,
       googleCalendarEventLink: normalized.googleCalendarEventLink,
+      exitDocsChecklist: normalized.exitDocsChecklist,
+      lifecycleTimeline: normalized.lifecycleTimeline,
       manualProtectedFields: normalized.manualProtectedFields,
       gasProtected: normalized.gasProtected,
     });
@@ -1417,6 +1435,9 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
             const resolvedJobCategory =
               rec.jobCategory || mapIndustryToDefaultJobCategory(rec.industry || '');
             const resolvedSupportEndDate = rec.supportEndDate || rec.resignationDate || '';
+            const turnoverReason =
+              rec.turnoverReasonCategory || inferTurnoverReasonCategory(rec);
+            const exitDocsStatus = assessPostResignationExitDocs(rec);
 
             return (
               <div
@@ -1646,6 +1667,60 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           {rec.resignationReasonCode || DEFAULT_NYUKAN_REASON_CODE}
                         </span>
                       </div>
+                      {(rec.lastWorkDate || rec.paidLeaveDays || rec.dormitoryMoveOutDate) && (
+                        <div className="sm:col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px]">
+                          {rec.lastWorkDate && (
+                            <span className="font-mono tabular-nums">
+                              <strong className="text-[#475569]">
+                                {lang === 'jp' ? '最終出社:' : 'Làm cuối:'}
+                              </strong>{' '}
+                              {rec.lastWorkDate}
+                            </span>
+                          )}
+                          {typeof rec.paidLeaveDays === 'number' && (
+                            <span className="font-mono tabular-nums">
+                              <strong className="text-[#475569]">
+                                {lang === 'jp' ? '有給残:' : 'Yukyu:'}
+                              </strong>{' '}
+                              {rec.paidLeaveDays}
+                              {lang === 'jp' ? '日' : ' ngày'}
+                            </span>
+                          )}
+                          {rec.dormitoryMoveOutDate && (
+                            <span className="font-mono tabular-nums">
+                              <strong className="text-[#475569]">
+                                {lang === 'jp' ? '寮退去:' : 'Ra KTX:'}
+                              </strong>{' '}
+                              {rec.dormitoryMoveOutDate}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                        <span className="text-[#64748B]">
+                          {lang === 'jp' ? '離職理由分析:' : 'Phân loại lý do nghỉ:'}
+                        </span>
+                        <select
+                          aria-label={lang === 'jp' ? '離職理由カテゴリ' : 'Phân loại lý do nghỉ'}
+                          value={turnoverReason}
+                          onChange={(e) => {
+                            const nextReason = e.target.value as ResignationTurnoverReasonCategory;
+                            const updated = applyManualProtectionOnResignationSave(rec, {
+                              ...rec,
+                              turnoverReasonCategory: nextReason,
+                              updatedAt: new Date().toISOString(),
+                            });
+                            void onSaveRecord(updated, false);
+                          }}
+                          className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#0F172A] cursor-pointer"
+                        >
+                          {RESIGNATION_TURNOVER_REASONS.map((opt) => (
+                            <option key={opt.key} value={opt.key}>
+                              {getTurnoverReasonLabel(opt.key, lang)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       {rec.address && (
                         <div className="sm:col-span-2">
                           <span className="text-[#64748B]">
@@ -1655,6 +1730,103 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {/* POST-RESIGNATION 4-DOCUMENTS CHECKLIST */}
+                    <div
+                      className={`rounded-lg border p-2.5 text-xs ${
+                        exitDocsStatus.isReminderWindow
+                          ? 'border-amber-300 bg-amber-50/70'
+                          : exitDocsStatus.completedCount === exitDocsStatus.totalCount
+                          ? 'border-emerald-200 bg-emerald-50/40'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-bold text-[#0F172A]">
+                            {lang === 'jp'
+                              ? `📄 退職後必要書類チェック（${exitDocsStatus.completedCount}/${exitDocsStatus.totalCount}）`
+                              : `📄 4 giấy tờ sau nghỉ việc (${exitDocsStatus.completedCount}/${exitDocsStatus.totalCount})`}
+                          </span>
+                          {exitDocsStatus.isReminderWindow && (
+                            <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 tabular-nums">
+                              {lang === 'jp'
+                                ? `⏰ 退職から${exitDocsStatus.daysSinceResig ?? 0}日経過・未回収あり`
+                                : `⏰ Đã ${exitDocsStatus.daysSinceResig ?? 0} ngày sau nghỉ · Còn thiếu`}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await copyTextSafely(exitDocsStatus.workerGuidanceMsg);
+                            onNotify(
+                              lang === 'jp'
+                                ? '📋 退職後4書類の案内文（日越）をコピーしました'
+                                : '📋 Đã copy tin nhắn hướng dẫn 4 giấy tờ (Việt + Nhật)',
+                              'success'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#334155] hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          {lang === 'jp' ? '4書類案内コピー' : 'Copy nhắc 4 giấy tờ'}
+                        </button>
+                      </div>
+                      <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {RESIGNATION_EXIT_DOC_ITEMS.map((doc) => {
+                          const checked = Boolean(rec.exitDocsChecklist?.[doc.key]);
+                          return (
+                            <label
+                              key={doc.key}
+                              className="inline-flex items-center gap-1.5 text-[11px] text-[#334155] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const nextChecklist: Partial<Record<ResignationExitDocKey, boolean>> = {
+                                    ...(rec.exitDocsChecklist || {}),
+                                    [doc.key]: e.target.checked,
+                                  };
+                                  const updated = applyManualProtectionOnResignationSave(rec, {
+                                    ...rec,
+                                    exitDocsChecklist: nextChecklist,
+                                    updatedAt: new Date().toISOString(),
+                                  });
+                                  void onSaveRecord(updated, false);
+                                }}
+                                className="h-3.5 w-3.5 accent-[#16A34A] cursor-pointer"
+                              />
+                              <span className={checked ? 'line-through text-[#64748B]' : 'font-medium text-[#0F172A]'}>
+                                {lang === 'jp' ? doc.labelJa : doc.labelVi}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {rec.lifecycleTimeline && rec.lifecycleTimeline.length > 0 && (
+                      <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-2 text-[11px]">
+                        <div className="font-bold text-indigo-900">
+                          {lang === 'jp' ? '🧭 ライフサイクル履歴' : '🧭 Dòng thời gian hồ sơ'}
+                        </div>
+                        <div className="mt-1 space-y-0.5">
+                          {rec.lifecycleTimeline.slice(0, 5).map((ev) => (
+                            <div key={ev.id} className="flex flex-wrap items-center gap-1.5 text-[#334155]">
+                              <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                                {ev.date}
+                              </span>
+                              <span className="font-semibold text-indigo-700">
+                                {lang === 'jp' ? ev.titleJa : ev.titleVi}
+                              </span>
+                              {ev.detail && <span>· {ev.detail}</span>}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {rec.handoverNotes && (
                       <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs text-[#334155]">
@@ -1829,13 +2001,13 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
             <div className="flex justify-center pt-1">
               <button
                 type="button"
-                onClick={() => setVisibleLimit((prev) => prev + 20)}
+                onClick={() => setVisibleLimit((prev) => prev + 25)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
               >
                 <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 {lang === 'jp'
-                  ? `もっと見る (+${Math.min(20, filteredRecords.length - displayedRecords.length)}件 / 残り${filteredRecords.length - displayedRecords.length}件)`
-                  : `Xem thêm (+${Math.min(20, filteredRecords.length - displayedRecords.length)} / còn ${filteredRecords.length - displayedRecords.length})`}
+                  ? `もっと見る (+${Math.min(25, filteredRecords.length - displayedRecords.length)}件 / 残り${filteredRecords.length - displayedRecords.length}件)`
+                  : `Xem thêm (+${Math.min(25, filteredRecords.length - displayedRecords.length)} / còn ${filteredRecords.length - displayedRecords.length})`}
               </button>
             </div>
           )}
@@ -2094,6 +2266,48 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '最終出社日' : 'Ngày đi làm cuối cùng'}
+                  </label>
+                  <input
+                    type="date"
+                    value={formState.lastWorkDate || ''}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, lastWorkDate: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '有給休暇残日数 / 寮退去日' : 'Ngày Yukyu còn / Ngày trả phòng KTX'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={formState.paidLeaveDays ?? 0}
+                      onChange={(e) =>
+                        setFormState((s) => ({
+                          ...s,
+                          paidLeaveDays: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-20 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-2 font-mono text-[#0F172A] tabular-nums focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                    />
+                    <input
+                      type="date"
+                      aria-label={lang === 'jp' ? '寮退去日' : 'Ngày trả phòng KTX'}
+                      value={formState.dormitoryMoveOutDate || ''}
+                      onChange={(e) =>
+                        setFormState((s) => ({ ...s, dormitoryMoveOutDate: e.target.value }))
+                      }
+                      className="flex-1 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-2 font-mono text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[#475569]">
                     {c.resigDateInputLabel}
                   </label>
                   <input
@@ -2306,6 +2520,27 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                     {NYUKAN_REASON_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    {lang === 'jp' ? '離職理由カテゴリ（離職率分析用）' : 'Phân loại lý do nghỉ việc (Báo cáo phân tích)'}
+                  </label>
+                  <select
+                    value={formState.turnoverReasonCategory || 'salary_shift'}
+                    onChange={(e) =>
+                      setFormState((s) => ({
+                        ...s,
+                        turnoverReasonCategory: e.target.value as ResignationTurnoverReasonCategory,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                  >
+                    {RESIGNATION_TURNOVER_REASONS.map((r) => (
+                      <option key={r.key} value={r.key}>
+                        {lang === 'jp' ? r.labelJa : r.labelVi}
                       </option>
                     ))}
                   </select>

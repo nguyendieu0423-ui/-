@@ -111,7 +111,26 @@ export interface Candidate {
   savedRirekisho?: SavedRirekishoRecord;
   naiteiAcceptedDate?: string; // YYYY-MM-DD (内定応諾日)
   replyPersonalityInsight?: CandidateReplyInsight;
+  movedToWeeklyFollowupId?: string;
+  lifecycleTimeline?: LifecycleTimelineEvent[];
   _isSchool?: boolean;
+}
+
+export interface LifecycleTimelineEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  stage:
+    | 'registered'
+    | 'proposed'
+    | 'naitei'
+    | 'weekly_support'
+    | 'mendan'
+    | 'visa'
+    | 'resignation'
+    | 'reemployment';
+  titleJa: string;
+  titleVi: string;
+  detail?: string;
 }
 
 export interface CandidateReplyInsight {
@@ -242,6 +261,19 @@ export type ResignationProtectedField =
   | 'paperworkDeadline'
   | 'paperworkStatus';
 
+export type ResignationTurnoverReasonCategory =
+  | 'salary_shift'
+  | 'relations_env'
+  | 'heavy_night'
+  | 'dorm_commute'
+  | 'family_return';
+
+export type ResignationExitDocKey =
+  | 'gensen'
+  | 'rishokuhyo'
+  | 'shakaihoken_loss'
+  | 'final_payslip';
+
 export interface ResignationRecord {
   id: string;
   managementCode?: string; // 管理番号
@@ -250,7 +282,10 @@ export interface ResignationRecord {
   previousCompany: string;
   birthDate?: string; // YYYY-MM-DD (生年月日)
   joinDate?: string; // YYYY-MM-DD (入社日)
-  resignationDate: string; // YYYY-MM-DD (退職日)
+  lastWorkDate?: string; // YYYY-MM-DD (最終出社日)
+  paidLeaveDays?: number; // 有給休暇残日数
+  resignationDate: string; // YYYY-MM-DD (有給消化後の正式退職日)
+  dormitoryMoveOutDate?: string; // YYYY-MM-DD (寮退去日)
   resignationDateRaw?: string; // Raw text from sheet e.g. "2026-11-30 ?"
   paperworkDeadline: string; // YYYY-MM-DD (書類提出期限)
   paperworkStatus: ResignationPaperworkStatus | string;
@@ -262,7 +297,11 @@ export interface ResignationRecord {
   visaExpiry?: string; // YYYY-MM-DD (在留期限)
   jobCategory?: string; // 業務区分
   resignationReasonCode?: string; // 終了事由 (e.g. 10. 自己都合退職（本人からの申出による退職）)
+  turnoverReasonCategory?: ResignationTurnoverReasonCategory; // 離職分析用カテゴリ
+  exitDocsChecklist?: Partial<Record<ResignationExitDocKey, boolean>>; // 退職後受領4書類
+  lifecycleTimeline?: LifecycleTimelineEvent[];
   supportEndDate?: string; // YYYY-MM-DD (支援委託契約終了日)
+  supportEndLegalDeadline?: string; // YYYY-MM-DD (supportEndDate + 14日)
   submissionMethod?: string; // 届出方法 ('電子申請' | '窓口・郵送')
   address?: string; // 住居地（在留カード）
   handoverNotes?: string;
@@ -478,6 +517,17 @@ export type WeeklyVisaRenewalStage =
   | 'nyukan_applying'
   | 'renewed_completed';
 
+export type WeeklyVisaProcedureType = 'koshin' | 'henko' | 'company_change';
+
+export type WeeklyFollowupTopicIndex = 0 | 1 | 2 | 3 | 4;
+
+export interface WeeklyMendanLogEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  method: '対面' | 'オンライン';
+  note?: string;
+}
+
 export interface WeeklyVisaRenewalLogEntry {
   id: string;
   updatedAt: string; // YYYY-MM-DD HH:mm
@@ -492,7 +542,7 @@ export interface WeeklyFollowupHistoryEntry {
   id: string;
   sentAt: string; // YYYY-MM-DD HH:mm
   sentDateYmd: string; // YYYY-MM-DD
-  topicIndex: 0 | 1 | 2 | 3;
+  topicIndex: WeeklyFollowupTopicIndex;
   topicLabel: string;
   messagePreview?: string;
   replyConfirmedAt?: string; // YYYY-MM-DD HH:mm
@@ -512,6 +562,7 @@ export interface WeeklyFollowupRecord {
   residenceCardNumber?: string;
   visaStatus?: string;
   visaExpiry?: string;
+  visaProcedureType?: WeeklyVisaProcedureType;
   visaRenewalStage?: WeeklyVisaRenewalStage;
   visaAppliedDate?: string; // 申請日 (YYYY-MM-DD)
   visaRenewedAt?: string; // 更新完了・新カード受領日 (YYYY-MM-DD)
@@ -527,10 +578,16 @@ export interface WeeklyFollowupRecord {
   nextScheduledDate?: string; // YYYY-MM-DD (lastContactDate + 7 days)
   lastSentAt?: string; // YYYY-MM-DD HH:mm
   lastReplyAt?: string; // YYYY-MM-DD HH:mm
-  topicIndex: 0 | 1 | 2 | 3;
+  topicIndex: WeeklyFollowupTopicIndex;
   reactionStatus: WeeklyFollowupReaction;
   memo?: string;
   historyLogs?: WeeklyFollowupHistoryEntry[];
+  lastMendanDate?: string; // YYYY-MM-DD (前回定期面談完了日)
+  nextMendanDate?: string; // YYYY-MM-DD (次回定期面談予定日 = +3ヶ月)
+  lastMendanMethod?: '対面' | 'オンライン';
+  lastMendanNote?: string;
+  mendanHistory?: WeeklyMendanLogEntry[];
+  lifecycleTimeline?: LifecycleTimelineEvent[];
   linkedCandidateId?: string;
   hasFrontCardImage?: boolean;
   hasBackCardImage?: boolean;
@@ -555,9 +612,11 @@ export interface DailyFocusItem {
     | 'visa_expiry'
     | 'resignation'
     | 'resignation_unconfirmed'
+    | 'resignation_exit_docs'
     | 'contract_change'
     | 'contract_change_unconfirmed'
     | 'self_support_3_3'
+    | 'weekly_mendan'
     | 'visa_submission'
     | 'stale_proposed';
   urgency: 'critical' | 'warning';
