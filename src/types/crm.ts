@@ -170,6 +170,14 @@ export interface CandidateReplyInsight {
 
 export type KpiMonthlyTargetMap = Record<string, number>;
 
+export interface KpiEvaluationSettings {
+  personalPoints: number; // 個人FB (default 2.0)
+  referralPoints: number; // リファーラル (default 1.5)
+  companySnsPtPoints: number; // 会社SNS・PT・日本語学校 (default 1.0)
+  periodTargetPoints: number; // 通期目標ポイント (default 150)
+  periodTargetNaitei: number; // 来期目標内定者数 (default 430)
+}
+
 export type KyujinEmploymentType =
   | 'Tokutei Ginou (特定技能)'
   | 'Nhân viên chính thức / Chuyển đổi visa (正社員・登用)'

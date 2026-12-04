@@ -41,7 +41,13 @@ import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
 import { MonthlyKpiPanel } from './components/MonthlyKpiPanel';
 import { ReplyPersonalityModal } from './components/ReplyPersonalityModal';
-import { DEFAULT_KPI_MONTHLY_TARGETS } from './utils/kpiEvaluationHelpers';
+import {
+  buildMonthlyKpiReportCopyText,
+  DEFAULT_KPI_MONTHLY_TARGETS,
+  DEFAULT_KPI_SETTINGS,
+  evaluateMonthlyKpi,
+  sanitizeKpiEvaluationSettings,
+} from './utils/kpiEvaluationHelpers';
 import {
   cleanCompanyMastersList,
   findMatchingCandidateForResignation,
@@ -84,6 +90,7 @@ import type {
   DailyFocusCompletionMap,
   DailyFocusItem,
   JitaiSubFilter,
+  KpiEvaluationSettings,
   KpiMonthlyTargetMap,
   KyujinCompany,
   KyujinSlot,
@@ -404,6 +411,19 @@ function readFallbackKpiMonthlyTargets(): KpiMonthlyTargetMap {
   return { ...DEFAULT_KPI_MONTHLY_TARGETS };
 }
 
+function readFallbackKpiSettings(): KpiEvaluationSettings {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.KPI_SETTINGS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      return sanitizeKpiEvaluationSettings(parsed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_KPI_SETTINGS };
+}
+
 export default function App() {
   const [candidates, setCandidates] = useState<Candidate[]>(() => readFallbackCandidates());
   const [schoolStudents, setSchoolStudents] = useState<Candidate[]>(() =>
@@ -473,6 +493,9 @@ export default function App() {
   const [drawerCandidateId, setDrawerCandidateId] = useState<string | null>(null);
   const [kpiMonthlyTargets, setKpiMonthlyTargets] = useState<KpiMonthlyTargetMap>(() =>
     readFallbackKpiMonthlyTargets()
+  );
+  const [kpiSettings, setKpiSettings] = useState<KpiEvaluationSettings>(() =>
+    readFallbackKpiSettings()
   );
   const [reportViewMode, setReportViewMode] = useState<'all' | 'kpi' | 'analytics'>('all');
   const [replyDiagCandidate, setReplyDiagCandidate] = useState<{
@@ -2854,6 +2877,14 @@ export default function App() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(STORAGE_KEYS.KPI_SETTINGS, JSON.stringify(kpiSettings));
+    } catch {
+      // ignore quota errors
+    }
+  }, [kpiSettings]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(STORAGE_KEYS.GAS_URL, gasWebAppUrl);
     } catch {
       // ignore quota errors
@@ -3768,6 +3799,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         weeklyFollowups,
         nyukanCompanyMasters,
         nyukanSupportOrgs,
+        kpiMonthlyTargets,
+        kpiSettings,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
@@ -3974,6 +4007,32 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       ) {
         setNyukanSupportOrgs(
           (parsed as { nyukanSupportOrgs: RegisteredSupportOrgMaster[] }).nyukanSupportOrgs
+        );
+      }
+
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        (parsed as { kpiMonthlyTargets?: unknown }).kpiMonthlyTargets &&
+        typeof (parsed as { kpiMonthlyTargets?: unknown }).kpiMonthlyTargets === 'object' &&
+        !Array.isArray((parsed as { kpiMonthlyTargets?: unknown }).kpiMonthlyTargets)
+      ) {
+        setKpiMonthlyTargets({
+          ...DEFAULT_KPI_MONTHLY_TARGETS,
+          ...((parsed as { kpiMonthlyTargets: KpiMonthlyTargetMap }).kpiMonthlyTargets),
+        });
+      }
+
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        (parsed as { kpiSettings?: unknown }).kpiSettings &&
+        typeof (parsed as { kpiSettings?: unknown }).kpiSettings === 'object'
+      ) {
+        setKpiSettings(
+          sanitizeKpiEvaluationSettings(
+            (parsed as { kpiSettings: Partial<KpiEvaluationSettings> }).kpiSettings
+          )
         );
       }
 
@@ -10972,6 +11031,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     turnoverRanking: companyTurnoverRanking,
                     lang: uiLang,
                   });
+                  const liveKpiReport = evaluateMonthlyKpi({
+                    candidates: allPeopleCombined,
+                    weeklyFollowups,
+                    monthYm: todayStr.slice(0, 7),
+                    customTargets: kpiMonthlyTargets,
+                    kpiSettings,
+                    todayYmd: todayStr,
+                  });
+                  const kpiSectionText = buildMonthlyKpiReportCopyText(
+                    liveKpiReport,
+                    uiLang === 'jp' ? 'jp' : 'vi'
+                  );
                   const summaryText =
                     uiLang === 'jp'
                       ? [
@@ -10987,6 +11058,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           ``,
                           `【選考パイプライン (6段階)】`,
                           pipeLines,
+                          ``,
+                          kpiSectionText,
                           ``,
                           ...pillar23Lines,
                         ]
@@ -11005,6 +11078,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           ``,
                           `【Phễu tiến độ tuyển chọn (6 giai đoạn)】`,
                           pipeLines,
+                          ``,
+                          kpiSectionText,
                           ``,
                           ...pillar23Lines,
                         ]
@@ -11069,6 +11144,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         candidates={allPeopleCombined}
                         weeklyFollowups={weeklyFollowups}
                         monthlyTargets={kpiMonthlyTargets}
+                        kpiSettings={kpiSettings}
+                        onUpdateKpiSettings={(next) =>
+                          setKpiSettings(sanitizeKpiEvaluationSettings(next))
+                        }
+                        onResetKpiSettings={() => setKpiSettings({ ...DEFAULT_KPI_SETTINGS })}
                         onUpdateMonthlyTarget={(ym, pts) =>
                           setKpiMonthlyTargets((prev) => ({
                             ...prev,

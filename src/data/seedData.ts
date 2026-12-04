@@ -17,6 +17,7 @@ export const STORAGE_KEYS = {
   WEEKLY_FOLLOWUPS: 'tokutei_weekly_followups_v1',
   WEEKLY_SENDER_BIRTH_YEAR: 'tokutei_weekly_sender_birth_year_v1',
   KPI_MONTHLY_TARGETS: 'tokutei_kpi_monthly_targets_v1',
+  KPI_SETTINGS: 'tokutei_kpi_settings_v1',
 };
 
 export const SECTORS = [

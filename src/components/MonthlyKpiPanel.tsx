@@ -5,12 +5,15 @@ import {
   Calculator,
   CheckCircle2,
   Copy,
+  RotateCcw,
+  Settings,
   Target,
   TrendingUp,
   UserCheck,
 } from 'lucide-react';
 import type {
   Candidate,
+  KpiEvaluationSettings,
   KpiMonthlyTargetMap,
   MainTabId,
   WeeklyFollowupRecord,
@@ -21,9 +24,9 @@ import { copyTextSafely } from '../utils/crmHelpers';
 import {
   buildMonthlyKpiReportCopyText,
   evaluateMonthlyKpi,
+  formatKpiPts,
+  getChannelWeightPoints,
   KPI_CHANNEL_WEIGHTS,
-  KPI_PERIOD_TARGET_NAITEI,
-  KPI_PERIOD_TARGET_POINTS,
   type KpiChannelGroup,
 } from '../utils/kpiEvaluationHelpers';
 
@@ -32,7 +35,10 @@ interface MonthlyKpiPanelProps {
   candidates: Candidate[];
   weeklyFollowups: WeeklyFollowupRecord[];
   monthlyTargets: KpiMonthlyTargetMap;
+  kpiSettings: KpiEvaluationSettings;
   onUpdateMonthlyTarget: (monthYm: string, targetPoints: number) => void;
+  onUpdateKpiSettings: (next: KpiEvaluationSettings) => void;
+  onResetKpiSettings: () => void;
   onUpdateCandidateAcceptedDate: (candidate: Candidate, acceptedDateYmd: string) => void;
   onOpenCandidateProfile?: (candidate: Candidate) => void;
   onJumpToTab?: (tab: MainTabId) => void;
@@ -44,7 +50,10 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
   candidates,
   weeklyFollowups,
   monthlyTargets,
+  kpiSettings,
   onUpdateMonthlyTarget,
+  onUpdateKpiSettings,
+  onResetKpiSettings,
   onUpdateCandidateAcceptedDate,
   onOpenCandidateProfile,
   onJumpToTab,
@@ -55,6 +64,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
   const currentYm = todayYmd.slice(0, 7);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(currentYm);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [simPersonal, setSimPersonal] = useState<number>(0);
   const [simReferral, setSimReferral] = useState<number>(0);
   const [simCompanySns, setSimCompanySns] = useState<number>(0);
@@ -67,10 +77,16 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
         weeklyFollowups,
         monthYm: selectedMonth,
         customTargets: monthlyTargets,
+        kpiSettings,
         todayYmd,
       }),
-    [candidates, weeklyFollowups, selectedMonth, monthlyTargets, todayYmd]
+    [candidates, weeklyFollowups, selectedMonth, monthlyTargets, kpiSettings, todayYmd]
   );
+
+  const liveSettings = report.settings;
+  const pWeightStr = formatKpiPts(liveSettings.personalPoints);
+  const rWeightStr = formatKpiPts(liveSettings.referralPoints);
+  const sWeightStr = formatKpiPts(liveSettings.companySnsPtPoints);
 
   // Quick month presets around 2026-11, 2026-12, and current/next months
   const quickMonths = useMemo(() => {
@@ -85,7 +101,12 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
 
   // Interactive what-if simulated gain
   const simulatedExtraPoints =
-    Math.round((simPersonal * 2.0 + simReferral * 1.5 + simCompanySns * 1.0) * 10) / 10;
+    Math.round(
+      (simPersonal * liveSettings.personalPoints +
+        simReferral * liveSettings.referralPoints +
+        simCompanySns * liveSettings.companySnsPtPoints) *
+        10
+    ) / 10;
   const simulatedProjectedPoints =
     Math.round((report.achievedPoints + simulatedExtraPoints) * 10) / 10;
   const simulatedProjectedPct =
@@ -124,15 +145,29 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
             <Award className="h-5 w-5 text-emerald-600" />
             <h2 className="text-base font-bold text-[#0F172A]">
               {isJp
-                ? '🎯 月別KPI実績・パフォーマンス評価（430名 / 150pt通期連動）'
-                : '🎯 Đánh giá hiệu suất & KPI tháng (Quy đổi điểm Naitei 150pt / 430 người)'}
+                ? `🎯 月別KPI実績・パフォーマンス評価（${liveSettings.periodTargetNaitei}名 / ${liveSettings.periodTargetPoints}pt通期連動）`
+                : `🎯 Đánh giá hiệu suất & KPI tháng (Quy đổi điểm Naitei ${liveSettings.periodTargetPoints}pt / ${liveSettings.periodTargetNaitei} người)`}
             </h2>
           </div>
-          <p className="mt-1 text-xs text-[#64748B]">
-            {isJp
-              ? '内定応諾日ベースで自動集計：個人FB = 2.0pt・リファーラル = 1.5pt・会社SNS/PT = 1.0pt（11月・12月初期目標: 各10pt）'
-              : 'Tính điểm tự động theo Ngày đồng ý Naitei (内定応諾日): 個人FB = 2.0pt · リファーラル = 1.5pt · 会社SNS/PT = 1.0pt (Mặc định T11 & T12: 10pt)'}
-          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <p className="text-xs text-[#64748B]">
+              {isJp
+                ? `内定応諾日ベースで自動集計：個人FB = ${pWeightStr}pt・リファーラル = ${rWeightStr}pt・会社SNS/PT = ${sWeightStr}pt`
+                : `Tính điểm tự động theo Ngày đồng ý Naitei (内定応諾日): 個人FB = ${pWeightStr}pt · リファーラル = ${rWeightStr}pt · 会社SNS/PT = ${sWeightStr}pt`}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                settingsOpen
+                  ? 'border-emerald-500 bg-emerald-100 text-emerald-900'
+                  : 'border-[#CBD5E1] bg-white text-[#334155] hover:border-emerald-400 hover:text-emerald-700'
+              }`}
+            >
+              <Settings className="h-3 w-3" />
+              {isJp ? '⚙️ ポイント・目標設定' : '⚙️ ポイント・目標設定 (Sửa hệ số & mục tiêu)'}
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -193,6 +228,143 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
         </div>
       </div>
 
+      {/* INLINE CUSTOM KPI WEIGHTS & ANNUAL TARGETS EDITOR */}
+      {settingsOpen && (
+        <div className="rounded-lg border border-emerald-300 bg-white p-3.5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2">
+            <div>
+              <h3 className="text-xs font-bold text-[#0F172A]">
+                {isJp
+                  ? '⚙️ チャネル別付与ポイント・通期目標カスタム設定'
+                  : '⚙️ Tùy chỉnh hệ số điểm theo kênh & mục tiêu cả năm'}
+              </h3>
+              <p className="text-[11px] text-[#64748B]">
+                {isJp
+                  ? '変更すると即座に月別ポイント・シミュレーター・上司報告用サマリーへ反映され、自動保存されます。'
+                  : 'Thay đổi có hiệu lực ngay lập tức cho bảng điểm, mô phỏng KPI, báo cáo copy & tự động lưu vào Backup.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onResetKpiSettings();
+                onNotify(
+                  isJp
+                    ? '🔄 KPIポイント・目標設定を初期値に戻しました'
+                    : '🔄 Đã khôi phục hệ số điểm & mục tiêu KPI về mặc định (2.0 / 1.5 / 1.0 · 150pt / 430)'
+                );
+              }}
+              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#334155] hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="h-3 w-3" />
+              {isJp ? '初期値に戻す' : '初期値に戻す (Về mặc định)'}
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
+              <span className="text-[11px] font-semibold text-[#334155]">
+                {isJp ? '個人FB (pt/名)' : '個人FB (pt/người)'}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                step={0.1}
+                value={liveSettings.personalPoints}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val >= 0) {
+                    onUpdateKpiSettings({ ...liveSettings, personalPoints: val });
+                  }
+                }}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-xs font-bold text-emerald-700 tabular-nums"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
+              <span className="text-[11px] font-semibold text-[#334155]">
+                {isJp ? 'リファーラル (pt/名)' : 'リファーラル (pt/người)'}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                step={0.1}
+                value={liveSettings.referralPoints}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val >= 0) {
+                    onUpdateKpiSettings({ ...liveSettings, referralPoints: val });
+                  }
+                }}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-xs font-bold text-sky-700 tabular-nums"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
+              <span className="text-[11px] font-semibold text-[#334155]">
+                {isJp ? '会社SNS・PT・学校 (pt/名)' : '会社SNS・PT・Trường tiếng (pt)'}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                step={0.1}
+                value={liveSettings.companySnsPtPoints}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val >= 0) {
+                    onUpdateKpiSettings({ ...liveSettings, companySnsPtPoints: val });
+                  }
+                }}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-xs font-bold text-indigo-700 tabular-nums"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
+              <span className="text-[11px] font-semibold text-[#334155]">
+                {isJp ? '通期目標ポイント (pt)' : 'Mục tiêu điểm cả năm (pt)'}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                step={1}
+                value={liveSettings.periodTargetPoints}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val > 0) {
+                    onUpdateKpiSettings({ ...liveSettings, periodTargetPoints: val });
+                  }
+                }}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-xs font-bold text-[#0F172A] tabular-nums"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
+              <span className="text-[11px] font-semibold text-[#334155]">
+                {isJp ? '通期目標内定者数 (名)' : 'Mục tiêu người đậu cả năm'}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                step={1}
+                value={liveSettings.periodTargetNaitei}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val > 0) {
+                    onUpdateKpiSettings({ ...liveSettings, periodTargetNaitei: Math.round(val) });
+                  }
+                }}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 font-mono text-xs font-bold text-[#0F172A] tabular-nums"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
       {/* KPI SUMMARY CARDS (4-COL) */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {/* Card 1: Selected Month Score */}
@@ -238,15 +410,17 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
           </div>
         </div>
 
-        {/* Card 2: Contribution to 150pt Period Goal */}
+        {/* Card 2: Contribution to Period Point Goal */}
         <div className="rounded-lg border border-sky-200 bg-white p-3.5">
           <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-sky-700">
-            {isJp ? `通期目標 ${KPI_PERIOD_TARGET_POINTS}pt 進捗` : `Tiến độ mục tiêu ${KPI_PERIOD_TARGET_POINTS}pt`}
+            {isJp
+              ? `通期目標 ${liveSettings.periodTargetPoints}pt 進捗`
+              : `Tiến độ mục tiêu ${liveSettings.periodTargetPoints}pt`}
           </div>
           <div className="mt-1 font-mono text-2xl font-bold text-[#0F172A] tabular-nums">
             {report.periodTotalPoints}{' '}
             <span className="text-sm font-semibold text-[#64748B]">
-              / {KPI_PERIOD_TARGET_POINTS} pt
+              / {liveSettings.periodTargetPoints} pt
             </span>
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
@@ -262,17 +436,17 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
           </div>
         </div>
 
-        {/* Card 3: 430 Headcount Goal */}
+        {/* Card 3: Annual Headcount Goal */}
         <div className="rounded-lg border border-indigo-200 bg-white p-3.5">
           <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-indigo-700">
             {isJp
-              ? `来期目標内定者 ${KPI_PERIOD_TARGET_NAITEI}名`
-              : `Mục tiêu tổng ${KPI_PERIOD_TARGET_NAITEI} Naitei`}
+              ? `来期目標内定者 ${liveSettings.periodTargetNaitei}名`
+              : `Mục tiêu tổng ${liveSettings.periodTargetNaitei} Naitei`}
           </div>
           <div className="mt-1 font-mono text-2xl font-bold text-[#0F172A] tabular-nums">
             {report.periodTotalCount}{' '}
             <span className="text-sm font-semibold text-[#64748B]">
-              / {KPI_PERIOD_TARGET_NAITEI} {isJp ? '名' : 'người'}
+              / {liveSettings.periodTargetNaitei} {isJp ? '名' : 'người'}
             </span>
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
@@ -296,13 +470,14 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
           <div className="mt-2 space-y-1.5 text-xs">
             {(['personal', 'referral', 'company_sns_pt'] as KpiChannelGroup[]).map((g) => {
               const meta = KPI_CHANNEL_WEIGHTS[g];
+              const weightVal = getChannelWeightPoints(g, liveSettings);
               const stat = report.channelBreakdown[g];
               return (
                 <div key={g} className="flex items-center justify-between gap-2">
                   <span className="truncate font-medium text-[#334155]">
-                    {isJp ? meta.labelJa : meta.labelJa}{' '}
+                    {meta.labelJa}{' '}
                     <span className="font-mono text-[10px] text-[#64748B]">
-                      ({meta.pointsPerPerson}pt)
+                      ({formatKpiPts(weightVal)}pt)
                     </span>
                   </span>
                   <span className="font-mono font-bold text-[#0F172A] tabular-nums shrink-0">
@@ -348,7 +523,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-md border border-emerald-200 bg-emerald-50/70 p-2">
                   <div className="text-[11px] font-bold text-emerald-800">
-                    個人FB (2.0pt)
+                    個人FB ({pWeightStr}pt)
                   </div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-[#0F172A] tabular-nums">
                     +{report.simulator.onlyPersonal}{' '}
@@ -357,7 +532,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
                 </div>
                 <div className="rounded-md border border-sky-200 bg-sky-50/70 p-2">
                   <div className="text-[11px] font-bold text-sky-800">
-                    リファーラル (1.5pt)
+                    リファーラル ({rWeightStr}pt)
                   </div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-[#0F172A] tabular-nums">
                     +{report.simulator.onlyReferral}{' '}
@@ -366,7 +541,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
                 </div>
                 <div className="rounded-md border border-indigo-200 bg-indigo-50/70 p-2">
                   <div className="text-[11px] font-bold text-indigo-800">
-                    会社SNS・PT (1.0pt)
+                    会社SNS・PT ({sWeightStr}pt)
                   </div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-[#0F172A] tabular-nums">
                     +{report.simulator.onlyCompanySns}{' '}
@@ -407,8 +582,8 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
             <p className="mt-2.5 rounded-md border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-medium text-emerald-800">
               🎉{' '}
               {isJp
-                ? `${selectedMonth} の月間目標（${report.monthTarget}pt）を達成済みです。通期150pt目標に向けてさらに貯金を積み上げられます！`
-                : `Tháng ${selectedMonth} đã đạt mục tiêu ${report.monthTarget}pt. Tiếp tục chốt thêm để tích lũy cho mục tiêu tổng 150pt!`}
+                ? `${selectedMonth} の月間目標（${report.monthTarget}pt）を達成済みです。通期${liveSettings.periodTargetPoints}pt目標に向けてさらに貯金を積み上げられます！`
+                : `Tháng ${selectedMonth} đã đạt mục tiêu ${report.monthTarget}pt. Tiếp tục chốt thêm để tích lũy cho mục tiêu tổng ${liveSettings.periodTargetPoints}pt!`}
             </p>
           )}
 
@@ -426,7 +601,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
             <div className="grid grid-cols-3 gap-2 text-xs">
               <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
                 <span className="text-[10px] font-semibold text-[#475569]">
-                  + 個人FB (2.0pt)
+                  + 個人FB ({pWeightStr}pt)
                 </span>
                 <input
                   type="number"
@@ -439,7 +614,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
               </label>
               <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
                 <span className="text-[10px] font-semibold text-[#475569]">
-                  + リファーラル (1.5pt)
+                  + リファーラル ({rWeightStr}pt)
                 </span>
                 <input
                   type="number"
@@ -452,7 +627,7 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
               </label>
               <label className="flex flex-col gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2">
                 <span className="text-[10px] font-semibold text-[#475569]">
-                  + 会社SNS・PT (1.0pt)
+                  + 会社SNS・PT ({sWeightStr}pt)
                 </span>
                 <input
                   type="number"

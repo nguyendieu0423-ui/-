@@ -6,6 +6,7 @@ import {
 } from '../data/seedData';
 import type {
   Candidate,
+  KpiEvaluationSettings,
   KpiMonthlyTargetMap,
   WeeklyFollowupRecord,
 } from '../types/crm';
@@ -14,6 +15,66 @@ import { computeWeeklyFollowupScheduleStatus } from './weeklyFollowupHelpers';
 
 export const KPI_PERIOD_TARGET_NAITEI = 430;
 export const KPI_PERIOD_TARGET_POINTS = 150;
+
+export const DEFAULT_KPI_SETTINGS: KpiEvaluationSettings = {
+  personalPoints: 2.0,
+  referralPoints: 1.5,
+  companySnsPtPoints: 1.0,
+  periodTargetPoints: KPI_PERIOD_TARGET_POINTS,
+  periodTargetNaitei: KPI_PERIOD_TARGET_NAITEI,
+};
+
+export function sanitizeKpiEvaluationSettings(
+  raw?: Partial<KpiEvaluationSettings> | null
+): KpiEvaluationSettings {
+  const cleanWeight = (val: unknown, fallback: number): number => {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) return fallback;
+    return Math.min(50, Math.round(num * 100) / 100);
+  };
+  const cleanTarget = (val: unknown, fallback: number, allowDecimal: boolean): number => {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return fallback;
+    return allowDecimal
+      ? Math.min(10000, Math.round(num * 10) / 10)
+      : Math.min(10000, Math.round(num));
+  };
+  return {
+    personalPoints: cleanWeight(raw?.personalPoints, DEFAULT_KPI_SETTINGS.personalPoints),
+    referralPoints: cleanWeight(raw?.referralPoints, DEFAULT_KPI_SETTINGS.referralPoints),
+    companySnsPtPoints: cleanWeight(
+      raw?.companySnsPtPoints,
+      DEFAULT_KPI_SETTINGS.companySnsPtPoints
+    ),
+    periodTargetPoints: cleanTarget(
+      raw?.periodTargetPoints,
+      DEFAULT_KPI_SETTINGS.periodTargetPoints,
+      true
+    ),
+    periodTargetNaitei: cleanTarget(
+      raw?.periodTargetNaitei,
+      DEFAULT_KPI_SETTINGS.periodTargetNaitei,
+      false
+    ),
+  };
+}
+
+export function formatKpiPts(val: number): string {
+  const rounded = Math.round(val * 100) / 100;
+  if (Math.abs(rounded * 10 - Math.round(rounded * 10)) < 1e-6) {
+    return rounded.toFixed(1);
+  }
+  return String(rounded);
+}
+
+export function getChannelWeightPoints(
+  group: KpiChannelGroup,
+  settings: KpiEvaluationSettings = DEFAULT_KPI_SETTINGS
+): number {
+  if (group === 'personal') return settings.personalPoints;
+  if (group === 'referral') return settings.referralPoints;
+  return settings.companySnsPtPoints;
+}
 
 export type KpiChannelGroup = 'personal' | 'referral' | 'company_sns_pt';
 
@@ -92,9 +153,12 @@ export function getKpiChannelGroup(candidate: Candidate): KpiChannelGroup {
   return 'company_sns_pt';
 }
 
-export function getKpiPointsForCandidate(candidate: Candidate): number {
+export function getKpiPointsForCandidate(
+  candidate: Candidate,
+  settings: KpiEvaluationSettings = DEFAULT_KPI_SETTINGS
+): number {
   const group = getKpiChannelGroup(candidate);
-  return KPI_CHANNEL_WEIGHTS[group].pointsPerPerson;
+  return getChannelWeightPoints(group, settings);
 }
 
 export function resolveCandidateNaiteiAcceptedDate(
@@ -157,13 +221,20 @@ export interface KpiSimulatorCombo {
   labelVi: string;
 }
 
-export function buildKpiSimulatorOptions(remainingPoints: number): {
+export function buildKpiSimulatorOptions(
+  remainingPoints: number,
+  rawSettings: KpiEvaluationSettings = DEFAULT_KPI_SETTINGS
+): {
   remainingPoints: number;
   onlyPersonal: number;
   onlyReferral: number;
   onlyCompanySns: number;
   recommendedCombos: KpiSimulatorCombo[];
 } {
+  const settings = sanitizeKpiEvaluationSettings(rawSettings);
+  const wP = settings.personalPoints;
+  const wR = settings.referralPoints;
+  const wS = settings.companySnsPtPoints;
   const gap = Math.max(0, Math.round(remainingPoints * 10) / 10);
   if (gap <= 0) {
     return {
@@ -175,36 +246,38 @@ export function buildKpiSimulatorOptions(remainingPoints: number): {
     };
   }
 
-  const onlyPersonal = Math.ceil(gap / 2.0);
-  const onlyReferral = Math.ceil(gap / 1.5);
-  const onlyCompanySns = Math.ceil(gap / 1.0);
+  const onlyPersonal = wP > 0 ? Math.ceil(gap / wP) : 0;
+  const onlyReferral = wR > 0 ? Math.ceil(gap / wR) : 0;
+  const onlyCompanySns = wS > 0 ? Math.ceil(gap / wS) : 0;
 
   const combos: KpiSimulatorCombo[] = [];
-  const maxP = onlyPersonal;
-  const maxR = onlyReferral;
+  const maxP = Math.min(onlyPersonal, 40);
+  const maxR = Math.min(onlyReferral, 40);
+  const overshootLimit = Math.max(1.5, wP, wR, wS);
 
   for (let p = 0; p <= maxP; p += 1) {
     for (let r = 0; r <= maxR; r += 1) {
-      const ptsFromPR = p * 2.0 + r * 1.5;
-      const left = Math.max(0, Math.round((gap - ptsFromPR) * 10) / 10);
-      const s = left > 0 ? Math.ceil(left / 1.0) : 0;
-      const totalPts = Math.round((ptsFromPR + s * 1.0) * 10) / 10;
+      const ptsFromPR = p * wP + r * wR;
+      const left = Math.max(0, Math.round((gap - ptsFromPR) * 100) / 100);
+      if (left > 0 && wS <= 0) continue;
+      const s = left > 0 && wS > 0 ? Math.ceil(left / wS) : 0;
+      const totalPts = Math.round((ptsFromPR + s * wS) * 10) / 10;
       const totalHeadcount = p + r + s;
-      // Keep lean solutions without excessive over-shoot (> 1.5pt over)
-      if (totalPts >= gap && totalPts - gap <= 1.5 && totalHeadcount > 0) {
+      // Keep lean solutions without excessive over-shoot
+      if (totalPts >= gap && totalPts - gap <= overshootLimit && totalHeadcount > 0) {
         const partsJa: string[] = [];
         const partsVi: string[] = [];
         if (p > 0) {
           partsJa.push(`個人FB ${p}名`);
-          partsVi.push(`${p} 個人FB (2pt)`);
+          partsVi.push(`${p} 個人FB (${formatKpiPts(wP)}pt)`);
         }
         if (r > 0) {
           partsJa.push(`リファーラル ${r}名`);
-          partsVi.push(`${r} リファーラル (1.5pt)`);
+          partsVi.push(`${r} リファーラル (${formatKpiPts(wR)}pt)`);
         }
         if (s > 0) {
           partsJa.push(`会社SNS・PT ${s}名`);
-          partsVi.push(`${s} 会社SNS・PT (1pt)`);
+          partsVi.push(`${s} 会社SNS・PT (${formatKpiPts(wS)}pt)`);
         }
         combos.push({
           personalCount: p,
@@ -267,6 +340,7 @@ export interface RetentionWarningItem {
 export interface MonthlyKpiEvaluationReport {
   monthYm: string;
   monthTarget: number;
+  settings: KpiEvaluationSettings;
   achievedPoints: number;
   achievedCount: number;
   completionPct: number;
@@ -309,6 +383,7 @@ export function evaluateMonthlyKpi(params: {
   weeklyFollowups: WeeklyFollowupRecord[];
   monthYm: string;
   customTargets: KpiMonthlyTargetMap;
+  kpiSettings?: Partial<KpiEvaluationSettings>;
   todayYmd?: string;
 }): MonthlyKpiEvaluationReport {
   const {
@@ -316,9 +391,11 @@ export function evaluateMonthlyKpi(params: {
     weeklyFollowups,
     monthYm,
     customTargets,
+    kpiSettings,
     todayYmd = getJstTodayYmd(),
   } = params;
 
+  const settings = sanitizeKpiEvaluationSettings(kpiSettings);
   const monthTarget = resolveMonthTargetPoints(monthYm, customTargets);
 
   const allAcceptedEntries: KpiCandidateEntry[] = [];
@@ -332,7 +409,7 @@ export function evaluateMonthlyKpi(params: {
     }
     if (!KPI_NAITEI_ACCEPTED_STATUSES.includes(st)) continue;
     const channelGroup = getKpiChannelGroup(c);
-    const points = KPI_CHANNEL_WEIGHTS[channelGroup].pointsPerPerson;
+    const points = getChannelWeightPoints(channelGroup, settings);
     const dateInfo = resolveCandidateNaiteiAcceptedDate(c, todayYmd);
     allAcceptedEntries.push({
       candidate: c,
@@ -358,10 +435,18 @@ export function evaluateMonthlyKpi(params: {
   const completionPct =
     monthTarget > 0 ? Math.round((achievedPoints / monthTarget) * 100) : achievedPoints > 0 ? 100 : 0;
 
-  const periodPointsPct = Math.round((periodTotalPoints / KPI_PERIOD_TARGET_POINTS) * 1000) / 10;
-  const periodHeadcountPct = Math.round((periodTotalCount / KPI_PERIOD_TARGET_NAITEI) * 1000) / 10;
+  const periodPointsPct =
+    settings.periodTargetPoints > 0
+      ? Math.round((periodTotalPoints / settings.periodTargetPoints) * 1000) / 10
+      : 0;
+  const periodHeadcountPct =
+    settings.periodTargetNaitei > 0
+      ? Math.round((periodTotalCount / settings.periodTargetNaitei) * 1000) / 10
+      : 0;
   const monthContributionToPeriodPct =
-    Math.round((achievedPoints / KPI_PERIOD_TARGET_POINTS) * 1000) / 10;
+    settings.periodTargetPoints > 0
+      ? Math.round((achievedPoints / settings.periodTargetPoints) * 1000) / 10
+      : 0;
 
   const channelBreakdown: MonthlyKpiEvaluationReport['channelBreakdown'] = {
     personal: { count: 0, points: 0, shareOfPointsPct: 0 },
@@ -382,7 +467,7 @@ export function evaluateMonthlyKpi(params: {
     });
   }
 
-  const simulator = buildKpiSimulatorOptions(Math.max(0, monthTarget - achievedPoints));
+  const simulator = buildKpiSimulatorOptions(Math.max(0, monthTarget - achievedPoints), settings);
 
   // Funnel breakdown across entire candidate pool: 相談 → 面談予定/済 → 推薦済み → 内定応諾
   let consultationCount = 0;
@@ -548,10 +633,10 @@ export function evaluateMonthlyKpi(params: {
 
   if (completionPct >= 100) {
     goodPointsJa.push(
-      `月間目標 ${monthTarget}pt に対して ${achievedPoints}pt（達成率 ${completionPct}%）を達成し、今期目標150ptへ ${monthContributionToPeriodPct}% 貢献しています。`
+      `月間目標 ${monthTarget}pt に対して ${achievedPoints}pt（達成率 ${completionPct}%）を達成し、今期目標${settings.periodTargetPoints}ptへ ${monthContributionToPeriodPct}% 貢献しています。`
     );
     goodPointsVi.push(
-      `Đã vượt/đạt chỉ tiêu tháng (${achievedPoints}/${monthTarget}pt — ${completionPct}%), đóng góp ${monthContributionToPeriodPct}% vào mục tiêu tổng kỳ 150pt.`
+      `Đã vượt/đạt chỉ tiêu tháng (${achievedPoints}/${monthTarget}pt — ${completionPct}%), đóng góp ${monthContributionToPeriodPct}% vào mục tiêu tổng kỳ ${settings.periodTargetPoints}pt.`
     );
   } else if (completionPct >= 70) {
     goodPointsJa.push(
@@ -580,13 +665,16 @@ export function evaluateMonthlyKpi(params: {
     channelBreakdown.personal.points + channelBreakdown.referral.points;
   const highValuePct =
     achievedPoints > 0 ? Math.round((highValuePoints / achievedPoints) * 100) : 0;
+  const pWeightStr = formatKpiPts(settings.personalPoints);
+  const rWeightStr = formatKpiPts(settings.referralPoints);
+  const sWeightStr = formatKpiPts(settings.companySnsPtPoints);
 
   if (highValuePoints > 0) {
     goodPointsJa.push(
-      `高得点チャネル（個人FB 2.0pt: ${channelBreakdown.personal.count}名 / リファーラル 1.5pt: ${channelBreakdown.referral.count}名）で計 ${highValuePoints}pt（月間獲得ポイントの ${highValuePct}%）を効率よく獲得できています。`
+      `高得点チャネル（個人FB ${pWeightStr}pt: ${channelBreakdown.personal.count}名 / リファーラル ${rWeightStr}pt: ${channelBreakdown.referral.count}名）で計 ${highValuePoints}pt（月間獲得ポイントの ${highValuePct}%）を効率よく獲得できています。`
     );
     goodPointsVi.push(
-      `Khai thác tốt kênh điểm cao: 個人FB (2pt: ${channelBreakdown.personal.count} người) & リファーラル (1.5pt: ${channelBreakdown.referral.count} người), đóng góp ${highValuePoints}pt (${highValuePct}% tổng điểm tháng).`
+      `Khai thác tốt kênh điểm cao: 個人FB (${pWeightStr}pt: ${channelBreakdown.personal.count} người) & リファーラル (${rWeightStr}pt: ${channelBreakdown.referral.count} người), đóng góp ${highValuePoints}pt (${highValuePct}% tổng điểm tháng).`
     );
   } else {
     const personalPipeline = candidates.filter(
@@ -596,20 +684,20 @@ export function evaluateMonthlyKpi(params: {
         !PROPOSED_FAILED_STATUSES.includes(c.progressStatus || '')
     ).length;
     goodPointsJa.push(
-      `個人FB（2.0pt）ルートに現在 ${personalPipeline}名の有効候補者がおり、今後の高効率ポイント源として活用可能です。`
+      `個人FB（${pWeightStr}pt）ルートに現在 ${personalPipeline}名の有効候補者がおり、今後の高効率ポイント源として活用可能です。`
     );
     goodPointsVi.push(
-      `Nguồn FB cá nhân (hệ số 2.0pt) đang có ${personalPipeline} ứng viên hoạt động, là đòn bẩy tốt để bứt tốc điểm KPI.`
+      `Nguồn FB cá nhân (hệ số ${pWeightStr}pt) đang có ${personalPipeline} ứng viên hoạt động, là đòn bẩy tốt để bứt tốc điểm KPI.`
     );
   }
 
   // Improvement suggestions
   if (simulator.remainingPoints > 0) {
     improvementPointsJa.push(
-      `目標 ${monthTarget}pt 達成まであと ${simulator.remainingPoints}pt 不足しています。高単価の「個人FB（2.0pt × ${simulator.onlyPersonal}名）」または「リファーラル（1.5pt × ${simulator.onlyReferral}名）」を優先推薦すると最短で達成できます。`
+      `目標 ${monthTarget}pt 達成まであと ${simulator.remainingPoints}pt 不足しています。高単価の「個人FB（${pWeightStr}pt × ${simulator.onlyPersonal}名）」または「リファーラル（${rWeightStr}pt × ${simulator.onlyReferral}名）」を優先推薦すると最短で達成できます。`
     );
     improvementPointsVi.push(
-      `Còn thiếu ${simulator.remainingPoints}pt để đạt KPI tháng ${monthTarget}pt. Nên ưu tiên chốt các bạn nguồn 個人FB (2.0pt — cần ${simulator.onlyPersonal} người) hoặc リファーラル (1.5pt — cần ${simulator.onlyReferral} người) để về đích nhanh nhất.`
+      `Còn thiếu ${simulator.remainingPoints}pt để đạt KPI tháng ${monthTarget}pt. Nên ưu tiên chốt các bạn nguồn 個人FB (${pWeightStr}pt — cần ${simulator.onlyPersonal} người) hoặc リファーラル (${rWeightStr}pt — cần ${simulator.onlyReferral} người) để về đích nhanh nhất.`
     );
   }
 
@@ -645,6 +733,7 @@ export function evaluateMonthlyKpi(params: {
   return {
     monthYm,
     monthTarget,
+    settings,
     achievedPoints,
     achievedCount,
     completionPct,
@@ -671,6 +760,11 @@ export function buildMonthlyKpiReportCopyText(
   report: MonthlyKpiEvaluationReport,
   lang: 'vi' | 'jp' = 'vi'
 ): string {
+  const s = report.settings || DEFAULT_KPI_SETTINGS;
+  const pWeight = formatKpiPts(s.personalPoints);
+  const rWeight = formatKpiPts(s.referralPoints);
+  const sWeight = formatKpiPts(s.companySnsPtPoints);
+
   const lines: string[] = [];
   if (lang === 'jp') {
     lines.push(`【月別KPI実績・パフォーマンス評価レポート (${report.monthYm})】`);
@@ -678,18 +772,18 @@ export function buildMonthlyKpiReportCopyText(
       `■ 月間実績：${report.achievedPoints}pt / 目標 ${report.monthTarget}pt（達成率 ${report.completionPct}% · ${report.achievedCount}名）`
     );
     lines.push(
-      `■ 通期進捗（150pt / 430名目標）：累計 ${report.periodTotalPoints}pt (${report.periodPointsPct}%) · ${report.periodTotalCount}名 (${report.periodHeadcountPct}%) / 今月貢献 ${report.monthContributionToPeriodPct}%`
+      `■ 通期進捗（${s.periodTargetPoints}pt / ${s.periodTargetNaitei}名目標）：累計 ${report.periodTotalPoints}pt (${report.periodPointsPct}%) · ${report.periodTotalCount}名 (${report.periodHeadcountPct}%) / 今月貢献 ${report.monthContributionToPeriodPct}%`
     );
     lines.push('');
     lines.push('■ チャネル別内訳');
     lines.push(
-      `・個人FB (2.0pt): ${report.channelBreakdown.personal.count}名 = ${report.channelBreakdown.personal.points}pt`
+      `・個人FB (${pWeight}pt): ${report.channelBreakdown.personal.count}名 = ${report.channelBreakdown.personal.points}pt`
     );
     lines.push(
-      `・リファーラル (1.5pt): ${report.channelBreakdown.referral.count}名 = ${report.channelBreakdown.referral.points}pt`
+      `・リファーラル (${rWeight}pt): ${report.channelBreakdown.referral.count}名 = ${report.channelBreakdown.referral.points}pt`
     );
     lines.push(
-      `・会社SNS・PT (1.0pt): ${report.channelBreakdown.company_sns_pt.count}名 = ${report.channelBreakdown.company_sns_pt.points}pt`
+      `・会社SNS・PT (${sWeight}pt): ${report.channelBreakdown.company_sns_pt.count}名 = ${report.channelBreakdown.company_sns_pt.points}pt`
     );
     if (report.simulator.remainingPoints > 0) {
       lines.push('');
@@ -713,18 +807,18 @@ export function buildMonthlyKpiReportCopyText(
       `■ Kết quả tháng: ${report.achievedPoints}pt / Mục tiêu ${report.monthTarget}pt (Đạt ${report.completionPct}% · ${report.achievedCount} ứng viên)`
     );
     lines.push(
-      `■ Lũy kế toàn kỳ (150pt / 430 người): ${report.periodTotalPoints}pt (${report.periodPointsPct}%) · ${report.periodTotalCount} người (${report.periodHeadcountPct}%) · Tháng này đóng góp ${report.monthContributionToPeriodPct}%`
+      `■ Lũy kế toàn kỳ (${s.periodTargetPoints}pt / ${s.periodTargetNaitei} người): ${report.periodTotalPoints}pt (${report.periodPointsPct}%) · ${report.periodTotalCount} người (${report.periodHeadcountPct}%) · Tháng này đóng góp ${report.monthContributionToPeriodPct}%`
     );
     lines.push('');
     lines.push('■ Điểm theo kênh nguồn');
     lines.push(
-      `・個人FB (2.0pt): ${report.channelBreakdown.personal.count} người = ${report.channelBreakdown.personal.points}pt`
+      `・個人FB (${pWeight}pt): ${report.channelBreakdown.personal.count} người = ${report.channelBreakdown.personal.points}pt`
     );
     lines.push(
-      `・リファーラル (1.5pt): ${report.channelBreakdown.referral.count} người = ${report.channelBreakdown.referral.points}pt`
+      `・リファーラル (${rWeight}pt): ${report.channelBreakdown.referral.count} người = ${report.channelBreakdown.referral.points}pt`
     );
     lines.push(
-      `・会社SNS・PT (1.0pt): ${report.channelBreakdown.company_sns_pt.count} người = ${report.channelBreakdown.company_sns_pt.points}pt`
+      `・会社SNS・PT (${sWeight}pt): ${report.channelBreakdown.company_sns_pt.count} người = ${report.channelBreakdown.company_sns_pt.points}pt`
     );
     if (report.simulator.remainingPoints > 0) {
       lines.push('');
