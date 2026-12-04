@@ -42,6 +42,12 @@ import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
 import { MonthlyKpiPanel } from './components/MonthlyKpiPanel';
+import {
+  IndustryMomComparisonChart,
+  SourceAndNationalityDonuts,
+  SupplyDemandComparisonChart,
+  type DonutSlice,
+} from './components/ReportVisualCharts';
 import { ReplyPersonalityModal } from './components/ReplyPersonalityModal';
 import {
   buildMonthlyKpiReportCopyText,
@@ -11370,6 +11376,68 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       </div>
                     </div>
 
+                    {/* Side-by-Side SVG Donut Charts: Channel Share & Nationality Share */}
+                    {(() => {
+                      const channelColorMap: Record<string, string> = {
+                        personal: '#16A34A',
+                        company: '#0284C7',
+                        school: '#6366F1',
+                        ptChannel: '#A855F7',
+                        line: '#10B981',
+                        other: '#F59E0B',
+                      };
+                      const channelDonutSlices: DonutSlice[] = channelBreakdown
+                        .filter((ch) => ch.count > 0)
+                        .sort((a, b) => b.count - a.count)
+                        .map((ch) => ({
+                          label: ch.label,
+                          count: ch.count,
+                          pct: ch.pct,
+                          color: channelColorMap[ch.targetTab] || '#64748B',
+                        }));
+
+                      const topNamedNats = nationalityChartRows
+                        .filter(
+                          (r) =>
+                            r.nat !== 'その他' &&
+                            r.nat !== '国籍不明' &&
+                            r.nat !== t.cardLabels.unset
+                        )
+                        .slice(0, 3);
+                      const topNatSet = new Set(topNamedNats.map((r) => r.nat));
+                      const otherNatCount = nationalityChartRows
+                        .filter((r) => !topNatSet.has(r.nat))
+                        .reduce((acc, r) => acc + r.count, 0);
+                      const natColors = ['#16A34A', '#0284C7', '#F59E0B'];
+                      const nationalityDonutSlices: DonutSlice[] = [
+                        ...topNamedNats.map((r, idx) => ({
+                          label: r.nat,
+                          count: r.count,
+                          pct: r.pct,
+                          color: natColors[idx % natColors.length],
+                        })),
+                        ...(otherNatCount > 0
+                          ? [
+                              {
+                                label: uiLang === 'jp' ? 'その他' : 'その他 (Khác)',
+                                count: otherNatCount,
+                                pct: Math.round((otherNatCount / totalPeopleCount) * 100),
+                                color: '#94A3B8',
+                              },
+                            ]
+                          : []),
+                      ];
+
+                      return (
+                        <SourceAndNationalityDonuts
+                          channelSlices={channelDonutSlices}
+                          nationalitySlices={nationalityDonutSlices}
+                          totalCandidates={allPeopleCombined.length}
+                          uiLang={uiLang}
+                        />
+                      );
+                    })()}
+
                     {/* Tier-2: Left (Pipeline & Monthly) / Right (6-Channel Table & Nationality) */}
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       {/* Left: 6-step Pipeline + Monthly Naitei */}
@@ -11820,6 +11888,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </span>
                       </div>
 
+                      {/* Grouped Dual-Bar SVG Chart: Prev Month vs Current Month by Industry */}
+                      <IndustryMomComparisonChart
+                        industryTrends={candidateTrends.industryTrends}
+                        currentMonthYm={candidateTrends.currentMonthYm}
+                        prevMonthYm={candidateTrends.prevMonthYm}
+                        uiLang={uiLang}
+                      />
+
                       {/* Industry & Area MoM Trend Grid */}
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                         <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
@@ -11952,6 +12028,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           </div>
                         </div>
                       </div>
+
+                      {/* Visual Supply vs Demand Dual-Bar Chart */}
+                      <SupplyDemandComparisonChart
+                        gaps={candidateTrends.supplyDemandGaps}
+                        uiLang={uiLang}
+                      />
 
                       {/* Supply vs Demand Gap & 3 Proposals */}
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

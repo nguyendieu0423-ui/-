@@ -29,6 +29,7 @@ import {
   KPI_CHANNEL_WEIGHTS,
   type KpiChannelGroup,
 } from '../utils/kpiEvaluationHelpers';
+import { RecruitmentFunnelChart } from './ReportVisualCharts';
 
 interface MonthlyKpiPanelProps {
   uiLang: UiLang;
@@ -704,6 +705,9 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* VISUAL FUNNEL CHART (4-STAGE PIPELINE CONVERSION) */}
+      <RecruitmentFunnelChart steps={report.funnelSteps} uiLang={uiLang} />
 
       {/* ROW 3: MONTH NAITEI ENTRIES (WITH INLINE 内定応諾日 EDITOR) & RETENTION ALERTS */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

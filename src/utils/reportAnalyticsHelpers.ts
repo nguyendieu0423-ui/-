@@ -132,6 +132,7 @@ function normalizeTrendIndustry(raw?: string): string[] {
     else if (/宿泊|ホテル|旅館|khách sạn/i.test(t)) mapped.push('宿泊');
     else if (/飲食料品|食品製造|弁当|惣菜|chế biến thực phẩm/i.test(t)) mapped.push('食品製造');
     else if (/ビルクリーニング|清掃|vệ sinh/i.test(t)) mapped.push('ビルクリーニング');
+    else if (/物流|倉庫|梱包|仕分け/i.test(t)) mapped.push('物流倉庫');
     else if (/自動車運送|ドライバー|トラック|タクシー|lái xe|vận tải/i.test(t)) mapped.push('自動車運送');
     else if (t) mapped.push(t);
   }
