@@ -6,6 +6,8 @@ import {
   Brain,
   Calendar,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   ClipboardPaste,
   Copy,
   CreditCard,
@@ -100,6 +102,7 @@ import type {
   PtPartner,
   RegisteredSupportOrgMaster,
   ReplyScenario,
+  ResignationExitDocKey,
   ResignationRecord,
   RirekishoDraft,
   SavedRirekishoRecord,
@@ -215,6 +218,7 @@ import {
   mergeResignationWithGasProtection,
   normalizeAndAutoComputeResignationDates,
   normalizeResignationNationality,
+  RESIGNATION_EXIT_DOC_ITEMS,
 } from './utils/resignationHelpers';
 import {
   applyManualProtectionOnContractChangeSave,
@@ -497,6 +501,17 @@ export default function App() {
   const [kpiSettings, setKpiSettings] = useState<KpiEvaluationSettings>(() =>
     readFallbackKpiSettings()
   );
+  const [dailyFocusOpenGroups, setDailyFocusOpenGroups] = useState<{
+    urgent: boolean;
+    visa_mendan: boolean;
+    eigyo_followup: boolean;
+    exit_docs: boolean;
+  }>({
+    urgent: true,
+    visa_mendan: true,
+    eigyo_followup: true,
+    exit_docs: true,
+  });
   const [reportViewMode, setReportViewMode] = useState<'all' | 'kpi' | 'analytics'>('all');
   const [replyDiagCandidate, setReplyDiagCandidate] = useState<{
     person: Candidate;
@@ -4759,10 +4774,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             mendan.isOverdue
               ? uiLang === 'jp'
                 ? `🗓️ [定期面談超過 ${Math.abs(mendan.daysUntilNext ?? 0)}日] ${rec.fullName}`
-                : `🗓️ [Quá hạn mặt định kỳ ${Math.abs(mendan.daysUntilNext ?? 0)} ngày] ${rec.fullName}`
+                : `🗓️ [Quá hạn Mendan định kỳ ${Math.abs(mendan.daysUntilNext ?? 0)} ngày] ${rec.fullName}`
               : uiLang === 'jp'
               ? `🗓️ [定期面談 残${mendan.daysUntilNext ?? 0}日] ${rec.fullName}`
-              : `🗓️ [Mặt định kỳ còn ${mendan.daysUntilNext ?? 0} ngày] ${rec.fullName}`,
+              : `🗓️ [Mendan định kỳ còn ${mendan.daysUntilNext ?? 0} ngày] ${rec.fullName}`,
           subtitle: `${rec.companyName || '-'} · ${
             uiLang === 'jp' ? '次回予定' : 'Dự kiến'
           }: ${mendan.nextMendanDate || '-'}`,
@@ -4798,7 +4813,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       }
     });
 
-    return items.slice(0, 24);
+    return items;
   }, [
     allPeopleCombined,
     resignations,
@@ -4814,12 +4829,117 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     uiLang,
   ]);
 
+  const dailyFocusGroups = useMemo(() => {
+    const urgentItems: DailyFocusItem[] = [];
+    const visaMendanItems: DailyFocusItem[] = [];
+    const eigyoFollowupItems: DailyFocusItem[] = [];
+    const exitDocsItems: DailyFocusItem[] = [];
+
+    dailyFocusItems.forEach((item) => {
+      if (item.category === 'resignation_exit_docs') {
+        exitDocsItems.push(item);
+      } else if (
+        item.category === 'eigyo_proposal_followup' ||
+        item.category === 'stale_proposed' ||
+        item.category === 'uncontacted'
+      ) {
+        eigyoFollowupItems.push(item);
+      } else if (
+        item.category === 'weekly_mendan' ||
+        (item.category === 'visa_expiry' && item.urgency !== 'critical')
+      ) {
+        visaMendanItems.push(item);
+      } else {
+        urgentItems.push(item);
+      }
+    });
+
+    return [
+      {
+        id: 'urgent' as const,
+        label:
+          uiLang === 'jp'
+            ? '🚨 緊急・本日対応（退職日未確定・本日面談・期限30日以内）'
+            : '🚨 Khẩn · Xử lý hôm nay（Chưa chốt ngày nghỉ · Mendan · ≤30 ngày）',
+        headerClass: 'border-rose-200 bg-rose-50/70 text-rose-900',
+        badgeClass: 'bg-rose-100 text-rose-800',
+        items: urgentItems,
+      },
+      {
+        id: 'visa_mendan' as const,
+        label:
+          uiLang === 'jp'
+            ? '🛂 ビザ更新・定期面談（3ヶ月周期）予定'
+            : '🛂 Gia hạn Visa · Lịch Mendan định kỳ（Chu kỳ 3 tháng）',
+        headerClass: 'border-indigo-200 bg-indigo-50/70 text-indigo-900',
+        badgeClass: 'bg-indigo-100 text-indigo-800',
+        items: visaMendanItems,
+      },
+      {
+        id: 'eigyo_followup' as const,
+        label:
+          uiLang === 'jp'
+            ? '💬 営業進捗確認・週次フォロー'
+            : '💬 Hỏi tiến độ Eigyo · Follow tuần',
+        headerClass: 'border-sky-200 bg-sky-50/70 text-sky-900',
+        badgeClass: 'bg-sky-100 text-sky-800',
+        items: eigyoFollowupItems,
+      },
+      {
+        id: 'exit_docs' as const,
+        label:
+          uiLang === 'jp'
+            ? '📄 退職後4書類回収チェック'
+            : '📄 Kiểm tra thu 4 giấy tờ sau nghỉ việc',
+        headerClass: 'border-amber-200 bg-amber-50/70 text-amber-900',
+        badgeClass: 'bg-amber-100 text-amber-800',
+        items: exitDocsItems,
+      },
+    ];
+  }, [dailyFocusItems, uiLang]);
+
   const toggleDailyFocusItem = useCallback((id: string) => {
     setDailyFocusCompleted((prev) => ({
       ...prev,
       [id]: !prev[id],
     }));
   }, []);
+
+  const handleCompleteAllResignationExitDocs = useCallback(
+    (resignationId: string) => {
+      const allChecked: Partial<Record<ResignationExitDocKey, boolean>> = {};
+      RESIGNATION_EXIT_DOC_ITEMS.forEach((doc) => {
+        allChecked[doc.key] = true;
+      });
+      const nowIso = new Date().toISOString();
+      let targetDisplayName = '';
+      setResignations((prev) =>
+        prev.map((rec) => {
+          if (rec.id !== resignationId) return rec;
+          targetDisplayName = getResignationDisplayName(rec, uiLang);
+          return applyManualProtectionOnResignationSave(rec, {
+            ...rec,
+            exitDocsChecklist: {
+              ...(rec.exitDocsChecklist || {}),
+              ...allChecked,
+            },
+            gasProtected: true,
+            updatedAt: nowIso,
+          });
+        })
+      );
+      setDailyFocusCompleted((prev) => ({
+        ...prev,
+        [`focus_exitdocs_${resignationId}`]: true,
+      }));
+      showToast(
+        uiLang === 'jp'
+          ? `✅ 退職後4書類をすべて回収完了にしました（GAS上書き保護ON）${targetDisplayName ? `: ${targetDisplayName}` : ''}`
+          : `✅ Đã đánh dấu thu đủ 4 giấy tờ sau nghỉ việc (bật bảo vệ GAS)${targetDisplayName ? `: ${targetDisplayName}` : ''}`
+      );
+    },
+    [showToast, uiLang]
+  );
 
   const activeTabCandidates = useMemo(() => {
     if (activeTab === 'personal') return personalCandidates;
@@ -7654,9 +7774,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <button
                     type="button"
                     onClick={() => handleQuickClearContactBadge(person, isSchool)}
+                    title={
+                      uiLang === 'jp'
+                        ? '連絡済に更新・不通解除 / Đánh dấu Đã liên lạc'
+                        : 'Đánh dấu Đã liên lạc & xóa cảnh báo không phản hồi'
+                    }
                     className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    💬 {uiLang === 'jp' ? '連絡済 (📵解除)' : 'Đã liên hệ'}
+                    💬 {uiLang === 'jp' ? '連絡済 (📵解除)' : 'Đã liên lạc'}
                   </button>
                   <button
                     type="button"
@@ -7677,6 +7802,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               <button
                 type="button"
                 onClick={() => handleTransferCandidateToWeeklyFollowup(person, isSchool)}
+                title={
+                  uiLang === 'jp'
+                    ? '支援中特定技能一覧へ移行 / Chuyển sang đang shien'
+                    : 'Chuyển sang danh sách Tokutei đang shien'
+                }
                 className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                   person.movedToWeeklyFollowupId
                     ? 'border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100'
@@ -7689,7 +7819,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     : '✅ Đang shien (Đồng bộ lại)'
                   : uiLang === 'jp'
                   ? '🚀 支援中リストへ移行'
-                  : '🚀 Chuyển sang DS đang shien'}
+                  : '🚀 Chuyển sang đang shien'}
               </button>
             )}
 
@@ -7699,9 +7829,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               <button
                 type="button"
                 onClick={() => openEigyoFollowUpModal(person)}
+                title={
+                  uiLang === 'jp'
+                    ? '営業確認メッセージ作成 / Hỏi tiến độ Eigyo'
+                    : 'Soạn tin nhắn hỏi tiến độ Eigyo'
+                }
                 className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Nhắn hỏi Eigyo'}
+                {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Hỏi tiến độ Eigyo'}
               </button>
             )}
 
@@ -9519,26 +9654,28 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                               <td className="px-3 py-2.5 align-top font-mono text-[11px] tabular-nums">
                                 <div className="font-medium text-[#0F172A]">{nextDateDisplay}</div>
-                                {(isActualProposedRecord(person) ||
-                                  activeTab === 'proposed' ||
-                                  Boolean(person.proposalDate)) && (
-                                  <div className="mt-1 flex items-center gap-1 text-[10px] text-[#475569]">
-                                    <span title={t.proposalDateLabel}>📤</span>
-                                    <input
-                                      type="date"
-                                      aria-label={t.proposalDateLabel}
-                                      value={person.proposalDate || ''}
-                                      onChange={(e) =>
-                                        handleQuickUpdateProposalDate(
-                                          person.id,
-                                          isSchool,
-                                          e.target.value
-                                        )
-                                      }
-                                      className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1 py-0.5 font-mono text-[10px] text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
-                                    />
-                                  </div>
-                                )}
+                                {!isJitai &&
+                                  !isFailed &&
+                                  (isActualProposedRecord(person) ||
+                                    activeTab === 'proposed' ||
+                                    Boolean(person.proposalDate)) && (
+                                    <div className="mt-1 flex items-center gap-1 text-[10px] text-[#475569]">
+                                      <span title={t.proposalDateLabel}>📤</span>
+                                      <input
+                                        type="date"
+                                        aria-label={t.proposalDateLabel}
+                                        value={person.proposalDate || ''}
+                                        onChange={(e) =>
+                                          handleQuickUpdateProposalDate(
+                                            person.id,
+                                            isSchool,
+                                            e.target.value
+                                          )
+                                        }
+                                        className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1 py-0.5 font-mono text-[10px] text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                                      />
+                                    </div>
+                                  )}
                                 {person.visaExpiry && (
                                   <div className="mt-0.5 text-[10px] text-rose-700">
                                     Visa: {person.visaExpiry}
@@ -9561,12 +9698,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         onClick={() => openEigyoFollowUpModal(person)}
                                         title={
                                           uiLang === 'jp'
-                                            ? '営業確認メッセージをプレビュー・編集してコピー'
+                                            ? '営業確認メッセージをプレビュー・編集してコピー（Hỏi tiến độ Eigyo）'
                                             : 'Xem trước & chỉnh sửa tin nhắn hỏi tiến độ Eigyo'
                                         }
                                         className="rounded border border-sky-300 bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
                                       >
-                                        {uiLang === 'jp' ? '📋 営業確認' : '📋 Eigyo'}
+                                        {uiLang === 'jp' ? '📋 営業確認' : '📋 Hỏi tiến độ Eigyo'}
                                       </button>
                                     )}
                                     {isNaitei && (
@@ -9575,7 +9712,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         onClick={() => handleTransferCandidateToWeeklyFollowup(person, isSchool)}
                                         title={
                                           uiLang === 'jp'
-                                            ? '支援中特定技能一覧へコピー・移行'
+                                            ? '支援中特定技能一覧へコピー・移行（Chuyển sang đang shien）'
                                             : 'Chuyển sang danh sách Tokutei đang shien'
                                         }
                                         className={`rounded border px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
@@ -9590,7 +9727,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             : '✅ Đang shien'
                                           : uiLang === 'jp'
                                           ? '🚀 支援中リストへ移行'
-                                          : '🚀 Sang đang shien'}
+                                          : '🚀 Chuyển sang đang shien'}
                                       </button>
                                     )}
                                     {(person.contactAttemptCount || 0) > 0 && (
@@ -9599,12 +9736,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         onClick={() => handleQuickClearContactBadge(person, isSchool)}
                                         title={
                                           uiLang === 'jp'
-                                            ? '1クリックで連絡済みに更新し、不通バッジを解除'
-                                            : 'Đánh dấu Đã liên hệ hôm nay & xóa cảnh báo 📵'
+                                            ? '1クリックで連絡済みに更新し、不通バッジを解除（Đã liên lạc）'
+                                            : 'Đánh dấu Đã liên lạc hôm nay & xóa cảnh báo 📵'
                                         }
                                         className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
                                       >
-                                        💬 {uiLang === 'jp' ? '連絡済' : 'Đã LL'}
+                                        💬 {uiLang === 'jp' ? '連絡済' : 'Đã liên lạc'}
                                       </button>
                                     )}
                                     {(person.contactAttemptCount || 0) >= 3 &&
@@ -12354,9 +12491,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
             )}
 
-            {/* Daily Focus Checklist */}
+            {/* Daily Focus Checklist (4 Collapsible Accordion Groups) */}
             <div className="mb-4 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
                 <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
                   {t.dailyFocusTitle}
                 </span>
@@ -12368,90 +12505,168 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               {dailyFocusItems.length === 0 ? (
                 <p className="text-xs text-[#64748B]">{t.dailyFocusEmpty}</p>
               ) : (
-                <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
-                  {dailyFocusItems.map((item) => {
-                    const checked = Boolean(dailyFocusCompleted[item.id]);
+                <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+                  {dailyFocusGroups.map((group) => {
+                    const isOpen = dailyFocusOpenGroups[group.id];
+                    const doneCount = group.items.filter((i) => dailyFocusCompleted[i.id]).length;
                     return (
                       <div
-                        key={item.id}
-                        className={`flex items-start gap-2 rounded border px-2.5 py-2 text-xs transition-colors ${
-                          checked
-                            ? 'border-[#E2E8F0] bg-white/60 opacity-60'
-                            : item.urgency === 'critical'
-                            ? 'border-rose-200 bg-rose-50/70'
-                            : 'border-[#E2E8F0] bg-white'
-                        }`}
+                        key={group.id}
+                        className="overflow-hidden rounded-md border border-[#E2E8F0] bg-white"
                       >
                         <button
                           type="button"
-                          onClick={() => toggleDailyFocusItem(item.id)}
-                          aria-label={item.title}
-                          className="mt-0.5 shrink-0 text-[#16A34A] cursor-pointer"
+                          onClick={() =>
+                            setDailyFocusOpenGroups((prev) => ({
+                              ...prev,
+                              [group.id]: !prev[group.id],
+                            }))
+                          }
+                          className={`flex w-full items-center justify-between gap-2 border-b px-2.5 py-2 text-left text-[11px] font-bold transition-colors cursor-pointer ${
+                            isOpen ? group.headerClass : 'border-transparent bg-white text-[#334155] hover:bg-[#F8FAFC]'
+                          }`}
                         >
-                          {checked ? (
-                            <CheckSquare className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <Square className="h-4 w-4 text-[#94A3B8]" aria-hidden="true" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab(item.targetTab);
-                            if (item.category === 'visa_submission') {
-                              setProposedStageFilter('naitei');
-                            } else if (
-                              item.category === 'eigyo_proposal_followup' ||
-                              item.category === 'stale_proposed'
-                            ) {
-                              setProposedStageFilter('in_progress');
-                            }
-                            if (
-                              item.entityId &&
-                              item.category !== 'resignation' &&
-                              item.category !== 'resignation_unconfirmed' &&
-                              item.category !== 'resignation_exit_docs' &&
-                              item.category !== 'contract_change' &&
-                              item.category !== 'contract_change_unconfirmed' &&
-                              item.category !== 'self_support_3_3' &&
-                              item.category !== 'weekly_mendan'
-                            ) {
-                              setDrawerCandidateId(item.entityId);
-                            }
-                          }}
-                          className="min-w-0 flex-1 text-left cursor-pointer"
-                        >
-                          <div
-                            className={`font-semibold ${
-                              checked
-                                ? 'line-through text-[#94A3B8]'
-                                : 'text-[#0F172A] hover:text-emerald-700'
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="leading-snug">{group.label}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                              group.items.length === 0
+                                ? 'bg-slate-100 text-slate-400'
+                                : group.badgeClass
                             }`}
                           >
-                            {item.title}
-                          </div>
-                          <div className="truncate text-[10px] text-[#64748B]">
-                            {item.subtitle}
-                          </div>
+                            {doneCount}/{group.items.length}
+                          </span>
                         </button>
-                        {(item.category === 'eigyo_proposal_followup' ||
-                          item.category === 'stale_proposed') &&
-                          item.entityId && (() => {
-                            const targetPerson = allPeopleCombined.find((p) => p.id === item.entityId);
-                            if (!targetPerson) return null;
-                            return (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openEigyoFollowUpModal(targetPerson);
-                                }}
-                                className="shrink-0 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 cursor-pointer"
-                              >
-                                {uiLang === 'jp' ? '📋 営業確認' : '📋 Hỏi Eigyo'}
-                              </button>
-                            );
-                          })()}
+
+                        {isOpen && (
+                          <div className="space-y-1.5 p-2">
+                            {group.items.length === 0 ? (
+                              <div className="py-1 text-center text-[11px] text-[#94A3B8]">
+                                {uiLang === 'jp' ? '該当タスクなし' : 'Không có việc cần xử lý'}
+                              </div>
+                            ) : (
+                              group.items.map((item) => {
+                                const checked = Boolean(dailyFocusCompleted[item.id]);
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className={`flex flex-wrap items-start gap-2 rounded border px-2.5 py-2 text-xs transition-colors ${
+                                      checked
+                                        ? 'border-[#E2E8F0] bg-white/60 opacity-60'
+                                        : item.urgency === 'critical'
+                                        ? 'border-rose-200 bg-rose-50/70'
+                                        : 'border-[#E2E8F0] bg-white'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleDailyFocusItem(item.id)}
+                                      aria-label={item.title}
+                                      className="mt-0.5 shrink-0 text-[#16A34A] cursor-pointer"
+                                    >
+                                      {checked ? (
+                                        <CheckSquare className="h-4 w-4" aria-hidden="true" />
+                                      ) : (
+                                        <Square className="h-4 w-4 text-[#94A3B8]" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveTab(item.targetTab);
+                                        if (item.category === 'visa_submission') {
+                                          setProposedStageFilter('naitei');
+                                        } else if (
+                                          item.category === 'eigyo_proposal_followup' ||
+                                          item.category === 'stale_proposed'
+                                        ) {
+                                          setProposedStageFilter('in_progress');
+                                        }
+                                        if (
+                                          item.entityId &&
+                                          item.category !== 'resignation' &&
+                                          item.category !== 'resignation_unconfirmed' &&
+                                          item.category !== 'resignation_exit_docs' &&
+                                          item.category !== 'contract_change' &&
+                                          item.category !== 'contract_change_unconfirmed' &&
+                                          item.category !== 'self_support_3_3' &&
+                                          item.category !== 'weekly_mendan'
+                                        ) {
+                                          setDrawerCandidateId(item.entityId);
+                                        }
+                                      }}
+                                      className="min-w-0 flex-1 text-left cursor-pointer"
+                                    >
+                                      <div
+                                        className={`font-semibold leading-snug ${
+                                          checked
+                                            ? 'line-through text-[#94A3B8]'
+                                            : 'text-[#0F172A] hover:text-emerald-700'
+                                        }`}
+                                      >
+                                        {item.title}
+                                      </div>
+                                      <div className="truncate text-[10px] text-[#64748B]">
+                                        {item.subtitle}
+                                      </div>
+                                    </button>
+                                    {(item.category === 'eigyo_proposal_followup' ||
+                                      item.category === 'stale_proposed') &&
+                                      item.entityId && (() => {
+                                        const targetPerson = allPeopleCombined.find(
+                                          (p) => p.id === item.entityId
+                                        );
+                                        if (!targetPerson) return null;
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openEigyoFollowUpModal(targetPerson);
+                                            }}
+                                            title={
+                                              uiLang === 'jp'
+                                                ? '営業確認メッセージ作成 / Hỏi tiến độ Eigyo'
+                                                : 'Mở khung soạn tin hỏi tiến độ Eigyo'
+                                            }
+                                            className="shrink-0 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                          >
+                                            {uiLang === 'jp'
+                                              ? '📋 営業確認'
+                                              : '📋 Hỏi tiến độ Eigyo'}
+                                          </button>
+                                        );
+                                      })()}
+                                    {item.category === 'resignation_exit_docs' && item.entityId && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleCompleteAllResignationExitDocs(item.entityId!);
+                                        }}
+                                        title={
+                                          uiLang === 'jp'
+                                            ? '1クリックで退職後4書類をすべて回収済みにする'
+                                            : '1-click đánh dấu đã thu đủ 4 giấy tờ sau nghỉ việc'
+                                        }
+                                        className="shrink-0 rounded border border-emerald-400 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                                      >
+                                        ✅ 4書類完了
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

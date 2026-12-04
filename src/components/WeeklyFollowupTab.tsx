@@ -1109,7 +1109,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     onNotify(
       isJp
         ? `🗓️ ${rec.fullName}: 本日の定期面談を記録しました（次回予定: ${updated.nextMendanDate}）`
-        : `🗓️ ${rec.fullName}: Đã hoàn tất mặt định kỳ hôm nay (Lịch kế tiếp: ${updated.nextMendanDate})`,
+        : `🗓️ ${rec.fullName}: Đã hoàn tất Mendan định kỳ hôm nay (Lịch kế tiếp: ${updated.nextMendanDate})`,
       'success'
     );
   };
@@ -1260,7 +1260,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             <p className="mt-1 text-xs text-[#64748B]">
               {isJp
                 ? '週次チェックイン（年末調整含む5トピック）・在留資格手続き種別・3ヶ月定期面談の次回予測を一画面で管理。'
-                : 'Quản lý khép kín hỏi thăm hàng tuần (5 chủ đề gồm Nenmatsu Chosei), phân loại thủ tục Visa & mặt định kỳ 3 tháng.'}
+                : 'Quản lý khép kín hỏi thăm hàng tuần (5 chủ đề gồm Nenmatsu Chosei), phân loại thủ tục Visa & Mendan định kỳ 3 tháng.'}
             </p>
           </div>
 
@@ -1700,7 +1700,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           >
             {isJp
               ? `🗓️ 定期面談要対応 (${summaryStats.mendanDueCount})`
-              : `🗓️ Cần mặt định kỳ 3T (${summaryStats.mendanDueCount})`}
+              : `🗓️ Cần Mendan định kỳ 3T (${summaryStats.mendanDueCount})`}
           </button>
         </div>
 
@@ -2466,7 +2466,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[11px] font-bold text-[#334155] whitespace-nowrap shrink-0">
-                        {isJp ? '🗓️ 定期面談:' : '🗓️ Mặt định kỳ (3 tháng):'}
+                        {isJp ? '🗓️ 定期面談:' : '🗓️ Mendan định kỳ (3 tháng):'}
                       </span>
                       <span
                         className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${
@@ -2502,7 +2502,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <select
-                        aria-label={isJp ? '面談方法' : 'Hình thức mặt định kỳ'}
+                        aria-label={isJp ? '面談方法' : 'Hình thức Mendan định kỳ'}
                         value={mendanMethodDrafts[record.id] || record.lastMendanMethod || 'オンライン'}
                         onChange={(e) =>
                           setMendanMethodDrafts((prev) => ({
@@ -2532,9 +2532,14 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       <button
                         type="button"
                         onClick={() => handleCompletePeriodicMendan(record)}
+                        title={
+                          isJp
+                            ? '本日定期面談完了 (+3ヶ月) / Xong Mendan hôm nay'
+                            : 'Đánh dấu đã hoàn thành Mendan định kỳ hôm nay (+3 tháng)'
+                        }
                         className="inline-flex items-center gap-1 rounded-md border border-emerald-600 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        {isJp ? '✅ 本日定期面談完了 (+3ヶ月)' : '✅ Xong mặt định kỳ hôm nay (+3T)'}
+                        {isJp ? '✅ 本日定期面談完了 (+3ヶ月)' : '✅ Xong Mendan hôm nay (+3T)'}
                       </button>
                       {(timelineEvents.length > 0 || mendanHistory.length > 0) && (
                         <button
@@ -2557,7 +2562,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 {isTimelineOpen && (timelineEvents.length > 0 || mendanHistory.length > 0) && (
                   <div className="mt-2 rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-[11px]">
                     <div className="font-bold text-[#334155]">
-                      {isJp ? '🧭 支援・定期面談タイムライン' : '🧭 Dòng thời gian Shien & Mặt định kỳ'}
+                      {isJp ? '🧭 支援・定期面談タイムライン' : '🧭 Dòng thời gian Shien & Mendan định kỳ'}
                     </div>
                     <div className="mt-1.5 space-y-1">
                       {timelineEvents.slice(0, 8).map((ev) => (
