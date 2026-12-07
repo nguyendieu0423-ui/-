@@ -1,0 +1,503 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Building2, Check, Copy, RotateCcw, Send, Sparkles, X } from 'lucide-react';
+import type { Candidate, KyujinCompany } from '../types/crm';
+import {
+  EIGYO_QUALIFICATION_SUGGESTIONS,
+  FREE_JINZAI_COMPANY_VALUE,
+  FREE_JINZAI_MESSAGE_COMPANY,
+  buildEigyoProposalMessage,
+  buildInitialEigyoProposalDraft,
+  toUppercaseUnaccentedName,
+  type EigyoProposalDraft,
+  type EigyoProposalMode,
+} from '../utils/dailySpeedupHelpers';
+import { getEffectiveProposedCompany, normalizeKyujinCompanyName } from '../utils/crmHelpers';
+
+interface EigyoProposalModalProps {
+  isOpen: boolean;
+  person: Candidate;
+  isSchool: boolean;
+  kyujins: KyujinCompany[];
+  uiLang: 'vi' | 'jp';
+  onClose: () => void;
+  onSaveProfileAndCopy: (params: {
+    person: Candidate;
+    isSchool: boolean;
+    draft: EigyoProposalDraft;
+    messageText: string;
+    registerProposed: boolean;
+  }) => Promise<void> | void;
+}
+
+export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
+  isOpen,
+  person,
+  isSchool,
+  kyujins,
+  uiLang,
+  onClose,
+  onSaveProfileAndCopy,
+}) => {
+  const [draft, setDraft] = useState<EigyoProposalDraft>(() =>
+    buildInitialEigyoProposalDraft(person)
+  );
+  const [messageText, setMessageText] = useState<string>(() =>
+    buildEigyoProposalMessage(buildInitialEigyoProposalDraft(person))
+  );
+  const [hasManualTextOverride, setHasManualTextOverride] = useState(false);
+  const [savedCompanyInput, setSavedCompanyInput] = useState<string>(() => {
+    const comp = String(getEffectiveProposedCompany(person) || '').trim();
+    return comp && !comp.includes(FREE_JINZAI_COMPANY_VALUE) ? comp : '';
+  });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Re-initialize whenever candidate changes
+  useEffect(() => {
+    const initial = buildInitialEigyoProposalDraft(person);
+    const comp = String(getEffectiveProposedCompany(person) || '').trim();
+    setDraft(initial);
+    setMessageText(buildEigyoProposalMessage(initial));
+    setHasManualTextOverride(false);
+    setSavedCompanyInput(comp && !comp.includes(FREE_JINZAI_COMPANY_VALUE) ? comp : '');
+  }, [person.id]);
+
+  // Open kyujin companies list (deduped)
+  const openCompanyOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ name: string; industry: string; areas: string }> = [];
+    kyujins.forEach((comp) => {
+      if (comp.recruitmentStatus === '募集終了') return;
+      const cleanName = normalizeKyujinCompanyName(comp.companyName || '').trim();
+      const displayName = String(comp.companyName || '').trim() || cleanName;
+      if (!displayName) return;
+      const key = cleanName.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      const areas = Array.from(
+        new Set(
+          (comp.areaBreakdown || [])
+            .filter((s) => s.recruitmentStatus !== '募集終了' && s.area)
+            .map((s) => s.area)
+        )
+      )
+        .slice(0, 3)
+        .join('・');
+      list.push({
+        name: displayName,
+        industry: comp.industry || '',
+        areas,
+      });
+    });
+    return list.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  }, [kyujins]);
+
+  // Sync preview text whenever draft changes (unless user typed directly in textarea)
+  useEffect(() => {
+    if (!hasManualTextOverride) {
+      setMessageText(buildEigyoProposalMessage(draft));
+    }
+  }, [draft, hasManualTextOverride]);
+
+  if (!isOpen) return null;
+
+  const updateDraftField = <K extends keyof EigyoProposalDraft>(
+    key: K,
+    value: EigyoProposalDraft[K]
+  ) => {
+    setDraft((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === 'companyName' && prev.mode === 'company') {
+        setSavedCompanyInput(String(value));
+      }
+      return next;
+    });
+  };
+
+  const handleSwitchMode = (nextMode: EigyoProposalMode) => {
+    setHasManualTextOverride(false);
+    if (nextMode === 'free') {
+      if (
+        draft.mode === 'company' &&
+        draft.companyName.trim() &&
+        !draft.companyName.includes(FREE_JINZAI_COMPANY_VALUE)
+      ) {
+        setSavedCompanyInput(draft.companyName.trim());
+      }
+      setDraft((prev) => ({
+        ...prev,
+        mode: 'free',
+        companyName: FREE_JINZAI_MESSAGE_COMPANY,
+      }));
+    } else {
+      setDraft((prev) => ({
+        ...prev,
+        mode: 'company',
+        companyName:
+          savedCompanyInput ||
+          (prev.companyName.includes(FREE_JINZAI_COMPANY_VALUE) ? '' : prev.companyName),
+      }));
+    }
+  };
+
+  const handleToggleQualification = (qual: string) => {
+    const current = draft.qualifications.trim();
+    const isPlaceholder = current === '確認中' || current === 'なし';
+    const tokens = isPlaceholder
+      ? []
+      : current
+          .split(/[・、,\n]+/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+    const exists = tokens.includes(qual);
+    const nextTokens = exists ? tokens.filter((t) => t !== qual) : [...tokens, qual];
+    updateDraftField('qualifications', nextTokens.join('・') || 'なし');
+  };
+
+  const handleAction = async (registerProposed: boolean) => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await onSaveProfileAndCopy({
+        person,
+        isSchool,
+        draft,
+        messageText,
+        registerProposed,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-3 sm:p-4 backdrop-blur-[1px]">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-2xl">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+          <div className="min-w-0">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+              📨{' '}
+              {uiLang === 'jp'
+                ? '営業提案プレビュー・編集モーダル'
+                : 'Xem trước & Chỉnh sửa tin nhắn tiến cử Eigyo'}
+            </div>
+            <h3 className="mt-0.5 truncate text-base font-bold text-[#0F172A]">
+              {draft.fullName} {draft.entryNo && draft.entryNo !== '-' ? `(${draft.entryNo})` : ''}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {uiLang === 'jp' ? '閉じる' : 'Đóng'}
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5 text-xs text-[#0F172A]">
+          {/* 2-Mode Quick Switcher */}
+          <div>
+            <div className="mb-1.5 text-[11px] font-bold text-[#475569]">
+              {uiLang === 'jp' ? '提案モード選択（1クリック切替）' : 'Chọn chế độ tiến cử (1-click)'}
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('company')}
+                className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-left font-bold transition-colors cursor-pointer ${
+                  draft.mode === 'company'
+                    ? 'border-sky-600 bg-sky-50 text-sky-900 shadow-xs'
+                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  🏢{' '}
+                  {uiLang === 'jp'
+                    ? '企業指定提案（Tiến cử công ty có sẵn）'
+                    : '企業指定提案（Tiến cử công ty có sẵn）'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('free')}
+                className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-left font-bold transition-colors cursor-pointer ${
+                  draft.mode === 'free'
+                    ? 'border-amber-500 bg-amber-50 text-amber-950 shadow-xs'
+                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <Sparkles className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+                <span>
+                  🌟{' '}
+                  {uiLang === 'jp'
+                    ? 'フリー人材提案（Free Jinzai・新規開拓用）'
+                    : 'フリー人材提案（Gửi vào khu Free Jinzai cho Eigyo chào khách）'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Quick-Edit Structured Inputs */}
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* 企業名 */}
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  企業名
+                </label>
+                {draft.mode === 'company' ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <select
+                      value={
+                        openCompanyOptions.some((c) => c.name === draft.companyName)
+                          ? draft.companyName
+                          : ''
+                      }
+                      onChange={(e) => {
+                        const selectedName = e.target.value;
+                        if (selectedName) {
+                          updateDraftField('companyName', selectedName);
+                        }
+                      }}
+                      className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                    >
+                      <option value="">
+                        {uiLang === 'jp'
+                          ? '-- 求人一覧から企業を選択 --'
+                          : '-- Chọn công ty từ danh sách Kyujin --'}
+                      </option>
+                      {openCompanyOptions.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name}
+                          {c.areas ? ` (${c.areas})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={draft.companyName}
+                      onChange={(e) => updateDraftField('companyName', e.target.value)}
+                      placeholder={
+                        uiLang === 'jp'
+                          ? 'または推薦先企業名を直接入力...'
+                          : 'Hoặc gõ trực tiếp tên công ty đích...'
+                      }
+                      className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    value={draft.companyName}
+                    onChange={(e) => updateDraftField('companyName', e.target.value)}
+                    className="w-full rounded-md border border-amber-300 bg-amber-50/70 px-2.5 py-1.5 text-xs font-semibold text-amber-950 focus:border-amber-500 focus:outline-none"
+                  />
+                )}
+              </div>
+
+              {/* 業種 */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">業種</label>
+                <input
+                  type="text"
+                  value={draft.industry}
+                  onChange={(e) => updateDraftField('industry', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* エントリーNO */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  エントリーNO
+                </label>
+                <input
+                  type="text"
+                  placeholder="ENT-xxxxxx"
+                  value={draft.entryNo}
+                  onChange={(e) => updateDraftField('entryNo', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* 氏名 (IN HOA không dấu) */}
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-[#334155]">
+                    氏名（英字大文字）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDraftField('fullName', toUppercaseUnaccentedName(draft.fullName))
+                    }
+                    className="text-[10px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                  >
+                    🔤 {uiLang === 'jp' ? '大文字変換' : 'In hoa không dấu'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={draft.fullName}
+                  onChange={(e) => updateDraftField('fullName', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-semibold uppercase focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* 日本語レベル */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  日本語レベル
+                </label>
+                <input
+                  type="text"
+                  value={draft.jlpt}
+                  onChange={(e) => updateDraftField('jlpt', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* 取得資格 + quick chips */}
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  取得資格
+                </label>
+                <input
+                  type="text"
+                  value={draft.qualifications}
+                  onChange={(e) => updateDraftField('qualifications', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {EIGYO_QUALIFICATION_SUGGESTIONS.map((qual) => {
+                    const active = draft.qualifications.includes(qual);
+                    return (
+                      <button
+                        key={qual}
+                        type="button"
+                        onClick={() => handleToggleQualification(qual)}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                            : 'border-[#CBD5E1] bg-white text-[#475569] hover:border-emerald-400'
+                        }`}
+                      >
+                        {active ? <Check className="h-2.5 w-2.5" aria-hidden="true" /> : '+'} {qual}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 入社希望日 */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  入社希望日
+                </label>
+                <input
+                  type="text"
+                  value={draft.desiredJoinDate}
+                  onChange={(e) => updateDraftField('desiredJoinDate', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* 面接希望日 */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  面接希望日
+                </label>
+                <input
+                  type="text"
+                  value={draft.desiredInterviewDate}
+                  onChange={(e) => updateDraftField('desiredInterviewDate', e.target.value)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* Extra 希望条件 when Free Jinzai mode */}
+              {draft.mode === 'free' && (
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-[11px] font-bold text-amber-900">
+                    🌟 希望条件（エリア・給与・時期）— Free Jinzai 自動追記
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.desiredConditions}
+                    onChange={(e) => updateDraftField('desiredConditions', e.target.value)}
+                    placeholder="希望エリア: 埼玉県・東京都 / 希望給与: 手取り18万円〜 / 希望時期: 即日"
+                    className="w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Live Editable Preview Textarea */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="text-[11px] font-bold text-[#0F172A]">
+                📝{' '}
+                {uiLang === 'jp'
+                  ? '送信テキスト（リアルタイムプレビュー・直接編集可）'
+                  : 'Khung xem trước & chỉnh sửa trực tiếp'}
+              </label>
+              {hasManualTextOverride && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasManualTextOverride(false);
+                    setMessageText(buildEigyoProposalMessage(draft));
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[10px] font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  {uiLang === 'jp' ? '入力欄から再同期' : 'Đồng bộ lại từ các ô trên'}
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={11}
+              value={messageText}
+              onChange={(e) => {
+                setHasManualTextOverride(true);
+                setMessageText(e.target.value);
+              }}
+              className="w-full rounded-lg border border-[#CBD5E1] bg-white p-3 font-mono text-xs leading-relaxed text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Footer 2 Action Buttons */}
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => void handleAction(false)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-bold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] disabled:opacity-50 cursor-pointer"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            📋{' '}
+            {uiLang === 'jp'
+              ? 'テキストをコピー（Chỉ Copy）'
+              : 'テキストをコピー（Chỉ Copy & Lưu sửa）'}
+          </button>
+
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => void handleAction(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#15803D] disabled:opacity-50 cursor-pointer"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            🚀 コピー＆「企業提案中（推薦済み）」へ登録
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -839,3 +839,119 @@ export function buildWeeklyIntegratedSchedule({
     counts: { total, interview, periodicMendan, deadline },
   };
 }
+
+// ============================================================================
+// 5. EIGYO PROPOSAL TEMPLATE BUILDER (企業指定提案 & フリー人材提案)
+// ============================================================================
+
+export type EigyoProposalMode = 'company' | 'free';
+
+export const FREE_JINZAI_COMPANY_VALUE = 'フリー人材';
+export const FREE_JINZAI_MESSAGE_COMPANY = 'フリー人材（希望エリア・条件に合う企業へ提案）';
+
+export const EIGYO_QUALIFICATION_SUGGESTIONS = [
+  '介護特定技能評価試験合格',
+  '外食特定技能評価試験合格',
+  '普通自動車第一種運転免許（AT限定）',
+  '実務者研修修了予定',
+] as const;
+
+export interface EigyoProposalDraft {
+  mode: EigyoProposalMode;
+  companyName: string;
+  industry: string;
+  entryNo: string;
+  fullName: string;
+  jlpt: string;
+  qualifications: string;
+  desiredJoinDate: string;
+  desiredInterviewDate: string;
+  desiredConditions: string;
+}
+
+export function buildInitialEigyoProposalDraft(
+  person: Partial<Candidate>,
+  defaultMode?: EigyoProposalMode
+): EigyoProposalDraft {
+  const effectiveCompany = String(getEffectiveProposedCompany(person) || '').trim();
+  const isFree =
+    defaultMode === 'free' ||
+    (defaultMode !== 'company' &&
+      (!effectiveCompany || effectiveCompany.includes(FREE_JINZAI_COMPANY_VALUE)));
+
+  const rawLegalOrDisplay =
+    String(person.name || '').trim() ||
+    String(getCandidateDisplayName(person, 'jp') || '').trim();
+  const upperName = toUppercaseUnaccentedName(rawLegalOrDisplay) || rawLegalOrDisplay || '-';
+
+  const condParts = [
+    person.desiredArea ? `希望エリア: ${person.desiredArea}` : '',
+    person.salaryExpectation ? `希望給与: ${person.salaryExpectation}` : '',
+    person.startDate ? `希望時期: ${person.startDate}` : '',
+    person.conversionGoal ? `補足: ${person.conversionGoal}` : '',
+  ].filter(Boolean);
+
+  return {
+    mode: isFree ? 'free' : 'company',
+    companyName: isFree ? FREE_JINZAI_MESSAGE_COMPANY : effectiveCompany,
+    industry: String(person.desiredIndustry || '').trim() || '未設定',
+    entryNo: String(person.kintoneId || '').trim() || '-',
+    fullName: upperName,
+    jlpt: String(person.jlpt || '').trim() || '要確認',
+    qualifications:
+      [person.passedExam, person.japanExperience]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .join('・') || '確認中',
+    desiredJoinDate:
+      String(person.startDate || '').trim() || '内定後、在留資格手続き完了次第',
+    desiredInterviewDate: '平日・土日ともに調整可能',
+    desiredConditions: condParts.join(' / ') || '希望エリア・給与条件相談可',
+  };
+}
+
+export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
+  const companyLine =
+    draft.mode === 'free'
+      ? draft.companyName.trim() || FREE_JINZAI_MESSAGE_COMPANY
+      : draft.companyName.trim() || '（企業名未指定）';
+
+  const lines = [
+    '【人材提案】',
+    `企業名：${companyLine}`,
+    `業種：${draft.industry.trim() || '未設定'}`,
+    `エントリーNO：${draft.entryNo.trim() || '-'}`,
+    `氏名：${draft.fullName.trim() || '-'}`,
+    `日本語レベル：${draft.jlpt.trim() || '要確認'}`,
+    `取得資格：${draft.qualifications.trim() || 'なし'}`,
+    `入社希望日：${draft.desiredJoinDate.trim() || '内定後、在留資格手続き完了次第'}`,
+    `面接希望日：${draft.desiredInterviewDate.trim() || '平日・土日ともに調整可能'}`,
+  ];
+
+  if (draft.mode === 'free') {
+    lines.push(
+      `希望条件（エリア・給与・時期）：${
+        draft.desiredConditions.trim() || '希望エリア・条件に合う企業へ提案'
+      }`
+    );
+  }
+
+  return lines.join('\n');
+}
+
+export function isFreeJinzaiCandidate(person: Partial<Candidate> = {}): boolean {
+  const effective = String(getEffectiveProposedCompany(person) || '').trim();
+  const direct = String(person.proposedCompany || '').trim();
+  if (
+    effective.includes(FREE_JINZAI_COMPANY_VALUE) ||
+    direct.includes(FREE_JINZAI_COMPANY_VALUE)
+  ) {
+    return true;
+  }
+  return Array.isArray(person.proposalHistory)
+    ? person.proposalHistory.some((h) =>
+        String(h.companyName || '').includes(FREE_JINZAI_COMPANY_VALUE)
+      )
+    : false;
+}
+

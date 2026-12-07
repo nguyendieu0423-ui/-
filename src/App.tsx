@@ -41,6 +41,7 @@ import { WeeklyFollowupTab } from './components/WeeklyFollowupTab';
 import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
+import { EigyoProposalModal } from './components/EigyoProposalModal';
 import { MonthlyKpiPanel } from './components/MonthlyKpiPanel';
 import {
   IndustryMomComparisonChart,
@@ -255,10 +256,13 @@ import {
   getTrendVelocityBadge,
 } from './utils/reportAnalyticsHelpers';
 import {
+  FREE_JINZAI_COMPANY_VALUE,
   assessPostInterviewOverdue24h,
   buildWeeklyIntegratedSchedule,
   getNextStepShortcuts,
+  isFreeJinzaiCandidate,
   parseCandidateReplyQuickPatch,
+  type EigyoProposalDraft,
   type WeeklyScheduleEventType,
 } from './utils/dailySpeedupHelpers';
 
@@ -585,6 +589,7 @@ export default function App() {
   const [expandedJobMatchIds, setExpandedJobMatchIds] = useState<Record<string, boolean>>({});
   const [proposedMonthFilter, setProposedMonthFilter] = useState('all');
   const [proposedStageFilter, setProposedStageFilter] = useState<ProposedGroupFilter>('in_progress');
+  const [freeJinzaiOnlyFilter, setFreeJinzaiOnlyFilter] = useState(false);
   const [jitaiSubFilter, setJitaiSubFilter] = useState<JitaiSubFilter>('all');
   const [declineReasonQuery, setDeclineReasonQuery] = useState('');
 
@@ -606,6 +611,7 @@ export default function App() {
     proposedCompanyFilter,
     proposedMonthFilter,
     proposedStageFilter,
+    freeJinzaiOnlyFilter,
     jitaiSubFilter,
     careFilter,
     declineReasonQuery,
@@ -747,6 +753,116 @@ export default function App() {
       initialText,
       text: initialText,
     });
+  };
+  const [eigyoProposalModal, setEigyoProposalModal] = useState<{
+    person: Candidate;
+    isSchool: boolean;
+  } | null>(null);
+
+  const handleSaveEigyoProposalAndCopy = async ({
+    person,
+    isSchool,
+    draft,
+    messageText,
+    registerProposed,
+  }: {
+    person: Candidate;
+    isSchool: boolean;
+    draft: EigyoProposalDraft;
+    messageText: string;
+    registerProposed: boolean;
+  }) => {
+    const copied = await copyTextSafely(messageText);
+    const todayIso = getJstTodayYmd();
+    const nowIso = new Date().toISOString();
+    const targetCompany =
+      draft.mode === 'free'
+        ? FREE_JINZAI_COMPANY_VALUE
+        : draft.companyName.trim();
+
+    const updater = (list: Candidate[]) =>
+      list.map((p) => {
+        if (p.id !== person.id) return p;
+        const cleanEntryNo = draft.entryNo.trim();
+        const cleanFullName = draft.fullName.trim();
+        const cleanIndustry = draft.industry.trim();
+        const cleanJlpt = draft.jlpt.trim();
+        const cleanQual = draft.qualifications.trim();
+        const cleanStart = draft.desiredJoinDate.trim();
+
+        const nextHistory =
+          registerProposed && targetCompany
+            ? upsertProposalHistoryList(p.proposalHistory, {
+                companyName: targetCompany,
+                industry: cleanIndustry && cleanIndustry !== '未設定' ? cleanIndustry : p.desiredIndustry || '',
+                area: p.desiredArea || '',
+                actionType: 'proposed',
+                date: todayIso,
+              })
+            : p.proposalHistory;
+
+        const nextMemo = registerProposed
+          ? `${p.memo ? p.memo + '\n' : ''}[${todayIso}] 営業提案: ${targetCompany || 'フリー人材'}`
+          : p.memo;
+        const nextLog = registerProposed
+          ? [
+              p.negotiationLog || '',
+              `[${todayIso} 営業提案登録 (${targetCompany || '未指定'})]\n${messageText}`,
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : p.negotiationLog;
+
+        return {
+          ...p,
+          kintoneId: cleanEntryNo && cleanEntryNo !== '-' ? cleanEntryNo : p.kintoneId,
+          name: cleanFullName && cleanFullName !== '-' ? cleanFullName : p.name,
+          desiredIndustry:
+            cleanIndustry && cleanIndustry !== '未設定' ? cleanIndustry : p.desiredIndustry,
+          jlpt: cleanJlpt && cleanJlpt !== '要確認' ? cleanJlpt : p.jlpt,
+          passedExam:
+            cleanQual && cleanQual !== '確認中' && cleanQual !== 'なし'
+              ? cleanQual
+              : p.passedExam,
+          startDate: cleanStart || p.startDate,
+          ...(registerProposed
+            ? {
+                progressStatus: '企業提案中',
+                proposalDate: todayIso,
+                proposedCompany: targetCompany || p.proposedCompany,
+                proposalHistory: nextHistory,
+                memo: nextMemo,
+                negotiationLog: nextLog,
+                lastContactDate: todayIso,
+              }
+            : {}),
+          updatedAt: nowIso,
+        };
+      });
+
+    if (isSchool) setSchoolStudents(updater);
+    else setCandidates(updater);
+
+    if (registerProposed) {
+      setEigyoProposalModal(null);
+      showToast(
+        copied
+          ? uiLang === 'jp'
+            ? `✅ コピー完了＆「企業提案中（${targetCompany || '未指定'}）」へ登録しました`
+            : `✅ Đã copy & chuyển sang「企業提案中 (${targetCompany || 'Chưa chỉ định'})」!`
+          : uiLang === 'jp'
+          ? `✅ 「企業提案中（${targetCompany || '未指定'}）」へ登録しました（コピー再試行推奨）`
+          : `✅ Đã chuyển sang「企業提案中 (${targetCompany || 'Chưa chỉ định'})」!`
+      );
+    } else {
+      showToast(
+        copied
+          ? uiLang === 'jp'
+            ? '✅ 提案テキストをコピーし、編集内容をプロフィールへ保存しました'
+            : '✅ Đã copy tin nhắn tiến cử & lưu thông tin vừa sửa vào hồ sơ!'
+          : t.toasts.copyFailed
+      );
+    }
   };
   const [previewModal, setPreviewModal] = useState<{
     company: KyujinCompany;
@@ -4192,6 +4308,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       naitei: 0,
       failed: 0,
       jitai: 0,
+      freeJinzai: 0,
       jitaiBreakdown: {
         内定辞退: 0,
         選考中辞退: 0,
@@ -4203,6 +4320,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     allProposedPeople.forEach((p) => {
       const grp = classifyProposedSubTab(p);
       counts[grp] += 1;
+      if (isFreeJinzaiCandidate(p)) {
+        counts.freeJinzai += 1;
+      }
       if (grp === 'jitai') {
         const st = String(p.progressStatus || '').trim();
         if (st === '内定辞退') counts.jitaiBreakdown['内定辞退'] += 1;
@@ -5179,6 +5299,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         }
       }
 
+      if (activeTab === 'proposed' && freeJinzaiOnlyFilter) {
+        if (!isFreeJinzaiCandidate(p)) return false;
+      }
+
       if (careFilter === 'recent7') {
         const lastTs = parseFlexibleDateToTimestamp(p.lastContactDate, 2026);
         if (!lastTs || todayStart - lastTs > 7 * 86400000) return false;
@@ -5227,6 +5351,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     proposedCompanyFilter,
     proposedMonthFilter,
     proposedStageFilter,
+    freeJinzaiOnlyFilter,
     jitaiSubFilter,
     careFilter,
     declineReasonQuery,
@@ -8151,6 +8276,19 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
             <button
               type="button"
+              onClick={() => setEigyoProposalModal({ person, isSchool })}
+              title={
+                uiLang === 'jp'
+                  ? '企業指定提案・フリー人材提案の定型文を作成＆コピー'
+                  : 'Tạo & xem trước tin nhắn tiến cử gửi Eigyo (Công ty chỉ định / Free Jinzai)'
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              📨 営業提案
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDrawerNyukanModal({ isOpen: true, candidate: person })}
               className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
               title={
@@ -9439,6 +9577,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       proposedCompanyFilter !== 'all' ||
                       proposedMonthFilter !== 'all' ||
                       careFilter !== 'all' ||
+                      freeJinzaiOnlyFilter ||
                       proposedStageFilter !== 'all') && (
                       <button
                         type="button"
@@ -9451,6 +9590,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           setProposedMonthFilter('all');
                           setCareFilter('all');
                           setProposedStageFilter('all');
+                          setFreeJinzaiOnlyFilter(false);
                           setDeclineReasonQuery('');
                         }}
                         className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A] whitespace-nowrap shrink-0 cursor-pointer"
@@ -9691,6 +9831,22 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             {stPill.label}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => setFreeJinzaiOnlyFilter((prev) => !prev)}
+                          title={
+                            uiLang === 'jp'
+                              ? 'フリー人材として営業提案した候補者のみ表示'
+                              : 'Chỉ hiển thị ứng viên đang gửi ở chế độ Free Jinzai'
+                          }
+                          className={`rounded px-3 py-1.5 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                            freeJinzaiOnlyFilter
+                              ? 'bg-amber-500 text-white shadow-xs'
+                              : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                          }`}
+                        >
+                          🌟 フリー人材のみ ({proposedStageCounts.freeJinzai})
+                        </button>
                       </div>
 
                       {proposedStageFilter === 'jitai' && (
@@ -10199,6 +10355,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         ✅ CV
                                       </button>
                                     )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setEigyoProposalModal({ person, isSchool })}
+                                      title={
+                                        uiLang === 'jp'
+                                          ? '営業提案メッセージを作成・編集（企業指定 / フリー人材）'
+                                          : 'Mở khung soạn tin nhắn tiến cử gửi Eigyo (Công ty / Free Jinzai)'
+                                      }
+                                      className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                                    >
+                                      📨 営業提案
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => setDrawerCandidateId(person.id)}
@@ -17520,6 +17688,19 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </div>
           );
         })()}
+
+      {/* EIGYO PROPOSAL PREVIEW & EDIT MODAL (企業指定提案 & フリー人材提案) */}
+      {eigyoProposalModal && (
+        <EigyoProposalModal
+          isOpen={Boolean(eigyoProposalModal)}
+          person={eigyoProposalModal.person}
+          isSchool={eigyoProposalModal.isSchool}
+          kyujins={kyujins}
+          uiLang={uiLang}
+          onClose={() => setEigyoProposalModal(null)}
+          onSaveProfileAndCopy={handleSaveEigyoProposalAndCopy}
+        />
+      )}
 
       {/* Multi-turn Gemini Chatbot Drawer (conditional mount) */}
       {chatbotOpen && (
