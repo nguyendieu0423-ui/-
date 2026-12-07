@@ -727,6 +727,112 @@ export function recordWeeklyFollowupReply(
   });
 }
 
+export function updateWeeklyContactStateManual(
+  record: WeeklyFollowupRecord,
+  nextState: WeeklyFollowupContactState,
+  nowDateTime = getJstNowDateTime(),
+  todayYmd = getJstTodayYmd()
+): WeeklyFollowupRecord {
+  if (nextState === 'not_contacted') {
+    return normalizeWeeklyFollowupDates({
+      ...record,
+      contactState: 'not_contacted',
+      lastContactDate: '',
+      nextScheduledDate: '',
+      lastSentAt: '',
+      lastReplyAt: '',
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const sentDateYmd = normalizeFlexibleDateToYmd(record.lastContactDate) || todayYmd;
+  const nextScheduledDate = addDaysToYmd(sentDateYmd, 7);
+  const sentAt = record.lastSentAt || nowDateTime;
+
+  if (nextState === 'waiting_reply') {
+    return normalizeWeeklyFollowupDates({
+      ...record,
+      contactState: 'waiting_reply',
+      lastContactDate: sentDateYmd,
+      nextScheduledDate,
+      lastSentAt: sentAt,
+      lastReplyAt: '',
+      reactionStatus:
+        record.reactionStatus === 'resigning_excluded' ? 'good' : record.reactionStatus,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const replyAt = record.lastReplyAt || nowDateTime;
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    contactState: 'reply_confirmed',
+    lastContactDate: sentDateYmd,
+    nextScheduledDate,
+    lastSentAt: sentAt,
+    lastReplyAt: replyAt,
+    reactionStatus:
+      record.reactionStatus === 'resigning_excluded' ? 'good' : record.reactionStatus,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function deleteWeeklyHistoryLogEntry(
+  record: WeeklyFollowupRecord,
+  entryId: string
+): WeeklyFollowupRecord {
+  const prevLogs = Array.isArray(record.historyLogs) ? record.historyLogs : [];
+  const targetIdx = prevLogs.findIndex((h) => h.id === entryId);
+  if (targetIdx < 0) return record;
+
+  const target = prevLogs[targetIdx];
+  const nextLogs = prevLogs.filter((h) => h.id !== entryId);
+  const isLatestEntry = targetIdx === 0;
+  const matchesTopSend =
+    (Boolean(target.sentAt) && record.lastSentAt === target.sentAt) ||
+    (Boolean(target.sentDateYmd) && record.lastContactDate === target.sentDateYmd) ||
+    (!record.lastSentAt && !record.lastContactDate);
+
+  if (!isLatestEntry || !matchesTopSend) {
+    return normalizeWeeklyFollowupDates({
+      ...record,
+      historyLogs: nextLogs.slice(0, 20),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const latestRemaining = nextLogs[0];
+  if (!latestRemaining) {
+    return normalizeWeeklyFollowupDates({
+      ...record,
+      contactState: 'not_contacted',
+      lastContactDate: '',
+      nextScheduledDate: '',
+      lastSentAt: '',
+      lastReplyAt: '',
+      historyLogs: [],
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const nextLastDate =
+    normalizeFlexibleDateToYmd(latestRemaining.sentDateYmd) ||
+    normalizeFlexibleDateToYmd(latestRemaining.sentAt?.slice(0, 10)) ||
+    '';
+  const nextScheduled = nextLastDate ? addDaysToYmd(nextLastDate, 7) : '';
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    contactState: latestRemaining.replyConfirmedAt ? 'reply_confirmed' : 'waiting_reply',
+    lastContactDate: nextLastDate,
+    nextScheduledDate: nextScheduled,
+    lastSentAt: latestRemaining.sentAt || nextLastDate,
+    lastReplyAt: latestRemaining.replyConfirmedAt || '',
+    historyLogs: nextLogs.slice(0, 20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
 export interface WeeklyMendanScheduleAssessment {
   hasCompletedMendan: boolean;
   isSuggestedFromJoin: boolean;
@@ -873,6 +979,215 @@ export function recordPeriodicMendanCompleted(
     lastMendanNote: cleanNote || record.lastMendanNote,
     mendanHistory: [mendanEntry, ...(record.mendanHistory || [])].slice(0, 12),
     lifecycleTimeline: [...(record.lifecycleTimeline || []), timelineEntry].slice(-20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function updatePeriodicLastMendanDate(
+  record: WeeklyFollowupRecord,
+  newLastDateYmd: string,
+  method: '対面' | 'オンライン' = record.lastMendanMethod || 'オンライン',
+  note = ''
+): WeeklyFollowupRecord {
+  const cleanDate = normalizeFlexibleDateToYmd(newLastDateYmd) || '';
+  if (!cleanDate) {
+    return normalizeWeeklyFollowupDates({
+      ...record,
+      lastMendanDate: '',
+      nextMendanDate: '',
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const nextMendanDate = addMonthsToYmd(cleanDate, 3);
+  const cleanNote = note.trim();
+  const prevHistory = Array.isArray(record.mendanHistory) ? [...record.mendanHistory] : [];
+  const existingSameDateIdx = prevHistory.findIndex((h) => h.date === cleanDate);
+
+  let nextHistory: WeeklyMendanLogEntry[];
+  if (existingSameDateIdx >= 0) {
+    nextHistory = prevHistory.map((h, idx) =>
+      idx === existingSameDateIdx
+        ? { ...h, method, note: cleanNote || h.note }
+        : h
+    );
+  } else {
+    const newEntry: WeeklyMendanLogEntry = {
+      id: `mendan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: cleanDate,
+      method,
+      note: cleanNote || undefined,
+    };
+    nextHistory = [newEntry, ...prevHistory];
+  }
+  nextHistory.sort((a, b) => b.date.localeCompare(a.date));
+
+  const prevTimeline = Array.isArray(record.lifecycleTimeline)
+    ? [...record.lifecycleTimeline]
+    : [];
+  const existingTlIdx = prevTimeline.findIndex(
+    (ev) => ev.stage === 'mendan' && ev.date === cleanDate
+  );
+  const nextTlEntry: LifecycleTimelineEvent = {
+    id:
+      existingTlIdx >= 0
+        ? prevTimeline[existingTlIdx].id
+        : `tl_mendan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: cleanDate,
+    stage: 'mendan',
+    titleJa: `定期面談記録（${method}）→ 次回予定: ${nextMendanDate}`,
+    titleVi: `Ghi nhận Mendan định kỳ (${method}) → Dự kiến lần sau: ${nextMendanDate}`,
+    detail: cleanNote || (existingTlIdx >= 0 ? prevTimeline[existingTlIdx].detail : undefined),
+  };
+  const nextTimeline =
+    existingTlIdx >= 0
+      ? prevTimeline.map((ev, idx) => (idx === existingTlIdx ? nextTlEntry : ev))
+      : [...prevTimeline, nextTlEntry];
+
+  const latestDate = nextHistory[0]?.date || cleanDate;
+  const computedNext =
+    latestDate === cleanDate ? nextMendanDate : addMonthsToYmd(latestDate, 3);
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    lastMendanDate: latestDate,
+    nextMendanDate: computedNext,
+    lastMendanMethod: method,
+    lastMendanNote: cleanNote || record.lastMendanNote,
+    mendanHistory: nextHistory.slice(0, 12),
+    lifecycleTimeline: nextTimeline.slice(-20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function updatePeriodicNextMendanDate(
+  record: WeeklyFollowupRecord,
+  newNextDateYmd: string
+): WeeklyFollowupRecord {
+  const cleanNext = normalizeFlexibleDateToYmd(newNextDateYmd) || '';
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    nextMendanDate: cleanNext,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function editPeriodicMendanHistoryEntry(
+  record: WeeklyFollowupRecord,
+  entryId: string,
+  newDateYmd: string,
+  newMethod: '対面' | 'オンライン',
+  newNote = ''
+): WeeklyFollowupRecord {
+  const prevHistory = Array.isArray(record.mendanHistory) ? record.mendanHistory : [];
+  const target = prevHistory.find((h) => h.id === entryId);
+  if (!target) return record;
+
+  const cleanDate = normalizeFlexibleDateToYmd(newDateYmd) || target.date;
+  const cleanNote = newNote.trim();
+  const nextExpected = addMonthsToYmd(cleanDate, 3);
+
+  const nextHistory = prevHistory
+    .map((h) =>
+      h.id === entryId
+        ? {
+            ...h,
+            date: cleanDate,
+            method: newMethod,
+            note: cleanNote || undefined,
+          }
+        : h
+    )
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const prevTimeline = Array.isArray(record.lifecycleTimeline)
+    ? [...record.lifecycleTimeline]
+    : [];
+  let matchedTl = false;
+  const nextTimeline = prevTimeline.map((ev) => {
+    if (!matchedTl && ev.stage === 'mendan' && ev.date === target.date) {
+      matchedTl = true;
+      return {
+        ...ev,
+        date: cleanDate,
+        titleJa: `定期面談完了（${newMethod}）→ 次回予定: ${nextExpected}`,
+        titleVi: `Hoàn tất Mendan định kỳ (${newMethod}) → Dự kiến lần sau: ${nextExpected}`,
+        detail: cleanNote || undefined,
+      };
+    }
+    return ev;
+  });
+
+  const latest = nextHistory[0];
+  const nextLastDate = latest?.date || '';
+  const nextScheduled = nextLastDate ? addMonthsToYmd(nextLastDate, 3) : '';
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    lastMendanDate: nextLastDate,
+    nextMendanDate: nextScheduled,
+    lastMendanMethod: latest?.method || record.lastMendanMethod,
+    lastMendanNote: latest?.note || '',
+    mendanHistory: nextHistory.slice(0, 12),
+    lifecycleTimeline: nextTimeline.slice(-20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function deletePeriodicMendanHistoryEntry(
+  record: WeeklyFollowupRecord,
+  entryId: string
+): WeeklyFollowupRecord {
+  const prevHistory = Array.isArray(record.mendanHistory) ? record.mendanHistory : [];
+  const target = prevHistory.find((h) => h.id === entryId);
+  if (!target) return record;
+
+  const nextHistory = prevHistory
+    .filter((h) => h.id !== entryId)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const prevTimeline = Array.isArray(record.lifecycleTimeline)
+    ? [...record.lifecycleTimeline]
+    : [];
+  let removedTl = false;
+  const nextTimeline = prevTimeline.filter((ev) => {
+    if (!removedTl && ev.stage === 'mendan' && ev.date === target.date) {
+      removedTl = true;
+      return false;
+    }
+    return true;
+  });
+
+  const latest = nextHistory[0];
+  const nextLastDate = latest?.date || '';
+  const nextScheduled = nextLastDate ? addMonthsToYmd(nextLastDate, 3) : '';
+
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    lastMendanDate: nextLastDate,
+    nextMendanDate: nextScheduled,
+    lastMendanMethod: latest?.method || undefined,
+    lastMendanNote: latest?.note || '',
+    mendanHistory: nextHistory.slice(0, 12),
+    lifecycleTimeline: nextTimeline.slice(-20),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function deletePeriodicTimelineEvent(
+  record: WeeklyFollowupRecord,
+  eventId: string
+): WeeklyFollowupRecord {
+  const prevTimeline = Array.isArray(record.lifecycleTimeline)
+    ? record.lifecycleTimeline
+    : [];
+  const target = prevTimeline.find((ev) => ev.id === eventId);
+  if (!target) return record;
+
+  const nextTimeline = prevTimeline.filter((ev) => ev.id !== eventId);
+  return normalizeWeeklyFollowupDates({
+    ...record,
+    lifecycleTimeline: nextTimeline.slice(-20),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -1411,10 +1726,22 @@ export function mergeImportedWeeklyFollowupsPreservingExisting(
         weekdaySchedule:
           cur.weekdaySchedule !== '未設定' ? cur.weekdaySchedule : inc.weekdaySchedule,
         contactState: cur.contactState || inc.contactState,
-        lastContactDate: cur.lastContactDate || inc.lastContactDate,
-        nextScheduledDate: cur.nextScheduledDate || inc.nextScheduledDate,
-        lastSentAt: cur.lastSentAt || inc.lastSentAt,
-        lastReplyAt: cur.lastReplyAt || inc.lastReplyAt,
+        lastContactDate:
+          cur.contactState === 'not_contacted' && cur.updatedAt
+            ? cur.lastContactDate || ''
+            : cur.lastContactDate || inc.lastContactDate,
+        nextScheduledDate:
+          cur.contactState === 'not_contacted' && cur.updatedAt
+            ? cur.nextScheduledDate || ''
+            : cur.nextScheduledDate || inc.nextScheduledDate,
+        lastSentAt:
+          cur.contactState === 'not_contacted' && cur.updatedAt
+            ? cur.lastSentAt || ''
+            : cur.lastSentAt || inc.lastSentAt,
+        lastReplyAt:
+          cur.contactState === 'not_contacted' && cur.updatedAt
+            ? cur.lastReplyAt || ''
+            : cur.lastReplyAt || inc.lastReplyAt,
         historyLogs: cur.historyLogs || inc.historyLogs,
         topicIndex: cur.topicIndex,
         reactionStatus: cur.reactionStatus,

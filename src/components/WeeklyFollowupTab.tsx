@@ -38,6 +38,7 @@ import type {
   NyukanCompanyMaster,
   RegisteredSupportOrgMaster,
   ResignationTurnoverReasonCategory,
+  WeeklyFollowupContactState,
   WeeklyFollowupReaction,
   WeeklyFollowupRecord,
   WeeklyFollowupTopicIndex,
@@ -84,6 +85,10 @@ import {
   buildWeeklyFollowupSummaryText,
   computeWeeklyFollowupScheduleStatus,
   DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
+  deletePeriodicMendanHistoryEntry,
+  deletePeriodicTimelineEvent,
+  deleteWeeklyHistoryLogEntry,
+  editPeriodicMendanHistoryEntry,
   exportWeeklyFollowupsToExcel,
   getWeeklyDefaultLang,
   inspectWeeklyFollowupSpreadsheetFile,
@@ -99,6 +104,9 @@ import {
   resolveVietnamesePronouns,
   resolveWeeklyResidenceStatusBadge,
   resolveWeeklyVisaRenewalStage,
+  updatePeriodicLastMendanDate,
+  updatePeriodicNextMendanDate,
+  updateWeeklyContactStateManual,
   WEEKLY_CHECKIN_TOPICS,
   WEEKLY_REACTION_META,
   WEEKLY_VISA_PROCEDURE_META,
@@ -239,6 +247,13 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const [mendanNoteDrafts, setMendanNoteDrafts] = useState<Record<string, string>>({});
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
   const [expandedTimelineIds, setExpandedTimelineIds] = useState<Record<string, boolean>>({});
+  const [editingMendanLog, setEditingMendanLog] = useState<{
+    recordId: string;
+    entryId: string;
+    date: string;
+    method: '対面' | 'オンライン';
+    note: string;
+  } | null>(null);
 
   // Import / Multi-sheet Picker / Google Sheets Sync / Bulk Delete modals
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
@@ -1019,6 +1034,47 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     );
   };
 
+  const handleChangeWeeklyContactState = (
+    rec: WeeklyFollowupRecord,
+    nextState: WeeklyFollowupContactState
+  ) => {
+    const updated = updateWeeklyContactStateManual(rec, nextState);
+    onSaveSingleRecord(updated, false);
+    if (nextState === 'not_contacted') {
+      onNotify(
+        isJp
+          ? `↩️ ${rec.fullName}: 「🔴 未連絡（今週未送信）」に戻し、送信日時をクリアしました`
+          : `↩️ ${rec.fullName}: Đã hoàn tác về 🔴 Chưa nhắn tuần này & xóa mốc giờ gửi`,
+        'info'
+      );
+    } else if (nextState === 'waiting_reply') {
+      onNotify(
+        isJp
+          ? `🟡 ${rec.fullName}: 「連絡済・返信待ち」に切り替えました`
+          : `🟡 ${rec.fullName}: Đã chuyển sang Đã nhắn · Chờ trả lời`,
+        'success'
+      );
+    } else {
+      onNotify(
+        isJp
+          ? `🟢 ${rec.fullName}: 「返信確認済（今週完了）」に切り替えました`
+          : `🟢 ${rec.fullName}: Đã chuyển sang Đã phản hồi (Hoàn tất tuần này)`,
+        'success'
+      );
+    }
+  };
+
+  const handleDeleteHistoryLog = (rec: WeeklyFollowupRecord, entryId: string) => {
+    const updated = deleteWeeklyHistoryLogEntry(rec, entryId);
+    onSaveSingleRecord(updated, false);
+    onNotify(
+      isJp
+        ? `🗑️ ${rec.fullName}: 連絡履歴を1件削除しました`
+        : `🗑️ ${rec.fullName}: Đã xóa 1 dòng lịch sử liên lạc`,
+      'info'
+    );
+  };
+
   const handleOpenCardMedia = async (rec: WeeklyFollowupRecord) => {
     const media = await loadResidenceCardMedia(getWeeklyCardMediaKey(rec.id));
     setCardMediaModal({ record: rec, media });
@@ -1111,6 +1167,87 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         ? `🗓️ ${rec.fullName}: 本日の定期面談を記録しました（次回予定: ${updated.nextMendanDate}）`
         : `🗓️ ${rec.fullName}: Đã hoàn tất Mendan định kỳ hôm nay (Lịch kế tiếp: ${updated.nextMendanDate})`,
       'success'
+    );
+  };
+
+  const handleChangeLastMendanDate = (rec: WeeklyFollowupRecord, newDateYmd: string) => {
+    const method = mendanMethodDrafts[rec.id] || rec.lastMendanMethod || 'オンライン';
+    const note = (mendanNoteDrafts[rec.id] || '').trim();
+    const updated = updatePeriodicLastMendanDate(rec, newDateYmd, method, note);
+    onSaveSingleRecord(updated, false);
+    if (updated.lastMendanDate) {
+      onNotify(
+        isJp
+          ? `🗓️ ${rec.fullName}: 前回面談日を ${updated.lastMendanDate} に更新し、次回予定を ${updated.nextMendanDate} に自動計算しました`
+          : `🗓️ ${rec.fullName}: Đã cập nhật ngày Mendan gần nhất (${updated.lastMendanDate}) & tự tính lần tới: ${updated.nextMendanDate}`,
+        'success'
+      );
+    } else {
+      onNotify(
+        isJp
+          ? `🗓️ ${rec.fullName}: 前回面談日をクリアしました`
+          : `🗓️ ${rec.fullName}: Đã xóa ngày Mendan gần nhất`,
+        'info'
+      );
+    }
+  };
+
+  const handleChangeNextMendanDate = (rec: WeeklyFollowupRecord, newNextYmd: string) => {
+    const updated = updatePeriodicNextMendanDate(rec, newNextYmd);
+    onSaveSingleRecord(updated, false);
+    onNotify(
+      updated.nextMendanDate
+        ? isJp
+          ? `📅 ${rec.fullName}: 次回定期面談予定日を ${updated.nextMendanDate} に更新しました`
+          : `📅 ${rec.fullName}: Đã chỉnh ngày Mendan tiếp theo thành ${updated.nextMendanDate}`
+        : isJp
+        ? `📅 ${rec.fullName}: 次回定期面談予定日の手動設定を解除しました`
+        : `📅 ${rec.fullName}: Đã reset ngày Mendan tiếp theo`,
+      'success'
+    );
+  };
+
+  const handleSaveEditedMendanLog = (rec: WeeklyFollowupRecord) => {
+    if (!editingMendanLog || editingMendanLog.recordId !== rec.id) return;
+    const updated = editPeriodicMendanHistoryEntry(
+      rec,
+      editingMendanLog.entryId,
+      editingMendanLog.date,
+      editingMendanLog.method,
+      editingMendanLog.note
+    );
+    onSaveSingleRecord(updated, false);
+    setEditingMendanLog(null);
+    onNotify(
+      isJp
+        ? `✏️ ${rec.fullName}: 定期面談履歴を更新しました（次回予定: ${updated.nextMendanDate || '未設定'}）`
+        : `✏️ ${rec.fullName}: Đã sửa lịch sử Mendan (Lịch kế tiếp: ${updated.nextMendanDate || 'Chưa có'})`,
+      'success'
+    );
+  };
+
+  const handleDeleteMendanLog = (rec: WeeklyFollowupRecord, entryId: string) => {
+    const updated = deletePeriodicMendanHistoryEntry(rec, entryId);
+    onSaveSingleRecord(updated, false);
+    if (editingMendanLog?.entryId === entryId) {
+      setEditingMendanLog(null);
+    }
+    onNotify(
+      isJp
+        ? `🗑️ ${rec.fullName}: 定期面談履歴を削除し、予定日を再計算しました`
+        : `🗑️ ${rec.fullName}: Đã xóa dòng lịch sử Mendan & tính lại lịch dự kiến`,
+      'info'
+    );
+  };
+
+  const handleDeleteTimelineEvent = (rec: WeeklyFollowupRecord, eventId: string) => {
+    const updated = deletePeriodicTimelineEvent(rec, eventId);
+    onSaveSingleRecord(updated, false);
+    onNotify(
+      isJp
+        ? `🗑️ ${rec.fullName}: タイムライン項目を削除しました`
+        : `🗑️ ${rec.fullName}: Đã xóa dòng khỏi Timeline`,
+      'info'
     );
   };
 
@@ -1864,11 +2001,84 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       >
                         {isJp ? procMeta.labelJa : procMeta.labelVi}
                       </span>
-                      <span
-                        className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${scheduleBadgeClass}`}
-                      >
-                        {isJp ? schedule.badgeJa : schedule.badgeVi}
-                      </span>
+                      {isExcludedOrSelfSupport ? (
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${scheduleBadgeClass}`}
+                        >
+                          {isJp ? schedule.badgeJa : schedule.badgeVi}
+                        </span>
+                      ) : (
+                        <div className="inline-flex flex-wrap items-center gap-1.5 shrink-0">
+                          <select
+                            aria-label={
+                              isJp ? '週次連絡ステータス変更' : 'Đổi trạng thái liên lạc tuần'
+                            }
+                            value={
+                              schedule.kind === 'waiting_reply' ||
+                              schedule.kind === 'reply_confirmed'
+                                ? schedule.kind
+                                : 'not_contacted'
+                            }
+                            onChange={(e) =>
+                              handleChangeWeeklyContactState(
+                                record,
+                                e.target.value as WeeklyFollowupContactState
+                              )
+                            }
+                            title={
+                              isJp
+                                ? 'クリックして週次連絡ステータスを手動変更・取り消し'
+                                : 'Bấm để đổi nhanh hoặc hoàn tác trạng thái liên lạc tuần'
+                            }
+                            className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums cursor-pointer focus:outline-none ${scheduleBadgeClass}`}
+                          >
+                            <option value="not_contacted">
+                              {schedule.kind === 'not_contacted'
+                                ? isJp
+                                  ? schedule.badgeJa
+                                  : schedule.badgeVi
+                                : isJp
+                                ? '🔴 未連絡（今週未送信）'
+                                : '🔴 未連絡（Chưa nhắn tuần này）'}
+                            </option>
+                            <option value="waiting_reply">
+                              {schedule.kind === 'waiting_reply'
+                                ? isJp
+                                  ? schedule.badgeJa
+                                  : schedule.badgeVi
+                                : isJp
+                                ? '🟡 連絡済・返信待ち'
+                                : '🟡 連絡済・返信待ち（Chờ trả lời）'}
+                            </option>
+                            <option value="reply_confirmed">
+                              {schedule.kind === 'reply_confirmed'
+                                ? isJp
+                                  ? schedule.badgeJa
+                                  : schedule.badgeVi
+                                : isJp
+                                ? '🟢 返信確認済（今週完了）'
+                                : '🟢 返信確認済（Đã phản hồi）'}
+                            </option>
+                          </select>
+                          {(schedule.kind === 'waiting_reply' ||
+                            schedule.kind === 'reply_confirmed') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleChangeWeeklyContactState(record, 'not_contacted')
+                              }
+                              title={
+                                isJp
+                                  ? '誤送信・誤記録を取り消して「🔴 未連絡」に戻す（送信日時もクリア）'
+                                  : 'Hoàn tác về 🔴 Chưa nhắn tuần này & xóa mốc giờ gửi'
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              {isJp ? '↩️ 未連絡に戻す' : '↩️ Hoàn tác chưa nhắn'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {weeklyVisaAutoAlert.isAlert && (
                         <span
                           className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${
@@ -2481,23 +2691,44 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       >
                         {isJp ? mendanInfo.badgeJa : mendanInfo.badgeVi}
                       </span>
-                      <span className="font-mono text-[11px] text-[#64748B] tabular-nums whitespace-nowrap [word-break:keep-all] [overflow-wrap:break-word]">
-                        {isJp ? '前回:' : 'Lần trước:'}{' '}
-                        <strong className="text-[#0F172A]">
-                          {record.lastMendanDate || (isJp ? '未実施' : 'Chưa có')}
-                        </strong>
-                        {record.lastMendanMethod ? ` (${record.lastMendanMethod})` : ''} →{' '}
-                        {mendanInfo.isSuggestedFromJoin
-                          ? isJp
-                            ? '初回目安(入社+3ヶ月):'
-                            : 'Gợi ý (+3T vào cty):'
-                          : isJp
-                          ? '次回予測:'
-                          : 'Dự kiến (+3T):'}{' '}
-                        <strong className="text-[#0F172A]">
-                          {mendanInfo.nextMendanDate || '—'}
-                        </strong>
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[#475569] tabular-nums">
+                        <label className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5">
+                          <span className="font-sans text-[11px] font-semibold text-[#334155]">
+                            {isJp ? '前回面談日:' : 'Lần trước:'}
+                          </span>
+                          <input
+                            type="date"
+                            aria-label={isJp ? '前回面談日' : 'Ngày Mendan gần nhất'}
+                            value={record.lastMendanDate || ''}
+                            onChange={(e) => handleChangeLastMendanDate(record, e.target.value)}
+                            className="rounded border border-transparent bg-transparent px-1 py-0.5 font-mono text-[11px] font-bold text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none cursor-pointer"
+                          />
+                        </label>
+                        {record.lastMendanMethod && (
+                          <span className="text-[10px] text-[#64748B]">
+                            ({record.lastMendanMethod})
+                          </span>
+                        )}
+                        <span className="text-[#94A3B8]">→</span>
+                        <label className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50/60 px-2 py-0.5">
+                          <span className="font-sans text-[11px] font-semibold text-emerald-900">
+                            {mendanInfo.isSuggestedFromJoin
+                              ? isJp
+                                ? '次回予定日(目安):'
+                                : 'Dự kiến (+3T):'
+                              : isJp
+                              ? '次回予定日:'
+                              : 'Lần tiếp theo:'}
+                          </span>
+                          <input
+                            type="date"
+                            aria-label={isJp ? '次回予定日' : 'Ngày Mendan tiếp theo'}
+                            value={record.nextMendanDate || mendanInfo.nextMendanDate || ''}
+                            onChange={(e) => handleChangeNextMendanDate(record, e.target.value)}
+                            className="rounded border border-transparent bg-transparent px-1 py-0.5 font-mono text-[11px] font-bold text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none cursor-pointer"
+                          />
+                        </label>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2565,7 +2796,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       {isJp ? '🧭 支援・定期面談タイムライン' : '🧭 Dòng thời gian Shien & Mendan định kỳ'}
                     </div>
                     <div className="mt-1.5 space-y-1">
-                      {timelineEvents.slice(0, 8).map((ev) => (
+                      {timelineEvents.slice(0, 20).map((ev) => (
                         <div key={ev.id} className="flex flex-wrap items-center gap-2 text-[#475569]">
                           <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
                             {ev.date}
@@ -2574,17 +2805,113 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             {isJp ? ev.titleJa : ev.titleVi}
                           </span>
                           {ev.detail && <span>· {ev.detail}</span>}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTimelineEvent(record, ev.id)}
+                            title={isJp ? 'この履歴を削除' : 'Xóa dòng lịch sử này'}
+                            className="rounded px-1 py-0.2 text-[10px] text-rose-600 hover:bg-rose-100 cursor-pointer"
+                          >
+                            🗑️
+                          </button>
                         </div>
                       ))}
-                      {mendanHistory.slice(0, 6).map((m) => (
-                        <div key={m.id} className="flex flex-wrap items-center gap-2 text-[#475569]">
-                          <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                            {m.date}
-                          </span>
-                          <span>🗓️ {m.method}</span>
-                          {m.note && <span>· {m.note}</span>}
-                        </div>
-                      ))}
+                      {mendanHistory.slice(0, 12).map((m) => {
+                        const isEditingRow =
+                          editingMendanLog?.recordId === record.id &&
+                          editingMendanLog?.entryId === m.id;
+                        if (isEditingRow && editingMendanLog) {
+                          return (
+                            <div
+                              key={m.id}
+                              className="flex flex-wrap items-center gap-1.5 rounded border border-indigo-200 bg-white p-1.5"
+                            >
+                              <input
+                                type="date"
+                                value={editingMendanLog.date}
+                                onChange={(e) =>
+                                  setEditingMendanLog({
+                                    ...editingMendanLog,
+                                    date: e.target.value,
+                                  })
+                                }
+                                className="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[11px]"
+                              />
+                              <select
+                                value={editingMendanLog.method}
+                                onChange={(e) =>
+                                  setEditingMendanLog({
+                                    ...editingMendanLog,
+                                    method: e.target.value as '対面' | 'オンライン',
+                                  })
+                                }
+                                className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px]"
+                              >
+                                <option value="オンライン">💻 オンライン</option>
+                                <option value="対面">🤝 対面</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={editingMendanLog.note}
+                                onChange={(e) =>
+                                  setEditingMendanLog({
+                                    ...editingMendanLog,
+                                    note: e.target.value,
+                                  })
+                                }
+                                placeholder={isJp ? 'メモ...' : 'Ghi chú...'}
+                                className="w-36 rounded border border-slate-300 px-1.5 py-0.5 text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveEditedMendanLog(record)}
+                                className="rounded bg-[#16A34A] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#15803D] cursor-pointer"
+                              >
+                                {isJp ? '保存' : 'Lưu'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingMendanLog(null)}
+                                className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              >
+                                {isJp ? '取消' : 'Hủy'}
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={m.id} className="flex flex-wrap items-center gap-2 text-[#475569]">
+                            <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                              {m.date}
+                            </span>
+                            <span>🗓️ {m.method}</span>
+                            {m.note && <span>· {m.note}</span>}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingMendanLog({
+                                  recordId: record.id,
+                                  entryId: m.id,
+                                  date: m.date,
+                                  method: m.method,
+                                  note: m.note || '',
+                                })
+                              }
+                              title={isJp ? '日付・メモを修正' : 'Sửa ngày / ghi chú Mendan'}
+                              className="rounded px-1 py-0.2 text-[10px] text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                            >
+                              ✏️
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMendanLog(record, m.id)}
+                              title={isJp ? 'この定期面談履歴を削除' : 'Xóa dòng Mendan này'}
+                              className="rounded px-1 py-0.2 text-[10px] text-rose-600 hover:bg-rose-100 cursor-pointer"
+                            >
+                              🗑️
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -2854,7 +3181,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       </p>
                     ) : (
                       <div className="space-y-2">
-                        {historyLogs.slice(0, 10).map((entry) => {
+                        {historyLogs.slice(0, 20).map((entry) => {
                           const reactMeta = entry.reactionStatus
                             ? WEEKLY_REACTION_META[entry.reactionStatus]
                             : null;
@@ -2867,25 +3194,39 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                                 <span className="font-mono text-[11px] font-bold text-[#0F172A] tabular-nums">
                                   📤 {entry.sentAt} · {entry.topicLabel}
                                 </span>
-                                {entry.replyConfirmedAt ? (
-                                  <span
-                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                                      reactMeta?.badgeClass ||
-                                      'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                    }`}
+                                <div className="flex items-center gap-1.5">
+                                  {entry.replyConfirmedAt ? (
+                                    <span
+                                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        reactMeta?.badgeClass ||
+                                        'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                      }`}
+                                    >
+                                      ✅ {entry.replyConfirmedAt} ·{' '}
+                                      {reactMeta
+                                        ? isJp
+                                          ? reactMeta.labelJa
+                                          : reactMeta.labelVi
+                                        : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                      ⏳ {isJp ? '返信待ち' : 'Đang chờ trả lời'}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteHistoryLog(record, entry.id)}
+                                    title={
+                                      isJp
+                                        ? 'この連絡履歴を削除'
+                                        : 'Xóa dòng lịch sử liên lạc này'
+                                    }
+                                    className="rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-100 cursor-pointer"
                                   >
-                                    ✅ {entry.replyConfirmedAt} ·{' '}
-                                    {reactMeta
-                                      ? isJp
-                                        ? reactMeta.labelJa
-                                        : reactMeta.labelVi
-                                      : ''}
-                                  </span>
-                                ) : (
-                                  <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                    ⏳ {isJp ? '返信待ち' : 'Đang chờ trả lời'}
-                                  </span>
-                                )}
+                                    🗑️
+                                  </button>
+                                </div>
                               </div>
                               {entry.replySummary && (
                                 <div className="mt-1 text-xs font-medium text-[#1E293B]">
@@ -2895,13 +3236,6 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             </div>
                           );
                         })}
-                        {historyLogs.length > 10 && (
-                          <div className="text-[11px] text-[#64748B]">
-                            {isJp
-                              ? `※ 直近10件を表示中（全${historyLogs.length}件）`
-                              : `※ Đang hiển thị 10 lần gần nhất (tổng ${historyLogs.length} lần)`}
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
