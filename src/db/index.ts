@@ -28,14 +28,26 @@ export function resolveSqlHost(): string | undefined {
 }
 
 function createPoolForHost(host: string | undefined): Pool {
-  const pool = new Pool({
-    host,
-    user: process.env.SQL_USER,
-    password: process.env.SQL_PASSWORD,
-    database: process.env.SQL_DB_NAME,
-    max: 10,
-    connectionTimeoutMillis: 5000,
-  });
+  const databaseUrl = (process.env.DATABASE_URL || '').trim();
+  const pool =
+    !host && databaseUrl
+      ? new Pool({
+          connectionString: databaseUrl,
+          ssl:
+            process.env.PGSSL === 'disable' || databaseUrl.includes('localhost')
+              ? false
+              : { rejectUnauthorized: false },
+          max: 10,
+          connectionTimeoutMillis: 5000,
+        })
+      : new Pool({
+          host,
+          user: process.env.SQL_USER,
+          password: process.env.SQL_PASSWORD,
+          database: process.env.SQL_DB_NAME,
+          max: 10,
+          connectionTimeoutMillis: 5000,
+        });
 
   pool.on('error', () => {
     global._dbHealthCache = {
@@ -76,29 +88,39 @@ export async function isDatabaseAvailable(): Promise<boolean> {
   }
 
   const host = resolveSqlHost();
-  if (
-    !host ||
-    !process.env.SQL_USER ||
-    !process.env.SQL_PASSWORD ||
-    !process.env.SQL_DB_NAME
-  ) {
+  const databaseUrl = (process.env.DATABASE_URL || '').trim();
+  const hasHostConfig = Boolean(
+    host && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
+  );
+  if (!hasHostConfig && !databaseUrl) {
     global._dbHealthCache = { available: false, checkedAt: now };
     if (!global._dbFallbackLogged) {
       global._dbFallbackLogged = true;
-      console.log('[DB] Cloud SQL socket not active; running in local fallback mode.');
+      console.log('[DB] PostgreSQL not configured; using server file snapshot storage.');
     }
     return false;
   }
 
   try {
-    await pool.query('SELECT 1');
+    const checkRes = await pool.query<{ tbl: string | null }>(
+      "SELECT to_regclass('public.users') AS tbl"
+    );
+    const hasUsersTable = Boolean(checkRes.rows?.[0]?.tbl);
+    if (!hasUsersTable) {
+      global._dbHealthCache = { available: false, checkedAt: Date.now() };
+      if (!global._dbFallbackLogged) {
+        global._dbFallbackLogged = true;
+        console.log('[DB] PostgreSQL tables not initialized; using server file snapshot storage.');
+      }
+      return false;
+    }
     global._dbHealthCache = { available: true, checkedAt: Date.now() };
     return true;
   } catch {
     global._dbHealthCache = { available: false, checkedAt: Date.now() };
     if (!global._dbFallbackLogged) {
       global._dbFallbackLogged = true;
-      console.log('[DB] Cloud SQL unreachable; running in local fallback mode.');
+      console.log('[DB] PostgreSQL unreachable; using server file snapshot storage.');
     }
     return false;
   }

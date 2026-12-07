@@ -220,16 +220,19 @@ function buildPersonDataFromContractChange(
   };
 }
 
+const EMPTY_RESIGNATIONS: ResignationRecord[] = [];
+const EMPTY_CONTRACT_CHANGES: ContractChangeRecord[] = [];
+
 export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   isOpen,
   onClose,
   lang,
   initialMode,
-  initialResignations = [],
-  initialContractChanges = [],
+  initialResignations = EMPTY_RESIGNATIONS,
+  initialContractChanges = EMPTY_CONTRACT_CHANGES,
   initialCandidate = null,
-  resignations = [],
-  contractChanges = [],
+  resignations = EMPTY_RESIGNATIONS,
+  contractChanges = EMPTY_CONTRACT_CHANGES,
   candidates,
   companies,
   supportOrgs,

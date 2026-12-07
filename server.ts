@@ -21,6 +21,10 @@ import {
   upsertMessengerCandidate,
   type MessengerExtractedProfile,
 } from './src/db/crmRepository.ts';
+import {
+  loadUserFileSnapshot,
+  saveUserFileSnapshot,
+} from './src/db/fileSnapshotStore.ts';
 import type { Candidate, ResignationRecord, WeeklyFollowupRecord } from './src/types/crm.ts';
 import {
   extractAnnualSalaryText,
@@ -2783,14 +2787,25 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
   });
 
   // =========================================================================
-  // PROTECTED CLOUD SQL CRM & CHAT PERSISTENCE ROUTES
+  // PROTECTED CLOUD SQL + SERVER FILE SNAPSHOT CRM PERSISTENCE ROUTES
   // =========================================================================
   app.get('/api/crm/state', requireAuth, async (req: AuthRequest, res) => {
     const bufferedCandidates = Array.from(
       pendingWebhookCandidates.values()
     ).map((item) => item.candidate);
+    const userUid = req.user?.uid || req.dbUser?.uid || '';
+
+    const fileSnapshot = userUid ? await loadUserFileSnapshot(userUid) : null;
 
     if (req.dbAvailable === false || !req.dbUser || req.dbUser.id <= 0) {
+      if (fileSnapshot && fileSnapshot.hasExistingData) {
+        res.json({
+          ...fileSnapshot,
+          pendingWebhookCandidates: bufferedCandidates,
+          storageMode: 'server_file',
+        });
+        return;
+      }
       res.json({
         candidates: [],
         schoolStudents: [],
@@ -2801,7 +2816,7 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         weeklyFollowups: [],
         pendingWebhookCandidates: bufferedCandidates,
         hasExistingData: false,
-        storageMode: 'local_fallback',
+        storageMode: 'server_file',
       });
       return;
     }
@@ -2818,12 +2833,40 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         pendingWebhookCandidates.clear();
       }
       const data = await loadUserCrmData(req.dbUser.id);
-      res.json({ ...data, pendingWebhookCandidates: [], storageMode: 'cloudsql' });
+      const dbTs = data.updatedAt ? Date.parse(data.updatedAt) : 0;
+      const fileTs = fileSnapshot?.updatedAt ? Date.parse(fileSnapshot.updatedAt) : 0;
+
+      if (fileSnapshot?.hasExistingData && (!data.hasExistingData || fileTs > dbTs)) {
+        res.json({
+          ...fileSnapshot,
+          pendingWebhookCandidates: [],
+          storageMode: 'cloudsql',
+        });
+        return;
+      }
+
+      res.json({
+        ...data,
+        kpiMonthlyTargets: data.kpiMonthlyTargets ?? fileSnapshot?.kpiMonthlyTargets,
+        kpiSettings: data.kpiSettings ?? fileSnapshot?.kpiSettings,
+        dailyFocusCompleted: data.dailyFocusCompleted ?? fileSnapshot?.dailyFocusCompleted,
+        updatedAt: data.updatedAt || fileSnapshot?.updatedAt,
+        pendingWebhookCandidates: [],
+        storageMode: 'cloudsql',
+      });
     } catch (err) {
       console.warn(
-        '[/api/crm/state] Falling back to local mode due to DB error:',
+        '[/api/crm/state] Falling back to server file store due to DB error:',
         err instanceof Error ? err.message : err
       );
+      if (fileSnapshot && fileSnapshot.hasExistingData) {
+        res.json({
+          ...fileSnapshot,
+          pendingWebhookCandidates: bufferedCandidates,
+          storageMode: 'server_file',
+        });
+        return;
+      }
       res.json({
         candidates: [],
         schoolStudents: [],
@@ -2834,12 +2877,12 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         weeklyFollowups: [],
         pendingWebhookCandidates: bufferedCandidates,
         hasExistingData: false,
-        storageMode: 'local_fallback',
+        storageMode: 'server_file',
       });
     }
   });
 
-  app.put('/api/crm/state', requireAuth, async (req: AuthRequest, res) => {
+  const handleSaveCrmStateRoute = async (req: AuthRequest, res: express.Response) => {
     try {
       const {
         candidates,
@@ -2851,6 +2894,10 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         weeklyFollowups,
         nyukanCompanyMasters,
         nyukanSupportOrgs,
+        kpiMonthlyTargets,
+        kpiSettings,
+        dailyFocusCompleted,
+        updatedAt,
       } = req.body ?? {};
       if (
         !Array.isArray(candidates) ||
@@ -2862,12 +2909,12 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         return;
       }
 
-      if (req.dbAvailable === false || !req.dbUser || req.dbUser.id <= 0) {
-        res.json({ ok: true, storageMode: 'local_fallback' });
-        return;
-      }
+      const savedAt = new Date().toISOString();
+      const effectiveUpdatedAt =
+        typeof updatedAt === 'string' && updatedAt.trim() ? updatedAt.trim() : savedAt;
+      const userUid = req.user?.uid || req.dbUser?.uid || '';
 
-      await saveUserCrmSnapshot(req.dbUser.id, {
+      const snapshotPayload = {
         candidates,
         schoolStudents,
         kyujins,
@@ -2875,9 +2922,7 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         resignations: Array.isArray(resignations)
           ? (resignations as ResignationRecord[])
           : undefined,
-        contractChanges: Array.isArray(contractChanges)
-          ? contractChanges
-          : undefined,
+        contractChanges: Array.isArray(contractChanges) ? contractChanges : undefined,
         weeklyFollowups: Array.isArray(weeklyFollowups)
           ? (weeklyFollowups as WeeklyFollowupRecord[])
           : undefined,
@@ -2887,17 +2932,64 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         nyukanSupportOrgs: Array.isArray(nyukanSupportOrgs)
           ? nyukanSupportOrgs
           : undefined,
-      });
+        kpiMonthlyTargets:
+          kpiMonthlyTargets && typeof kpiMonthlyTargets === 'object'
+            ? kpiMonthlyTargets
+            : undefined,
+        kpiSettings:
+          kpiSettings && typeof kpiSettings === 'object' ? kpiSettings : undefined,
+        dailyFocusCompleted:
+          dailyFocusCompleted && typeof dailyFocusCompleted === 'object'
+            ? dailyFocusCompleted
+            : undefined,
+        updatedAt: effectiveUpdatedAt,
+      };
 
-      res.json({ ok: true, storageMode: 'cloudsql' });
+      let fileSaved = false;
+      if (userUid) {
+        try {
+          await saveUserFileSnapshot(userUid, { ...snapshotPayload, savedAt });
+          fileSaved = true;
+        } catch (fileErr) {
+          console.warn(
+            '[/api/save] File snapshot write failed:',
+            fileErr instanceof Error ? fileErr.message : fileErr
+          );
+        }
+      }
+
+      let sqlSaved = false;
+      if (req.dbAvailable !== false && req.dbUser && req.dbUser.id > 0) {
+        try {
+          await saveUserCrmSnapshot(req.dbUser.id, snapshotPayload);
+          sqlSaved = true;
+        } catch (dbErr) {
+          console.warn(
+            '[/api/save] DB write skipped; file snapshot retained:',
+            dbErr instanceof Error ? dbErr.message : dbErr
+          );
+        }
+      }
+
+      if (!fileSaved && !sqlSaved) {
+        res.status(500).json({ error: 'Failed to persist CRM snapshot on server.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        storageMode: sqlSaved ? 'cloudsql' : 'server_file',
+        savedAt,
+        updatedAt: effectiveUpdatedAt,
+      });
     } catch (err) {
-      console.warn(
-        '[/api/crm/state PUT] DB write skipped; using local fallback:',
-        err instanceof Error ? err.message : err
-      );
-      res.json({ ok: true, storageMode: 'local_fallback' });
+      console.error('[/api/save] Unexpected error:', err);
+      res.status(500).json({ error: 'Failed to persist CRM snapshot on server.' });
     }
-  });
+  };
+
+  app.put('/api/crm/state', requireAuth, handleSaveCrmStateRoute);
+  app.post('/api/save', requireAuth, handleSaveCrmStateRoute);
 
   app.get('/api/chat/history', requireAuth, async (req: AuthRequest, res) => {
     if (req.dbAvailable === false || !req.dbUser || req.dbUser.id <= 0) {

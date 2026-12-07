@@ -24,6 +24,9 @@ import {
 import type {
   Candidate,
   ContractChangeRecord,
+  DailyFocusCompletionMap,
+  KpiEvaluationSettings,
+  KpiMonthlyTargetMap,
   KyujinCompany,
   NyukanCompanyMaster,
   PtPartner,
@@ -39,6 +42,10 @@ interface NyukanMastersPayload {
   nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
   contractChanges?: ContractChangeRecord[];
   weeklyFollowups?: WeeklyFollowupRecord[];
+  kpiMonthlyTargets?: KpiMonthlyTargetMap;
+  kpiSettings?: KpiEvaluationSettings;
+  dailyFocusCompleted?: DailyFocusCompletionMap;
+  updatedAt?: string;
 }
 
 export interface MessengerExtractedProfile {
@@ -60,6 +67,10 @@ export interface CrmSnapshot {
   weeklyFollowups?: WeeklyFollowupRecord[];
   nyukanCompanyMasters?: NyukanCompanyMaster[];
   nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
+  kpiMonthlyTargets?: KpiMonthlyTargetMap;
+  kpiSettings?: KpiEvaluationSettings;
+  dailyFocusCompleted?: DailyFocusCompletionMap;
+  updatedAt?: string;
 }
 
 export async function loadUserCrmData(userId: number): Promise<
@@ -105,6 +116,10 @@ export async function loadUserCrmData(userId: number): Promise<
     let nyukanSupportOrgs: RegisteredSupportOrgMaster[] | undefined;
     let contractChanges: ContractChangeRecord[] | undefined;
     let weeklyFollowups: WeeklyFollowupRecord[] | undefined;
+    let kpiMonthlyTargets: KpiMonthlyTargetMap | undefined;
+    let kpiSettings: KpiEvaluationSettings | undefined;
+    let dailyFocusCompleted: DailyFocusCompletionMap | undefined;
+    let updatedAt: string | undefined;
 
     for (const r of ptRows) {
       if (r.recordId === NYUKAN_MASTERS_RECORD_ID) {
@@ -121,6 +136,18 @@ export async function loadUserCrmData(userId: number): Promise<
         if (Array.isArray(masterPayload.weeklyFollowups)) {
           weeklyFollowups = masterPayload.weeklyFollowups;
         }
+        if (masterPayload.kpiMonthlyTargets && typeof masterPayload.kpiMonthlyTargets === 'object') {
+          kpiMonthlyTargets = masterPayload.kpiMonthlyTargets;
+        }
+        if (masterPayload.kpiSettings && typeof masterPayload.kpiSettings === 'object') {
+          kpiSettings = masterPayload.kpiSettings;
+        }
+        if (masterPayload.dailyFocusCompleted && typeof masterPayload.dailyFocusCompleted === 'object') {
+          dailyFocusCompleted = masterPayload.dailyFocusCompleted;
+        }
+        if (typeof masterPayload.updatedAt === 'string') {
+          updatedAt = masterPayload.updatedAt;
+        }
       } else {
         filteredPtPartners.push(r.payload);
       }
@@ -136,6 +163,10 @@ export async function loadUserCrmData(userId: number): Promise<
       weeklyFollowups,
       nyukanCompanyMasters,
       nyukanSupportOrgs,
+      kpiMonthlyTargets,
+      kpiSettings,
+      dailyFocusCompleted,
+      updatedAt,
       hasExistingData:
         candRows.length > 0 ||
         kyujinRows.length > 0 ||
@@ -268,6 +299,10 @@ export async function saveUserCrmSnapshot(
       const weeklyFollowupList = Array.isArray(snapshot.weeklyFollowups)
         ? snapshot.weeklyFollowups
         : existingMastersPayload?.weeklyFollowups;
+      const kpiMonthlyTargetsVal = snapshot.kpiMonthlyTargets ?? existingMastersPayload?.kpiMonthlyTargets;
+      const kpiSettingsVal = snapshot.kpiSettings ?? existingMastersPayload?.kpiSettings;
+      const dailyFocusVal = snapshot.dailyFocusCompleted ?? existingMastersPayload?.dailyFocusCompleted;
+      const snapshotUpdatedAt = snapshot.updatedAt || new Date().toISOString();
 
       const ptInsertRows = realPtPartners.map((p) => ({
         userId,
@@ -280,7 +315,11 @@ export async function saveUserCrmSnapshot(
         Array.isArray(mastersCompanyList) ||
         Array.isArray(mastersSupportList) ||
         Array.isArray(contractChangeList) ||
-        Array.isArray(weeklyFollowupList)
+        Array.isArray(weeklyFollowupList) ||
+        kpiMonthlyTargetsVal ||
+        kpiSettingsVal ||
+        dailyFocusVal ||
+        snapshotUpdatedAt
       ) {
         ptInsertRows.push({
           userId,
@@ -291,6 +330,10 @@ export async function saveUserCrmSnapshot(
             nyukanSupportOrgs: mastersSupportList,
             contractChanges: contractChangeList,
             weeklyFollowups: weeklyFollowupList,
+            kpiMonthlyTargets: kpiMonthlyTargetsVal,
+            kpiSettings: kpiSettingsVal,
+            dailyFocusCompleted: dailyFocusVal,
+            updatedAt: snapshotUpdatedAt,
           } as unknown as PtPartner,
         });
       }

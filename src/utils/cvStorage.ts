@@ -206,34 +206,43 @@ export const persistCandidatesWithIdbFallback = async (
     }
   }
 
-  // Offload savedRirekisho (and portrait base64 photos) into IndexedDB
+  // Offload savedRirekisho (and portrait base64 photos) into IndexedDB,
+  // but write compact localStorage synchronously first so instant reloads never lose new records.
   const cvRecords = list
     .filter((c) => Boolean(c.id && c.savedRirekisho))
     .map((c) => ({ id: c.id, savedRirekisho: c.savedRirekisho! }));
+
+  const withoutPhotosStr = JSON.stringify(stripHeavyPhotosOnly(list));
+  let wroteCompactSync = false;
+  let compactWriteErr: string | undefined;
+  if (withoutPhotosStr.length <= LOCAL_STORAGE_SAFE_BYTES) {
+    const photoStrippedWrite = tryWriteLocal(withoutPhotosStr);
+    if (photoStrippedWrite.ok) {
+      wroteCompactSync = true;
+    } else {
+      compactWriteErr = photoStrippedWrite.err;
+    }
+  }
+
+  if (!wroteCompactSync) {
+    const withoutCvStr = JSON.stringify(stripEntireSavedRirekisho(list));
+    const cvStrippedWrite = tryWriteLocal(withoutCvStr);
+    if (cvStrippedWrite.ok) {
+      wroteCompactSync = true;
+    } else {
+      compactWriteErr = cvStrippedWrite.err;
+    }
+  }
 
   if (cvRecords.length > 0) {
     try {
       await saveCandidateCvsToIdb(cvRecords);
     } catch {
-      // Continue attempting compact write even if IDB fails
+      // Continue with compact localStorage copy
     }
   }
 
-  const withoutPhotosStr = JSON.stringify(stripHeavyPhotosOnly(list));
-  if (withoutPhotosStr.length <= LOCAL_STORAGE_SAFE_BYTES) {
-    const photoStrippedWrite = tryWriteLocal(withoutPhotosStr);
-    if (photoStrippedWrite.ok) {
-      return {
-        mode: 'indexeddb_offload',
-        byteSize,
-        offloadedCount: cvRecords.length,
-      };
-    }
-  }
-
-  const withoutCvStr = JSON.stringify(stripEntireSavedRirekisho(list));
-  const cvStrippedWrite = tryWriteLocal(withoutCvStr);
-  if (cvStrippedWrite.ok) {
+  if (wroteCompactSync) {
     return {
       mode: 'indexeddb_offload',
       byteSize,
@@ -246,7 +255,7 @@ export const persistCandidatesWithIdbFallback = async (
     byteSize,
     offloadedCount: cvRecords.length,
     errorMessage:
-      cvStrippedWrite.err ||
+      compactWriteErr ||
       'Dung lượng dữ liệu vượt quá giới hạn lưu trữ trình duyệt (localStorage QuotaExceededError).',
   };
 };

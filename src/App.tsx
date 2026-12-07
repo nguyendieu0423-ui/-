@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
   Bell,
@@ -265,30 +265,122 @@ import {
   type EigyoProposalDraft,
   type WeeklyScheduleEventType,
 } from './utils/dailySpeedupHelpers';
+import {
+  applyBackupRestorePlan,
+  type BackupRestoreMode,
+  type PreparedBackupRestoreData,
+} from './utils/backupRestoreHelpers';
 
 const MESSENGER_WEBHOOK_URL = 'https://fb-crm.ai.studio/api/webhooks/messenger';
 const FB_PAGE_LINK_STORAGE_KEY = 'tokutei_fb_page_link_v1';
 const CHANNEL_CLEANUP_VERSION_KEY = 'tokutei_crm_channel_cleanup_v2';
 
+interface LocalSnapshotMeta {
+  updatedAt: string;
+  revision: number;
+  dirty: boolean;
+  lastServerSavedAt?: string;
+  lastLocalSavedAt?: string;
+}
+
+interface AutoBackupSnapshotPayload {
+  updatedAt: string;
+  candidates?: Candidate[];
+  schoolStudents?: Candidate[];
+  kyujins?: KyujinCompany[];
+  ptPartners?: PtPartner[];
+  resignations?: ResignationRecord[];
+  contractChanges?: ContractChangeRecord[];
+  weeklyFollowups?: WeeklyFollowupRecord[];
+  nyukanCompanyMasters?: NyukanCompanyMaster[];
+  nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
+  kpiMonthlyTargets?: KpiMonthlyTargetMap;
+  kpiSettings?: KpiEvaluationSettings;
+  dailyFocusCompleted?: DailyFocusCompletionMap;
+}
+
+function readSnapshotMeta(): LocalSnapshotMeta | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SNAPSHOT_META);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalSnapshotMeta>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
+      dirty: Boolean(parsed.dirty),
+      lastServerSavedAt:
+        typeof parsed.lastServerSavedAt === 'string' ? parsed.lastServerSavedAt : '',
+      lastLocalSavedAt:
+        typeof parsed.lastLocalSavedAt === 'string' ? parsed.lastLocalSavedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSnapshotMeta(meta: LocalSnapshotMeta): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SNAPSHOT_META, JSON.stringify(meta));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readAutoBackupSnapshot(): AutoBackupSnapshotPayload | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AutoBackupSnapshotPayload>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as AutoBackupSnapshotPayload;
+  } catch {
+    return null;
+  }
+}
+
+function writeAutoBackupSnapshot(snapshot: AutoBackupSnapshotPayload): void {
+  try {
+    const serialized = JSON.stringify(snapshot);
+    if (serialized.length <= 2_400_000) {
+      localStorage.setItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT, serialized);
+      return;
+    }
+    const stripPhoto = (c: Candidate): Candidate =>
+      c.savedRirekisho
+        ? (() => {
+            const copy = { ...c };
+            delete copy.savedRirekisho;
+            return copy;
+          })()
+        : c;
+    const compact: AutoBackupSnapshotPayload = {
+      ...snapshot,
+      candidates: snapshot.candidates?.map(stripPhoto),
+      schoolStudents: snapshot.schoolStudents?.map(stripPhoto),
+    };
+    const compactSerialized = JSON.stringify(compact);
+    if (compactSerialized.length <= 2_400_000) {
+      localStorage.setItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT, compactSerialized);
+    }
+  } catch {
+    // ignore localStorage quota errors
+  }
+}
+
+function formatSavedClockHm(isoOrStamp?: string): string {
+  if (!isoOrStamp) return '';
+  const dt = new Date(isoOrStamp);
+  if (Number.isNaN(dt.getTime())) return '';
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 function readFallbackCandidates(): Candidate[] {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.CANDIDATES);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map(migrateCandidateRecord);
-      }
-    }
-  } catch {
-    // ignore storage parse errors
-  }
-  return INITIAL_CANDIDATES.map(migrateCandidateRecord);
-}
-
-function readFallbackSchoolStudents(): Candidate[] {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEYS.SCHOOL_STUDENTS);
-    if (saved) {
+    if (saved !== null) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
         return parsed.map(migrateCandidateRecord);
@@ -297,20 +389,47 @@ function readFallbackSchoolStudents(): Candidate[] {
   } catch {
     // ignore storage parse errors
   }
+  const backup = readAutoBackupSnapshot();
+  if (backup && Array.isArray(backup.candidates)) {
+    return backup.candidates.map(migrateCandidateRecord);
+  }
+  return INITIAL_CANDIDATES.map(migrateCandidateRecord);
+}
+
+function readFallbackSchoolStudents(): Candidate[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.SCHOOL_STUDENTS);
+    if (saved !== null) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return parsed.map(migrateCandidateRecord);
+      }
+    }
+  } catch {
+    // ignore storage parse errors
+  }
+  const backup = readAutoBackupSnapshot();
+  if (backup && Array.isArray(backup.schoolStudents)) {
+    return backup.schoolStudents.map(migrateCandidateRecord);
+  }
   return INITIAL_SCHOOL_STUDENTS.map(migrateCandidateRecord);
 }
 
 function readFallbackKyujins(): KyujinCompany[] {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.KYUJINS);
-    if (saved) {
+    if (saved !== null) {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return deduplicateAndNormalizeKyujins(parsed);
       }
     }
   } catch {
     // ignore storage parse errors
+  }
+  const backup = readAutoBackupSnapshot();
+  if (backup && Array.isArray(backup.kyujins)) {
+    return deduplicateAndNormalizeKyujins(backup.kyujins);
   }
   return deduplicateAndNormalizeKyujins(INITIAL_KYUJINS);
 }
@@ -842,6 +961,7 @@ export default function App() {
 
     if (isSchool) setSchoolStudents(updater);
     else setCandidates(updater);
+    requestImmediateServerSave();
 
     if (registerProposed) {
       setEigyoProposalModal(null);
@@ -930,10 +1050,58 @@ export default function App() {
   const sqlHydratedForUidRef = useRef<string | null>(null);
   const sqlSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipNextSqlSaveRef = useRef(false);
+  const latestIdTokenRef = useRef<string | null>(null);
+  const initialMetaRef = useRef<LocalSnapshotMeta | null>(readSnapshotMeta());
+  const localRevisionRef = useRef<number>(initialMetaRef.current?.revision || 0);
+  const snapshotUpdatedAtRef = useRef<string>(initialMetaRef.current?.updatedAt || '');
+  const dirtyPendingRef = useRef<boolean>(Boolean(initialMetaRef.current?.dirty));
+  const saveInFlightRef = useRef(false);
+  const queuedResaveRef = useRef(false);
+  const immediateSavePendingRef = useRef(false);
+  const immediateSaveFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const executeServerSaveRef = useRef<() => Promise<boolean>>(async () => false);
+  const hasMountedPersistRef = useRef(false);
+  const [serverSaveState, setServerSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>(
+    () => (initialMetaRef.current?.lastServerSavedAt ? 'saved' : 'idle')
+  );
+  const [lastServerSavedAt, setLastServerSavedAt] = useState<string>(
+    () => initialMetaRef.current?.lastServerSavedAt || ''
+  );
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<string>(
+    () => initialMetaRef.current?.lastLocalSavedAt || ''
+  );
+  const lastServerSavedAtRef = useRef<string>(initialMetaRef.current?.lastServerSavedAt || '');
+  const lastLocalSavedAtRef = useRef<string>(initialMetaRef.current?.lastLocalSavedAt || '');
+  const authStatusRef = useRef(authStatus);
+  const authUserRef = useRef(authUser);
+  authStatusRef.current = authStatus;
+  authUserRef.current = authUser;
+  const [serverStorageMode, setServerStorageMode] = useState<string>('');
+
+  const requestImmediateServerSave = useCallback(() => {
+    immediateSavePendingRef.current = true;
+    if (sqlSyncTimerRef.current) {
+      clearTimeout(sqlSyncTimerRef.current);
+      sqlSyncTimerRef.current = null;
+    }
+    if (immediateSaveFallbackTimerRef.current) {
+      clearTimeout(immediateSaveFallbackTimerRef.current);
+    }
+    immediateSaveFallbackTimerRef.current = setTimeout(() => {
+      immediateSaveFallbackTimerRef.current = null;
+      if (immediateSavePendingRef.current) {
+        immediateSavePendingRef.current = false;
+        void executeServerSaveRef.current();
+      }
+    }, 80);
+  }, []);
 
   // Toast Notification & Backup Restore Diagnostic Alert
   const [toastMsg, setToastMsg] = useState('');
   const [backupRestoreError, setBackupRestoreError] = useState<string | null>(null);
+  const [pendingBackupRestore, setPendingBackupRestore] =
+    useState<PreparedBackupRestoreData | null>(null);
+  const [isApplyingBackupRestore, setIsApplyingBackupRestore] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const kyujinFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1653,6 +1821,7 @@ export default function App() {
           ? [protectedRec, ...prev]
           : prev.map((r) => (r.id === protectedRec.id ? protectedRec : r));
       });
+      requestImmediateServerSave();
       showToast(
         isNew
           ? uiLang === 'jp'
@@ -1663,7 +1832,7 @@ export default function App() {
           : `✅ Đã cập nhật hồ sơ (đã bật bảo vệ chống ghi đè GAS): ${getResignationDisplayName(protectedRec, uiLang)}`
       );
     },
-    [executeCalendarDelete, executeCalendarSyncForDraft, showToast, uiLang]
+    [requestImmediateServerSave, showToast, uiLang]
   );
 
   const handleResignationStatusChange = useCallback(
@@ -2041,6 +2210,7 @@ export default function App() {
           ? [protectedRec, ...prev]
           : prev.map((c) => (c.id === protectedRec.id ? protectedRec : c));
       });
+      requestImmediateServerSave();
       const labelName = protectedRec.fullName || protectedRec.fbName || '';
       showToast(
         isNew
@@ -2052,7 +2222,7 @@ export default function App() {
           : `✅ Đã cập nhật hồ sơ đổi hợp đồng (GAS保護ON): ${labelName}`
       );
     },
-    [showToast, uiLang]
+    [requestImmediateServerSave, showToast, uiLang]
   );
 
   const handleBulkUpdateContractChanges = useCallback((updatedRecords: ContractChangeRecord[]) => {
@@ -2159,9 +2329,13 @@ export default function App() {
   // ==========================================================================
   // WEEKLY FOLLOW-UP (週1回フォロー連絡) HANDLERS
   // ==========================================================================
-  const handleSaveWeeklyFollowups = useCallback((nextRecords: WeeklyFollowupRecord[]) => {
-    setWeeklyFollowups(nextRecords.map((item) => normalizeWeeklyFollowupDates(item)));
-  }, []);
+  const handleSaveWeeklyFollowups = useCallback(
+    (nextRecords: WeeklyFollowupRecord[]) => {
+      setWeeklyFollowups(nextRecords.map((item) => normalizeWeeklyFollowupDates(item)));
+      requestImmediateServerSave();
+    },
+    [requestImmediateServerSave]
+  );
 
   const handleSaveSingleWeeklyFollowup = useCallback(
     (record: WeeklyFollowupRecord, isNew = false) => {
@@ -2174,8 +2348,9 @@ export default function App() {
           ? [normalized, ...prev]
           : prev.map((item) => (item.id === normalized.id ? normalized : item))
       );
+      requestImmediateServerSave();
     },
-    []
+    [requestImmediateServerSave]
   );
 
   const handleDeleteWeeklyFollowup = useCallback(
@@ -2382,14 +2557,32 @@ export default function App() {
 
   useEffect(() => {
     void fetchWebhookStatus(null);
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       if (!user) {
         sqlHydratedForUidRef.current = null;
+        latestIdTokenRef.current = null;
         setAuthStatus('signed_out');
       }
     });
-    return () => unsub();
+    const unsubToken = onIdTokenChanged(auth, (user) => {
+      if (!user) {
+        latestIdTokenRef.current = null;
+        return;
+      }
+      void user
+        .getIdToken()
+        .then((tok) => {
+          latestIdTokenRef.current = tok;
+        })
+        .catch(() => {
+          // ignore token refresh failure
+        });
+    });
+    return () => {
+      unsubAuth();
+      unsubToken();
+    };
   }, [fetchWebhookStatus]);
 
   const mergePendingWebhookCandidates = useCallback(
@@ -2422,19 +2615,139 @@ export default function App() {
     []
   );
 
+  const latestPayloadRef = useRef({
+    candidates,
+    schoolStudents,
+    kyujins,
+    ptPartners,
+    resignations,
+    contractChanges,
+    weeklyFollowups,
+    nyukanCompanyMasters,
+    nyukanSupportOrgs,
+    kpiMonthlyTargets,
+    kpiSettings,
+    dailyFocusCompleted,
+  });
+
+  latestPayloadRef.current = {
+    candidates,
+    schoolStudents,
+    kyujins,
+    ptPartners,
+    resignations,
+    contractChanges,
+    weeklyFollowups,
+    nyukanCompanyMasters,
+    nyukanSupportOrgs,
+    kpiMonthlyTargets,
+    kpiSettings,
+    dailyFocusCompleted,
+  };
+
+  const executeServerSave = useCallback(
+    async (override?: {
+      payload?: typeof latestPayloadRef.current;
+      updatedAt?: string;
+      revision?: number;
+    }) => {
+      if (!auth.currentUser || authStatus !== 'signed_in') return false;
+      if (saveInFlightRef.current) {
+        queuedResaveRef.current = true;
+        return false;
+      }
+
+      saveInFlightRef.current = true;
+      setServerSaveState('saving');
+      const revisionBeingSaved = override?.revision ?? localRevisionRef.current;
+      const payloadToSave = override?.payload ?? latestPayloadRef.current;
+      const updatedAtToSave =
+        override?.updatedAt ?? (snapshotUpdatedAtRef.current || new Date().toISOString());
+
+      try {
+        const token = await auth.currentUser.getIdToken();
+        if (!token) {
+          setServerSaveState('error');
+          return false;
+        }
+        latestIdTokenRef.current = token;
+
+        const resp = await fetch('/api/save', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            ...payloadToSave,
+            updatedAt: updatedAtToSave,
+          }),
+        });
+
+        if (!resp.ok) {
+          setServerSaveState('error');
+          return false;
+        }
+
+        const result = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          storageMode?: string;
+          savedAt?: string;
+          updatedAt?: string;
+        };
+
+        const confirmedAt = result.savedAt || result.updatedAt || new Date().toISOString();
+        if (result.storageMode) setServerStorageMode(result.storageMode);
+
+        if (localRevisionRef.current === revisionBeingSaved) {
+          dirtyPendingRef.current = false;
+          setServerSaveState('saved');
+          lastServerSavedAtRef.current = confirmedAt;
+          setLastServerSavedAt(confirmedAt);
+          writeSnapshotMeta({
+            updatedAt: updatedAtToSave,
+            revision: revisionBeingSaved,
+            dirty: false,
+            lastServerSavedAt: confirmedAt,
+            lastLocalSavedAt: lastLocalSavedAtRef.current || confirmedAt,
+          });
+        } else {
+          queuedResaveRef.current = true;
+        }
+        return true;
+      } catch {
+        setServerSaveState('error');
+        return false;
+      } finally {
+        saveInFlightRef.current = false;
+        if (queuedResaveRef.current) {
+          queuedResaveRef.current = false;
+          void executeServerSave();
+        }
+      }
+    },
+    [authStatus]
+  );
+
+  executeServerSaveRef.current = executeServerSave;
+
   const refreshCrmFromSql = useCallback(
     async (silent = false) => {
       if (!auth.currentUser || authStatus !== 'signed_in') {
         if (!silent) {
           await fetchWebhookStatus(null);
-          showToast('ℹ️ Đang dùng chế độ làm việc mở (localStorage). Đăng nhập Google để đồng bộ Cloud SQL.');
+          showToast('ℹ️ Đang dùng chế độ làm việc mở (localStorage). Đăng nhập Google để đồng bộ Cloud SQL / Server.');
         }
+        return;
+      }
+      if (silent && (dirtyPendingRef.current || saveInFlightRef.current || queuedResaveRef.current)) {
         return;
       }
       if (!silent) setIsRefreshingSql(true);
       try {
         const token = await auth.currentUser.getIdToken();
         if (!token) return;
+        latestIdTokenRef.current = token;
         const resp = await fetch('/api/crm/state', {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -2450,9 +2763,17 @@ export default function App() {
           weeklyFollowups?: WeeklyFollowupRecord[];
           nyukanCompanyMasters?: NyukanCompanyMaster[];
           nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
+          kpiMonthlyTargets?: KpiMonthlyTargetMap;
+          kpiSettings?: KpiEvaluationSettings;
+          dailyFocusCompleted?: DailyFocusCompletionMap;
           pendingWebhookCandidates?: Candidate[];
           storageMode?: string;
+          updatedAt?: string;
         };
+
+        if (data.storageMode) setServerStorageMode(data.storageMode);
+        const isServerBacked =
+          data.storageMode === 'cloudsql' || data.storageMode === 'server_file';
 
         const mergeCandidateListNonDestructively = (
           prevList: Candidate[],
@@ -2483,10 +2804,11 @@ export default function App() {
           return [...localOnly, ...merged];
         };
 
-        if (
-          data.storageMode === 'cloudsql' &&
-          Array.isArray(data.candidates)
-        ) {
+        if (dirtyPendingRef.current && !silent) {
+          await executeServerSave();
+        }
+
+        if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.candidates)) {
           setCandidates((prev) => {
             const nonDestructive = mergeCandidateListNonDestructively(prev, data.candidates!);
             const merged = mergePendingWebhookCandidates(
@@ -2506,10 +2828,7 @@ export default function App() {
           );
         }
 
-        if (
-          data.storageMode === 'cloudsql' &&
-          Array.isArray(data.schoolStudents)
-        ) {
+        if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.schoolStudents)) {
           setSchoolStudents((prev) => {
             const merged = mergeCandidateListNonDestructively(prev, data.schoolStudents!);
             const nextJson = JSON.stringify(merged);
@@ -2519,10 +2838,24 @@ export default function App() {
           });
         }
 
-        if (
-          data.storageMode === 'cloudsql' &&
-          Array.isArray(data.resignations)
-        ) {
+        if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.kyujins) && data.kyujins.length > 0) {
+          const normalizedIncoming = deduplicateAndNormalizeKyujins(data.kyujins);
+          setKyujins((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(normalizedIncoming)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return normalizedIncoming;
+          });
+        }
+
+        if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.ptPartners) && data.ptPartners.length > 0) {
+          setPtPartners((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(data.ptPartners)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return data.ptPartners!;
+          });
+        }
+
+        if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.resignations)) {
           setResignations((prev) => {
             const prevMap = new Map(prev.map((item) => [item.id, item]));
             const incomingIds = new Set<string>();
@@ -2561,7 +2894,8 @@ export default function App() {
         }
 
         if (
-          data.storageMode === 'cloudsql' &&
+          isServerBacked &&
+          !dirtyPendingRef.current &&
           Array.isArray(data.contractChanges) &&
           data.contractChanges.length > 0
         ) {
@@ -2591,7 +2925,8 @@ export default function App() {
         }
 
         if (
-          data.storageMode === 'cloudsql' &&
+          isServerBacked &&
+          !dirtyPendingRef.current &&
           Array.isArray(data.nyukanCompanyMasters) &&
           data.nyukanCompanyMasters.length > 0
         ) {
@@ -2615,7 +2950,8 @@ export default function App() {
         }
 
         if (
-          data.storageMode === 'cloudsql' &&
+          isServerBacked &&
+          !dirtyPendingRef.current &&
           Array.isArray(data.nyukanSupportOrgs) &&
           data.nyukanSupportOrgs.length > 0
         ) {
@@ -2632,7 +2968,8 @@ export default function App() {
         }
 
         if (
-          data.storageMode === 'cloudsql' &&
+          isServerBacked &&
+          !dirtyPendingRef.current &&
           Array.isArray(data.weeklyFollowups) &&
           data.weeklyFollowups.length > 0
         ) {
@@ -2657,9 +2994,27 @@ export default function App() {
           });
         }
 
+        if (isServerBacked && !dirtyPendingRef.current && data.kpiSettings) {
+          const sanitized = sanitizeKpiEvaluationSettings(data.kpiSettings);
+          setKpiSettings((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(sanitized)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return sanitized;
+          });
+        }
+
+        if (isServerBacked && !dirtyPendingRef.current && data.kpiMonthlyTargets) {
+          const nextTargets = { ...DEFAULT_KPI_MONTHLY_TARGETS, ...data.kpiMonthlyTargets };
+          setKpiMonthlyTargets((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(nextTargets)) return prev;
+            skipNextSqlSaveRef.current = true;
+            return nextTargets;
+          });
+        }
+
         if (!silent) {
           await fetchWebhookStatus(token);
-          showToast('Đã đồng bộ dữ liệu mới nhất từ hệ thống & Messenger');
+          showToast('Đã đồng bộ dữ liệu mới nhất từ Server & Messenger');
         }
       } catch {
         if (!silent) {
@@ -2669,7 +3024,7 @@ export default function App() {
         if (!silent) setIsRefreshingSql(false);
       }
     },
-    [authStatus, fetchWebhookStatus, mergePendingWebhookCandidates, showToast]
+    [authStatus, executeServerSave, fetchWebhookStatus, mergePendingWebhookCandidates, showToast]
   );
 
   // Load CRM snapshot & webhook status upon Google sign-in
@@ -2684,6 +3039,7 @@ export default function App() {
       try {
         const token = await authUser.getIdToken();
         if (!token || cancelled) return;
+        latestIdTokenRef.current = token;
 
         const resp = await fetch('/api/crm/state', {
           headers: { Authorization: `Bearer ${token}` },
@@ -2710,16 +3066,30 @@ export default function App() {
           weeklyFollowups?: WeeklyFollowupRecord[];
           nyukanCompanyMasters?: NyukanCompanyMaster[];
           nyukanSupportOrgs?: RegisteredSupportOrgMaster[];
+          kpiMonthlyTargets?: KpiMonthlyTargetMap;
+          kpiSettings?: KpiEvaluationSettings;
+          dailyFocusCompleted?: DailyFocusCompletionMap;
           pendingWebhookCandidates?: Candidate[];
           hasExistingData?: boolean;
+          storageMode?: string;
+          updatedAt?: string;
         };
 
         if (cancelled) return;
 
+        if (data.storageMode) setServerStorageMode(data.storageMode);
         setAuthStatus('signed_in');
         void fetchWebhookStatus(token);
 
-        if (data.hasExistingData) {
+        const localMeta = readSnapshotMeta();
+        const serverUpdatedAt = typeof data.updatedAt === 'string' ? data.updatedAt : '';
+        const localUpdatedMs = localMeta?.updatedAt ? Date.parse(localMeta.updatedAt) : 0;
+        const serverUpdatedMs = serverUpdatedAt ? Date.parse(serverUpdatedAt) : 0;
+        const localIsNewer =
+          Boolean(localMeta?.dirty) ||
+          (localUpdatedMs > 0 && (!serverUpdatedMs || localUpdatedMs > serverUpdatedMs));
+
+        if (data.hasExistingData && !localIsNewer) {
           skipNextSqlSaveRef.current = true;
           const loadedCandidates = Array.isArray(data.candidates)
             ? data.candidates.map(migrateCandidateRecord)
@@ -2782,33 +3152,79 @@ export default function App() {
           if (Array.isArray(data.nyukanSupportOrgs) && data.nyukanSupportOrgs.length > 0) {
             setNyukanSupportOrgs(data.nyukanSupportOrgs);
           }
+          if (data.kpiMonthlyTargets) {
+            setKpiMonthlyTargets({ ...DEFAULT_KPI_MONTHLY_TARGETS, ...data.kpiMonthlyTargets });
+          }
+          if (data.kpiSettings) {
+            setKpiSettings(sanitizeKpiEvaluationSettings(data.kpiSettings));
+          }
+          if (data.dailyFocusCompleted) {
+            setDailyFocusCompleted(data.dailyFocusCompleted);
+          }
+
+          const syncedStamp = serverUpdatedAt || new Date().toISOString();
+          dirtyPendingRef.current = false;
+          snapshotUpdatedAtRef.current = syncedStamp;
+          setServerSaveState('saved');
+          lastServerSavedAtRef.current = syncedStamp;
+          setLastServerSavedAt(syncedStamp);
+          writeSnapshotMeta({
+            updatedAt: syncedStamp,
+            revision: localRevisionRef.current,
+            dirty: false,
+            lastServerSavedAt: syncedStamp,
+            lastLocalSavedAt: localMeta?.lastLocalSavedAt || syncedStamp,
+          });
         } else {
+          // Local data is newer OR server has no existing data yet -> preserve local & push to server
+          const currentLocal = latestPayloadRef.current;
           const seedCandidates = mergePendingWebhookCandidates(
-            readFallbackCandidates(),
+            currentLocal.candidates.length > 0 ? currentLocal.candidates : readFallbackCandidates(),
             data.pendingWebhookCandidates
           );
-          const seedSchools = readFallbackSchoolStudents();
-          const seedKyujins = readFallbackKyujins();
-          const seedPt = readFallbackPtPartners();
-          const seedResignations = readFallbackResignations();
-          const seedContractChanges = readFallbackContractChanges();
-          const seedWeeklyFollowups = readFallbackWeeklyFollowups();
-          const seedNyukanCompanies = cleanCompanyMastersList(readFallbackNyukanCompanies());
-          const seedNyukanSupportOrgs = readFallbackNyukanSupportOrgs();
+          const seedSchools =
+            currentLocal.schoolStudents.length > 0
+              ? currentLocal.schoolStudents
+              : readFallbackSchoolStudents();
+          const seedKyujins =
+            currentLocal.kyujins.length > 0 ? currentLocal.kyujins : readFallbackKyujins();
+          const seedPt =
+            currentLocal.ptPartners.length > 0 ? currentLocal.ptPartners : readFallbackPtPartners();
+          const seedResignations =
+            currentLocal.resignations.length > 0
+              ? currentLocal.resignations
+              : readFallbackResignations();
+          const seedContractChanges =
+            currentLocal.contractChanges.length > 0
+              ? currentLocal.contractChanges
+              : readFallbackContractChanges();
+          const seedWeeklyFollowups =
+            currentLocal.weeklyFollowups.length > 0
+              ? currentLocal.weeklyFollowups
+              : readFallbackWeeklyFollowups();
+          const seedNyukanCompanies =
+            currentLocal.nyukanCompanyMasters.length > 0
+              ? currentLocal.nyukanCompanyMasters
+              : cleanCompanyMastersList(readFallbackNyukanCompanies());
+          const seedNyukanSupportOrgs =
+            currentLocal.nyukanSupportOrgs.length > 0
+              ? currentLocal.nyukanSupportOrgs
+              : readFallbackNyukanSupportOrgs();
 
-          skipNextSqlSaveRef.current = true;
-          setCandidates(seedCandidates);
-          setSchoolStudents(seedSchools);
-          setKyujins(seedKyujins);
-          setPtPartners(seedPt);
-          setResignations(seedResignations);
-          setContractChanges(seedContractChanges);
-          setWeeklyFollowups(seedWeeklyFollowups);
-          setNyukanCompanyMasters(seedNyukanCompanies);
-          setNyukanSupportOrgs(seedNyukanSupportOrgs);
+          if (
+            Array.isArray(data.pendingWebhookCandidates) &&
+            data.pendingWebhookCandidates.length > 0
+          ) {
+            skipNextSqlSaveRef.current = true;
+            setCandidates(seedCandidates);
+          }
 
-          await fetch('/api/crm/state', {
-            method: 'PUT',
+          const pushUpdatedAt = localMeta?.updatedAt || new Date().toISOString();
+          snapshotUpdatedAtRef.current = pushUpdatedAt;
+          setServerSaveState('saving');
+
+          const saveResp = await fetch('/api/save', {
+            method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
@@ -2823,8 +3239,33 @@ export default function App() {
               weeklyFollowups: seedWeeklyFollowups,
               nyukanCompanyMasters: seedNyukanCompanies,
               nyukanSupportOrgs: seedNyukanSupportOrgs,
+              kpiMonthlyTargets: currentLocal.kpiMonthlyTargets,
+              kpiSettings: currentLocal.kpiSettings,
+              dailyFocusCompleted: currentLocal.dailyFocusCompleted,
+              updatedAt: pushUpdatedAt,
             }),
           });
+          if (saveResp.ok) {
+            const saveJson = (await saveResp.json().catch(() => ({}))) as {
+              savedAt?: string;
+              storageMode?: string;
+            };
+            const confirmedAt = saveJson.savedAt || new Date().toISOString();
+            if (saveJson.storageMode) setServerStorageMode(saveJson.storageMode);
+            dirtyPendingRef.current = false;
+            setServerSaveState('saved');
+            lastServerSavedAtRef.current = confirmedAt;
+            setLastServerSavedAt(confirmedAt);
+            writeSnapshotMeta({
+              updatedAt: pushUpdatedAt,
+              revision: localRevisionRef.current,
+              dirty: false,
+              lastServerSavedAt: confirmedAt,
+              lastLocalSavedAt: localMeta?.lastLocalSavedAt || confirmedAt,
+            });
+          } else {
+            setServerSaveState('error');
+          }
         }
         sqlHydratedForUidRef.current = authUser.uid;
       } catch {
@@ -2841,24 +3282,73 @@ export default function App() {
     };
   }, [authUser, fetchWebhookStatus, mergePendingWebhookCandidates]);
 
-  // Background poll every 20s for newly arrived Messenger Webhook candidates
+  // Background poll every 20s for newly arrived Messenger Webhook candidates / other device edits
   useEffect(() => {
     if (authStatus !== 'signed_in' || viewMode !== 'workspace') return;
     const timer = setInterval(() => {
-      if (!sqlSyncTimerRef.current) {
+      if (
+        !sqlSyncTimerRef.current &&
+        !dirtyPendingRef.current &&
+        !saveInFlightRef.current
+      ) {
         void refreshCrmFromSql(true);
       }
     }, 20000);
     return () => clearInterval(timer);
   }, [authStatus, viewMode, refreshCrmFromSql]);
 
-  // Debounced auto-save to PostgreSQL when signed in
+  // Flush unsaved CRM changes when page hides / unloads / closes
   useEffect(() => {
-    if (
-      authStatus !== 'signed_in' ||
-      !authUser ||
-      sqlHydratedForUidRef.current !== authUser.uid
-    ) {
+    const flushOnLeave = () => {
+      if (
+        !dirtyPendingRef.current ||
+        authStatus !== 'signed_in' ||
+        !latestIdTokenRef.current
+      ) {
+        return;
+      }
+      if (sqlSyncTimerRef.current) {
+        clearTimeout(sqlSyncTimerRef.current);
+        sqlSyncTimerRef.current = null;
+      }
+      try {
+        const bodyStr = JSON.stringify({
+          ...latestPayloadRef.current,
+          updatedAt: snapshotUpdatedAtRef.current || new Date().toISOString(),
+        });
+        void fetch('/api/save', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${latestIdTokenRef.current}`,
+          },
+          body: bodyStr,
+          keepalive: bodyStr.length < 60_000,
+        }).catch(() => {
+          // local backup is already persisted in localStorage
+        });
+      } catch {
+        // ignore serialization issues on unload
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushOnLeave();
+      }
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [authStatus]);
+
+  // Always-ON auto-save (Local Backup + Server POST /api/save), completely independent of GAS上書き保護中
+  useEffect(() => {
+    if (!hasMountedPersistRef.current) {
+      hasMountedPersistRef.current = true;
       return;
     }
 
@@ -2867,44 +3357,56 @@ export default function App() {
       return;
     }
 
-    if (sqlSyncTimerRef.current) clearTimeout(sqlSyncTimerRef.current);
-    sqlSyncTimerRef.current = setTimeout(async () => {
-      sqlSyncTimerRef.current = null;
-      try {
-        const token = await authUser.getIdToken();
-        if (!token) return;
-        await fetch('/api/crm/state', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            candidates,
-            schoolStudents,
-            kyujins,
-            ptPartners,
-            resignations,
-            contractChanges,
-            weeklyFollowups,
-            nyukanCompanyMasters,
-            nyukanSupportOrgs,
-          }),
-        });
-      } catch {
-        // Silent retry on next mutation
-      }
-    }, 800);
+    const nowIso = new Date().toISOString();
+    localRevisionRef.current += 1;
+    snapshotUpdatedAtRef.current = nowIso;
+    dirtyPendingRef.current = true;
+    lastLocalSavedAtRef.current = nowIso;
+    setLastLocalSavedAt(nowIso);
 
-    return () => {
+    writeSnapshotMeta({
+      updatedAt: nowIso,
+      revision: localRevisionRef.current,
+      dirty: true,
+      lastServerSavedAt: lastServerSavedAtRef.current || undefined,
+      lastLocalSavedAt: nowIso,
+    });
+    writeAutoBackupSnapshot({
+      updatedAt: nowIso,
+      ...latestPayloadRef.current,
+    });
+
+    if (
+      authStatusRef.current !== 'signed_in' ||
+      !authUserRef.current ||
+      sqlHydratedForUidRef.current !== authUserRef.current.uid
+    ) {
+      return;
+    }
+
+    if (immediateSavePendingRef.current) {
+      immediateSavePendingRef.current = false;
+      if (immediateSaveFallbackTimerRef.current) {
+        clearTimeout(immediateSaveFallbackTimerRef.current);
+        immediateSaveFallbackTimerRef.current = null;
+      }
       if (sqlSyncTimerRef.current) {
         clearTimeout(sqlSyncTimerRef.current);
         sqlSyncTimerRef.current = null;
       }
-    };
+      setServerSaveState('saving');
+      void executeServerSaveRef.current();
+      return;
+    }
+
+    setServerSaveState('saving');
+    if (!sqlSyncTimerRef.current) {
+      sqlSyncTimerRef.current = setTimeout(() => {
+        sqlSyncTimerRef.current = null;
+        void executeServerSaveRef.current();
+      }, 250);
+    }
   }, [
-    authStatus,
-    authUser,
     candidates,
     schoolStudents,
     kyujins,
@@ -2914,6 +3416,9 @@ export default function App() {
     weeklyFollowups,
     nyukanCompanyMasters,
     nyukanSupportOrgs,
+    kpiMonthlyTargets,
+    kpiSettings,
+    dailyFocusCompleted,
   ]);
 
   // Hydrate any offloaded CV / portrait photo payloads stored in IndexedDB on startup
@@ -3216,6 +3721,7 @@ export default function App() {
         : prev
     );
     setRirekishoStatusBanner({ type: 'success', text: t.rirekisho.savedToast });
+    requestImmediateServerSave();
     showToast(t.rirekisho.savedToast);
   };
 
@@ -4018,20 +4524,32 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           }
         });
         const csvCleaned = cleanupAndReclassifyCandidates(csvCandidates, csvStudents);
-        if (csvCleaned.candidates.length > 0) {
-          setCandidates(csvCleaned.candidates);
-          await persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, csvCleaned.candidates);
-        }
-        if (csvCleaned.schoolStudents.length > 0) {
-          setSchoolStudents(csvCleaned.schoolStudents);
-          await persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, csvCleaned.schoolStudents);
-        }
-        setGasWriteLocked(true);
-        showToast(
-          uiLang === 'jp'
-            ? `📂 CSVデータ復元完了：相談者 ${csvCleaned.candidates.length}名 ／ 留学生 ${csvCleaned.schoolStudents.length}名（新構造へ自動変換済）`
-            : `📂 Đã khôi phục & chuẩn hóa CSV: ${csvCleaned.candidates.length} ứng viên / ${csvCleaned.schoolStudents.length} DHS`
-        );
+        setPendingBackupRestore({
+          fileName: file.name,
+          isCsv: true,
+          hasCandidatesSection: csvCleaned.candidates.length > 0,
+          hasStudentsSection: csvCleaned.schoolStudents.length > 0,
+          hasKyujinsSection: false,
+          hasPtSection: false,
+          hasResignationsSection: false,
+          hasContractChangesSection: false,
+          hasWeeklyFollowupsSection: false,
+          hasNyukanMastersSection: false,
+          hasNyukanSupportOrgsSection: false,
+          hasKpiMonthlyTargets: false,
+          hasKpiSettings: false,
+          hasDailyFocusCompleted: false,
+          usedIndexedDbOffload: false,
+          candidates: csvCleaned.candidates,
+          schoolStudents: csvCleaned.schoolStudents,
+          kyujins: [],
+          ptPartners: [],
+          resignations: [],
+          contractChanges: [],
+          weeklyFollowups: [],
+          nyukanCompanyMasters: [],
+          nyukanSupportOrgs: [],
+        });
         return;
       }
 
@@ -4063,167 +4581,84 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           ? await compressSavedRirekishoInCandidates(cleanedBackup.schoolStudents)
           : [];
 
-      let usedIndexedDbOffload = false;
-      const storageErrors: string[] = [];
+      const parsedObj =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
 
-      if (migrated.hasCandidatesSection) {
-        setCandidates(compressedCandidates);
-        const persistRes = await persistCandidatesWithIdbFallback(
-          STORAGE_KEYS.CANDIDATES,
-          compressedCandidates
-        );
-        if (persistRes.mode === 'indexeddb_offload') usedIndexedDbOffload = true;
-        if (persistRes.mode === 'error' && persistRes.errorMessage) {
-          storageErrors.push(persistRes.errorMessage);
-        }
-      }
-
-      if (migrated.hasStudentsSection || (cleanedBackup && cleanedBackup.schoolStudents.length > 0)) {
-        setSchoolStudents(compressedStudents);
-        const persistStuRes = await persistCandidatesWithIdbFallback(
-          STORAGE_KEYS.SCHOOL_STUDENTS,
-          compressedStudents
-        );
-        if (persistStuRes.mode === 'indexeddb_offload') usedIndexedDbOffload = true;
-        if (persistStuRes.mode === 'error' && persistStuRes.errorMessage) {
-          storageErrors.push(persistStuRes.errorMessage);
-        }
-      }
-
-      if (migrated.hasKyujinsSection) {
-        setKyujins(migrated.kyujins);
-        const kjPersist = persistJsonWithQuotaCheck(STORAGE_KEYS.KYUJINS, migrated.kyujins);
-        if (!kjPersist.ok && kjPersist.errorMessage) {
-          storageErrors.push(`Kyujins: ${kjPersist.errorMessage}`);
-        }
-      }
-
-      if (migrated.hasPtSection) {
-        setPtPartners(migrated.ptPartners);
-        persistJsonWithQuotaCheck(STORAGE_KEYS.PT_PARTNERS, migrated.ptPartners);
-      }
-
-      if (migrated.hasResignationsSection) {
-        setResignations((prev) => {
-          const prevById = new Map(prev.map((item) => [item.id, item]));
-          return migrated.resignations.map((rawRow) =>
-            normalizeAndAutoComputeResignationDates(
-              mergeResignationWithGasProtection(
-                rawRow.id ? prevById.get(String(rawRow.id)) : undefined,
-                {
-                  ...rawRow,
-                  nationality: normalizeResignationNationality(
-                    typeof rawRow.nationality === 'string' ? rawRow.nationality : ''
-                  ),
-                },
-                gasWriteLocked
-              )
-            )
-          );
-        });
-      }
-
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        Array.isArray((parsed as { contractChanges?: unknown[] }).contractChanges)
-      ) {
-        setContractChanges(
-          (parsed as { contractChanges: ContractChangeRecord[] }).contractChanges.map((item) =>
-            normalizeAndAutoComputeContractChangeDates(item)
-          )
-        );
-      }
-
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        Array.isArray((parsed as { weeklyFollowups?: unknown[] }).weeklyFollowups)
-      ) {
-        setWeeklyFollowups(
-          (parsed as { weeklyFollowups: WeeklyFollowupRecord[] }).weeklyFollowups.map((item) =>
-            normalizeWeeklyFollowupDates(item)
-          )
-        );
-      }
-
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        Array.isArray((parsed as { nyukanCompanyMasters?: unknown[] }).nyukanCompanyMasters)
-      ) {
-        setNyukanCompanyMasters(
-          cleanCompanyMastersList(
-            (parsed as { nyukanCompanyMasters: NyukanCompanyMaster[] }).nyukanCompanyMasters
-          )
-        );
-      }
-
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        Array.isArray((parsed as { nyukanSupportOrgs?: unknown[] }).nyukanSupportOrgs)
-      ) {
-        setNyukanSupportOrgs(
-          (parsed as { nyukanSupportOrgs: RegisteredSupportOrgMaster[] }).nyukanSupportOrgs
-        );
-      }
-
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        (parsed as { kpiMonthlyTargets?: unknown }).kpiMonthlyTargets &&
-        typeof (parsed as { kpiMonthlyTargets?: unknown }).kpiMonthlyTargets === 'object' &&
-        !Array.isArray((parsed as { kpiMonthlyTargets?: unknown }).kpiMonthlyTargets)
-      ) {
-        setKpiMonthlyTargets({
-          ...DEFAULT_KPI_MONTHLY_TARGETS,
-          ...((parsed as { kpiMonthlyTargets: KpiMonthlyTargetMap }).kpiMonthlyTargets),
-        });
-      }
-
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        (parsed as { kpiSettings?: unknown }).kpiSettings &&
-        typeof (parsed as { kpiSettings?: unknown }).kpiSettings === 'object'
-      ) {
-        setKpiSettings(
-          sanitizeKpiEvaluationSettings(
-            (parsed as { kpiSettings: Partial<KpiEvaluationSettings> }).kpiSettings
-          )
-        );
-      }
-
-      if (storageErrors.length > 0) {
-        throw new Error(
-          uiLang === 'jp'
-            ? `ブラウザの保存容量上限（localStorage）を超えました：${storageErrors.join(' / ')}`
-            : `Vượt quá giới hạn lưu trữ trình duyệt (localStorage): ${storageErrors.join(' / ')}`
-        );
-      }
-
-      setGasWriteLocked(true);
-      const candCount = migrated.hasCandidatesSection
-        ? compressedCandidates.length
-        : candidates.length;
-      const stuCount = migrated.hasStudentsSection
-        ? compressedStudents.length
-        : schoolStudents.length;
-      const kyujinCount = migrated.hasKyujinsSection
-        ? migrated.kyujins.length
-        : kyujins.length;
-      const idbNote = usedIndexedDbOffload
-        ? uiLang === 'jp'
-          ? ' ・大容量CV/写真はIndexedDBへ退避済'
-          : ' (Ảnh/CV dung lượng lớn đã tự động lưu sang IndexedDB)'
-        : '';
-
-      showToast(
-        uiLang === 'jp'
-          ? `📂 データ復元完了（自動移行済）：相談者 ${candCount}名 ／ 留学生 ${stuCount}名 ／ 求人 ${kyujinCount}社${idbNote}`
-          : `📂 Khôi phục & chuẩn hóa xong: ${candCount} ứng viên / ${stuCount} DHS / ${kyujinCount} công ty${idbNote}`
+      const contractChangesArr =
+        parsedObj && Array.isArray(parsedObj.contractChanges)
+          ? (parsedObj.contractChanges as ContractChangeRecord[])
+          : [];
+      const weeklyFollowupsArr =
+        parsedObj && Array.isArray(parsedObj.weeklyFollowups)
+          ? (parsedObj.weeklyFollowups as WeeklyFollowupRecord[])
+          : [];
+      const nyukanMastersArr =
+        parsedObj && Array.isArray(parsedObj.nyukanCompanyMasters)
+          ? (parsedObj.nyukanCompanyMasters as NyukanCompanyMaster[])
+          : [];
+      const nyukanSupportOrgsArr =
+        parsedObj && Array.isArray(parsedObj.nyukanSupportOrgs)
+          ? (parsedObj.nyukanSupportOrgs as RegisteredSupportOrgMaster[])
+          : [];
+      const hasKpiMonthlyTargets = Boolean(
+        parsedObj?.kpiMonthlyTargets &&
+          typeof parsedObj.kpiMonthlyTargets === 'object' &&
+          !Array.isArray(parsedObj.kpiMonthlyTargets)
       );
+      const hasKpiSettings = Boolean(
+        parsedObj?.kpiSettings && typeof parsedObj.kpiSettings === 'object'
+      );
+      const hasDailyFocusCompleted = Boolean(
+        parsedObj?.dailyFocusCompleted &&
+          typeof parsedObj.dailyFocusCompleted === 'object' &&
+          !Array.isArray(parsedObj.dailyFocusCompleted)
+      );
+
+      setPendingBackupRestore({
+        fileName: file.name,
+        isCsv: false,
+        exportedAt:
+          typeof parsedObj?.exportedAt === 'string' ? parsedObj.exportedAt : undefined,
+        hasCandidatesSection: migrated.hasCandidatesSection,
+        hasStudentsSection:
+          migrated.hasStudentsSection ||
+          Boolean(cleanedBackup && cleanedBackup.schoolStudents.length > 0),
+        hasKyujinsSection: migrated.hasKyujinsSection,
+        hasPtSection: migrated.hasPtSection,
+        hasResignationsSection: migrated.hasResignationsSection,
+        hasContractChangesSection: Boolean(parsedObj && Array.isArray(parsedObj.contractChanges)),
+        hasWeeklyFollowupsSection: Boolean(parsedObj && Array.isArray(parsedObj.weeklyFollowups)),
+        hasNyukanMastersSection: Boolean(
+          parsedObj && Array.isArray(parsedObj.nyukanCompanyMasters)
+        ),
+        hasNyukanSupportOrgsSection: Boolean(
+          parsedObj && Array.isArray(parsedObj.nyukanSupportOrgs)
+        ),
+        hasKpiMonthlyTargets,
+        hasKpiSettings,
+        hasDailyFocusCompleted,
+        usedIndexedDbOffload: false,
+        candidates: compressedCandidates,
+        schoolStudents: compressedStudents,
+        kyujins: migrated.kyujins,
+        ptPartners: migrated.ptPartners,
+        resignations: migrated.resignations,
+        contractChanges: contractChangesArr,
+        weeklyFollowups: weeklyFollowupsArr,
+        nyukanCompanyMasters: nyukanMastersArr,
+        nyukanSupportOrgs: nyukanSupportOrgsArr,
+        kpiMonthlyTargets: hasKpiMonthlyTargets
+          ? (parsedObj!.kpiMonthlyTargets as KpiMonthlyTargetMap)
+          : undefined,
+        kpiSettings: hasKpiSettings
+          ? sanitizeKpiEvaluationSettings(parsedObj!.kpiSettings as Partial<KpiEvaluationSettings>)
+          : undefined,
+        dailyFocusCompleted: hasDailyFocusCompleted
+          ? (parsedObj!.dailyFocusCompleted as DailyFocusCompletionMap)
+          : undefined,
+      });
     } catch (err) {
       const errorDetail =
         err instanceof Error ? err.message : String(err || 'Lỗi không xác định');
@@ -4235,6 +4670,179 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       );
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleConfirmBackupRestore = async (mode: BackupRestoreMode) => {
+    if (!pendingBackupRestore || isApplyingBackupRestore) return;
+    setIsApplyingBackupRestore(true);
+    setBackupRestoreError(null);
+    try {
+      const currentSnapshot = {
+        candidates,
+        schoolStudents,
+        kyujins,
+        ptPartners,
+        resignations,
+        contractChanges,
+        weeklyFollowups,
+        nyukanCompanyMasters,
+        nyukanSupportOrgs,
+        kpiMonthlyTargets,
+        kpiSettings,
+        dailyFocusCompleted,
+      };
+
+      const { nextSnapshot, stats } = applyBackupRestorePlan(
+        currentSnapshot,
+        pendingBackupRestore,
+        mode,
+        gasWriteLocked
+      );
+
+      let usedIndexedDbOffload = false;
+      const storageErrors: string[] = [];
+
+      const persistRes = await persistCandidatesWithIdbFallback(
+        STORAGE_KEYS.CANDIDATES,
+        nextSnapshot.candidates
+      );
+      if (persistRes.mode === 'indexeddb_offload') usedIndexedDbOffload = true;
+      if (persistRes.mode === 'error' && persistRes.errorMessage) {
+        storageErrors.push(persistRes.errorMessage);
+      }
+
+      const persistStuRes = await persistCandidatesWithIdbFallback(
+        STORAGE_KEYS.SCHOOL_STUDENTS,
+        nextSnapshot.schoolStudents
+      );
+      if (persistStuRes.mode === 'indexeddb_offload') usedIndexedDbOffload = true;
+      if (persistStuRes.mode === 'error' && persistStuRes.errorMessage) {
+        storageErrors.push(persistStuRes.errorMessage);
+      }
+
+      const kjPersist = persistJsonWithQuotaCheck(STORAGE_KEYS.KYUJINS, nextSnapshot.kyujins);
+      if (!kjPersist.ok && kjPersist.errorMessage) {
+        storageErrors.push(`Kyujins: ${kjPersist.errorMessage}`);
+      }
+      persistJsonWithQuotaCheck(STORAGE_KEYS.PT_PARTNERS, nextSnapshot.ptPartners);
+
+      if (storageErrors.length > 0) {
+        throw new Error(
+          uiLang === 'jp'
+            ? `ブラウザの保存容量上限（localStorage）を超えました：${storageErrors.join(' / ')}`
+            : `Vượt quá giới hạn lưu trữ trình duyệt (localStorage): ${storageErrors.join(' / ')}`
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextRev = localRevisionRef.current + 1;
+      localRevisionRef.current = nextRev;
+      snapshotUpdatedAtRef.current = nowIso;
+      dirtyPendingRef.current = true;
+      lastLocalSavedAtRef.current = nowIso;
+      setLastLocalSavedAt(nowIso);
+
+      writeSnapshotMeta({
+        updatedAt: nowIso,
+        revision: nextRev,
+        dirty: true,
+        lastServerSavedAt: lastServerSavedAtRef.current || undefined,
+        lastLocalSavedAt: nowIso,
+      });
+      writeAutoBackupSnapshot({
+        updatedAt: nowIso,
+        ...nextSnapshot,
+      });
+
+      const hasSnapshotRefChange =
+        nextSnapshot.candidates !== candidates ||
+        nextSnapshot.schoolStudents !== schoolStudents ||
+        nextSnapshot.kyujins !== kyujins ||
+        nextSnapshot.ptPartners !== ptPartners ||
+        nextSnapshot.resignations !== resignations ||
+        nextSnapshot.contractChanges !== contractChanges ||
+        nextSnapshot.weeklyFollowups !== weeklyFollowups ||
+        nextSnapshot.nyukanCompanyMasters !== nyukanCompanyMasters ||
+        nextSnapshot.nyukanSupportOrgs !== nyukanSupportOrgs ||
+        nextSnapshot.kpiMonthlyTargets !== kpiMonthlyTargets ||
+        nextSnapshot.kpiSettings !== kpiSettings ||
+        nextSnapshot.dailyFocusCompleted !== dailyFocusCompleted;
+
+      if (hasSnapshotRefChange) {
+        skipNextSqlSaveRef.current = true;
+      }
+      setCandidates(nextSnapshot.candidates);
+      setSchoolStudents(nextSnapshot.schoolStudents);
+      setKyujins(nextSnapshot.kyujins);
+      setPtPartners(nextSnapshot.ptPartners);
+      setResignations(nextSnapshot.resignations);
+      setContractChanges(nextSnapshot.contractChanges);
+      setWeeklyFollowups(nextSnapshot.weeklyFollowups);
+      setNyukanCompanyMasters(nextSnapshot.nyukanCompanyMasters);
+      setNyukanSupportOrgs(nextSnapshot.nyukanSupportOrgs);
+      setKpiMonthlyTargets(nextSnapshot.kpiMonthlyTargets);
+      setKpiSettings(nextSnapshot.kpiSettings);
+      setDailyFocusCompleted(nextSnapshot.dailyFocusCompleted);
+      setGasWriteLocked(true);
+
+      let syncedToServer = false;
+      if (authStatus === 'signed_in' && auth.currentUser) {
+        syncedToServer = await executeServerSave({
+          payload: nextSnapshot,
+          updatedAt: nowIso,
+          revision: nextRev,
+        });
+      }
+
+      const idbNote = usedIndexedDbOffload
+        ? uiLang === 'jp'
+          ? ' ・大容量CV/写真はIndexedDBへ退避済'
+          : ' (Ảnh/CV dung lượng lớn lưu vào IndexedDB)'
+        : '';
+      const serverNote =
+        authStatus === 'signed_in'
+          ? syncedToServer
+            ? uiLang === 'jp'
+              ? ' ・✅ サーバー自動保存済'
+              : ' · ✅ Đã lưu đồng bộ lên Server'
+            : uiLang === 'jp'
+            ? ' ・⚠️ ローカル保存済（サーバー再同期推奨）'
+            : ' · ⚠️ Đã lưu cục bộ (bấm lưu lại Server)'
+          : uiLang === 'jp'
+          ? ' ・💾 ローカル保存済'
+          : ' · 💾 Đã lưu cục bộ';
+
+      setPendingBackupRestore(null);
+
+      if (mode === 'merge') {
+        const totalCand = nextSnapshot.candidates.length;
+        const totalStu = nextSnapshot.schoolStudents.length;
+        const addedTotal = stats.addedCandidates + stats.addedStudents;
+        const updatedTotal = stats.updatedCandidates + stats.updatedStudents;
+        showToast(
+          uiLang === 'jp'
+            ? `🔄 差分マージ復元完了：新規追加 +${addedTotal}名・補完更新 ${updatedTotal}名（合計 ${totalCand + totalStu}名 ／ 求人 ${nextSnapshot.kyujins.length}社）${idbNote}${serverNote}`
+            : `🔄 Đã gộp thêm xong: +${addedTotal} hồ sơ mới, cập nhật bổ sung ${updatedTotal} hồ sơ (Tổng ${totalCand + totalStu} hồ sơ / ${nextSnapshot.kyujins.length} công ty)${idbNote}${serverNote}`
+        );
+      } else {
+        showToast(
+          uiLang === 'jp'
+            ? `⚠️ 完全上書き復元完了：相談者 ${nextSnapshot.candidates.length}名 ／ 留学生 ${nextSnapshot.schoolStudents.length}名 ／ 求人 ${nextSnapshot.kyujins.length}社${idbNote}${serverNote}`
+            : `⚠️ Đã ghi đè toàn bộ: ${nextSnapshot.candidates.length} ứng viên / ${nextSnapshot.schoolStudents.length} DHS / ${nextSnapshot.kyujins.length} công ty${idbNote}${serverNote}`
+        );
+      }
+    } catch (err) {
+      const errorDetail =
+        err instanceof Error ? err.message : String(err || 'Lỗi không xác định');
+      setBackupRestoreError(errorDetail);
+      showToast(
+        uiLang === 'jp'
+          ? `⚠️ データ復元エラー：${errorDetail}`
+          : `⚠️ Lỗi khôi phục backup: ${errorDetail}`
+      );
+    } finally {
+      setIsApplyingBackupRestore(false);
     }
   };
 
@@ -5911,6 +6519,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       })
     );
     setKyujinConditionModal(null);
+    requestImmediateServerSave();
     showToast(
       uiLang === 'jp'
         ? '✅ 求人の必須条件・NG条件を更新しました'
@@ -5955,6 +6564,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       actionType,
       date: todayIso,
     };
+    const nowIso = new Date().toISOString();
     const updater = (list: Candidate[]) =>
       list.map((c) => {
         if (c.id !== personId) return c;
@@ -5963,6 +6573,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           proposalHistory: upsertProposalHistoryList(c.proposalHistory, entry),
           proposalDate: c.proposalDate || todayIso,
           lastContactDate: todayIso,
+          updatedAt: nowIso,
         };
       });
     if (isSchool) setSchoolStudents(updater);
@@ -5976,6 +6587,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     slot?: KyujinSlot
   ) => {
     const todayIso = getJstTodayYmd();
+    const nowIso = new Date().toISOString();
     const matchedComp = kyujins.find(
       (k) =>
         normalizeKyujinCompanyName(k.companyName).toLowerCase() ===
@@ -6003,6 +6615,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               progressStatus: '企業提案中',
               proposalDate: p.proposalDate || todayIso,
               lastContactDate: todayIso,
+              updatedAt: nowIso,
               proposalHistory: upsertProposalHistoryList(p.proposalHistory, historyEntry),
               memo: `${p.memo ? p.memo + '\n' : ''}[${todayIso}] ${companyName}${codeTag} へ提案`,
             }
@@ -6018,12 +6631,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     isSchool: boolean,
     nextProposalDate: string
   ) => {
+    const nowIso = new Date().toISOString();
     const updater = (list: Candidate[]) =>
       list.map((p) =>
         p.id === personId
           ? {
               ...p,
               proposalDate: nextProposalDate.trim(),
+              updatedAt: nowIso,
             }
           : p
       );
@@ -6769,6 +7384,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       channel: nextChannel,
       channelManuallyEdited: true,
       _isSchool: willBeSchool,
+      updatedAt: new Date().toISOString(),
     };
 
     if (isCurrentlySchool && !willBeSchool) {
@@ -7031,6 +7647,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     }
 
     setEditingPerson(null);
+    requestImmediateServerSave();
     showToast(isNew ? t.toasts.profileSavedNew : t.toasts.profileSavedEdit);
 
     const scheduleChanged =
@@ -7311,6 +7928,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           : `✅ Đã lưu mã đơn #${cleanedCode}${hasGas ? ' & đồng bộ GAS' : ''}`
       );
     }
+    requestImmediateServerSave();
   };
 
   const handleSaveInlineKyujinField = (
@@ -7331,6 +7949,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       const detected = detectKyujinShiftType(trimmed, '');
       handleQuickUpdateSlotField(companyId, slotId, 'shiftType', detected);
     }
+    requestImmediateServerSave();
     showToast(
       uiLang === 'jp' ? '✅ 求人情報を更新しました' : '✅ Đã cập nhật thông tin tin tuyển dụng'
     );
@@ -7409,6 +8028,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     } catch {
       // ignore localStorage quota errors
     }
+    requestImmediateServerSave();
 
     const displayLabel =
       parsed.salaryType === 'hourly'
@@ -9128,6 +9748,148 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         </div>
       )}
 
+      {pendingBackupRestore && (
+        <div className="fixed inset-0 z-[10002] flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="backup-restore-mode-title"
+            className="w-full max-w-xl rounded-2xl border border-[#CBD5E1] bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+              <div>
+                <h3
+                  id="backup-restore-mode-title"
+                  className="text-sm font-bold text-[#0F172A]"
+                >
+                  📂{' '}
+                  {uiLang === 'jp'
+                    ? 'データ復元方法を選択（差分マージ推奨）'
+                    : 'Chọn cách khôi phục dữ liệu (データ復元)'}
+                </h3>
+                <p className="mt-0.5 font-mono text-[11px] text-[#64748B]">
+                  {pendingBackupRestore.fileName}
+                  {pendingBackupRestore.exportedAt
+                    ? ` · ${pendingBackupRestore.exportedAt.slice(0, 16).replace('T', ' ')}`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isApplyingBackupRestore}
+                onClick={() => setPendingBackupRestore(null)}
+                className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] cursor-pointer disabled:opacity-50"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5">
+              {/* Summary comparison: Current vs Backup */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-sky-800">
+                    {uiLang === 'jp' ? '現在のCRMデータ（画面上）' : 'Dữ liệu hiện có trên CRM'}
+                  </p>
+                  <p className="mt-1 text-xs font-bold text-[#0F172A] tabular-nums">
+                    {uiLang === 'jp'
+                      ? `相談者 ${candidates.length}名 · 留学生 ${schoolStudents.length}名 · 求人 ${kyujins.length}社`
+                      : `Ứng viên ${candidates.length} · DHS ${schoolStudents.length} · Công ty ${kyujins.length}`}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    {uiLang === 'jp' ? 'バックアップファイル内' : 'Dữ liệu trong file Backup'}
+                  </p>
+                  <p className="mt-1 text-xs font-bold text-[#0F172A] tabular-nums">
+                    {uiLang === 'jp'
+                      ? `相談者 ${pendingBackupRestore.candidates.length}名 · 留学生 ${pendingBackupRestore.schoolStudents.length}名 · 求人 ${pendingBackupRestore.kyujins.length}社`
+                      : `Ứng viên ${pendingBackupRestore.candidates.length} · DHS ${pendingBackupRestore.schoolStudents.length} · Công ty ${pendingBackupRestore.kyujins.length}`}
+                  </p>
+                </div>
+              </div>
+
+              {/* Option 1: Differential Merge (Default) */}
+              <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50/60 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {uiLang === 'jp' ? 'デフォルト・推奨' : 'Mặc định · Đề xuất'}
+                      </span>
+                      <span className="text-xs font-bold text-emerald-900">
+                        🔄{' '}
+                        {uiLang === 'jp'
+                          ? '差分マージ復元（Gộp thêm — giữ nguyên người mới thêm）'
+                          : '差分マージ復元（Gộp thêm — giữ nguyên người mới thêm）'}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-emerald-950/90">
+                      {uiLang === 'jp'
+                        ? '現在の全プロフィールを100%保持したまま、バックアップ内の不足・未登録データのみを追加・補完します。新しく登録した相談者が消えることはありません。'
+                        : 'Giữ nguyên 100% toàn bộ hồ sơ hiện có trên màn hình và chỉ bổ sung/cập nhật thêm các hồ sơ từ file backup, tuyệt đối không xóa mất các ứng viên mới tạo.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  autoFocus
+                  disabled={isApplyingBackupRestore}
+                  onClick={() => void handleConfirmBackupRestore('merge')}
+                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                >
+                  {isApplyingBackupRestore
+                    ? uiLang === 'jp'
+                      ? '復元・サーバー保存中...'
+                      : 'Đang khôi phục & lưu lên Server...'
+                    : '🔄 差分マージ復元（Gộp thêm — giữ nguyên người mới thêm）'}
+                </button>
+              </div>
+
+              {/* Option 2: Complete Overwrite */}
+              <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3.5">
+                <p className="text-xs font-bold text-rose-900">
+                  ⚠️{' '}
+                  {uiLang === 'jp'
+                    ? '完全上書き復元（Ghi đè toàn bộ）'
+                    : '完全上書き復元（Ghi đè toàn bộ）'}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-rose-900/90">
+                  {uiLang === 'jp'
+                    ? 'システム全体をこのバックアップ時点の内容に完全巻き戻しする場合のみ使用してください（現在のみに存在する新規データは置き換わります）。'
+                    : 'Chỉ dùng khi muốn quay ngược toàn bộ hệ thống về đúng bản sao lưu cũ (các hồ sơ mới tạo sau thời điểm backup sẽ bị thay thế).'}
+                </p>
+                <button
+                  type="button"
+                  disabled={isApplyingBackupRestore}
+                  onClick={() => void handleConfirmBackupRestore('overwrite')}
+                  className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-rose-300 bg-white px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-60"
+                >
+                  ⚠️ 完全上書き復元（Ghi đè toàn bộ）
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+              <span className="text-[11px] text-[#64748B]">
+                {uiLang === 'jp'
+                  ? '復元完了後、自動的にサーバー（POST /api/save）へ同期保存されます'
+                  : 'Sau khi khôi phục, dữ liệu sẽ tự động đồng bộ lưu lên Server (POST /api/save)'}
+              </span>
+              <button
+                type="button"
+                disabled={isApplyingBackupRestore}
+                onClick={() => setPendingBackupRestore(null)}
+                className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-1.5 text-xs font-bold text-[#475569] hover:bg-[#F1F5F9] cursor-pointer disabled:opacity-50"
+              >
+                {uiLang === 'jp' ? 'キャンセル' : 'Hủy'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Hidden File Inputs */}
       <input
         ref={backupInputRef}
@@ -9213,6 +9975,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   setGasWriteLocked(next);
                   showToast(next ? t.toasts.gasLockedOn : t.toasts.gasLockedOff);
                 }}
+                title={
+                  uiLang === 'jp'
+                    ? '【GAS → CRM】Googleシートからの自動上書きをロック保護中（CRM → サーバー保存は常にON）'
+                    : '【Chiều GAS → CRM】Khóa chống ghi đè từ Google Sheet (Chiều CRM → Server luôn tự động lưu)'
+                }
                 className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   gasWriteLocked
                     ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
@@ -9221,6 +9988,101 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               >
                 {gasWriteLocked ? t.gasLocked : t.gasUnlocked}
               </button>
+
+              {(() => {
+                const serverHm = formatSavedClockHm(lastServerSavedAt);
+                const localHm = formatSavedClockHm(lastLocalSavedAt);
+                if (authStatus === 'signed_in') {
+                  if (serverSaveState === 'saving') {
+                    return (
+                      <span
+                        className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-700 whitespace-nowrap shrink-0"
+                        title={
+                          uiLang === 'jp'
+                            ? 'CRMの変更内容をサーバーおよびローカルバックアップへ自動保存しています'
+                            : 'Đang tự động lưu thay đổi lên Server & bản sao cục bộ'
+                        }
+                      >
+                        🔄 {uiLang === 'jp' ? 'サーバー保存中...' : 'Đang lưu Server...'}
+                      </span>
+                    );
+                  }
+                  if (serverSaveState === 'error') {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void executeServerSave().then((ok) => {
+                            if (ok) {
+                              showToast(
+                                uiLang === 'jp'
+                                  ? '✅ サーバーへ再保存しました'
+                                  : '✅ Đã lưu lại lên Server thành công'
+                              );
+                            }
+                          });
+                        }}
+                        title={
+                          uiLang === 'jp'
+                            ? 'ローカルバックアップは保存済み。クリックしてサーバーへ再同期します'
+                            : 'Bản sao cục bộ đã lưu. Bấm để đồng bộ lại lên Server'
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        ⚠️{' '}
+                        {uiLang === 'jp'
+                          ? `ローカル保存済${localHm ? ` ${localHm}` : ''}（再保存）`
+                          : `Lưu cục bộ${localHm ? ` ${localHm}` : ''}（Lưu lại Server）`}
+                      </button>
+                    );
+                  }
+                  const displayHm = serverHm || localHm;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void executeServerSave().then((ok) => {
+                          if (ok) {
+                            showToast(
+                              uiLang === 'jp'
+                                ? '✅ サーバー保存＆ローカルバックアップ完了'
+                                : '✅ Đã lưu Server & bản sao dự phòng cục bộ'
+                            );
+                          }
+                        });
+                      }}
+                      title={
+                        uiLang === 'jp'
+                          ? `サーバー(${serverStorageMode || 'auto'})およびローカル自動バックアップに保存済み（クリックで即時再同期）`
+                          : `Đã lưu tự động lên Server (${serverStorageMode || 'auto'}) & bản sao cục bộ (Bấm để đồng bộ ngay)`
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 tabular-nums cursor-pointer"
+                    >
+                      ✅{' '}
+                      {uiLang === 'jp'
+                        ? `サーバー保存済${displayHm ? ` ${displayHm}` : ''}`
+                        : `Đã lưu Server${displayHm ? ` ${displayHm}` : ''}`}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={handleSignInGoogle}
+                    title={
+                      uiLang === 'jp'
+                        ? '現在はローカル自動保存中。別端末・ブラウザ間同期を行うにはGoogleログインしてください'
+                        : 'Đang tự động lưu bản sao cục bộ. Đăng nhập Google để đồng bộ lên Server cho máy khác'
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 whitespace-nowrap shrink-0 tabular-nums cursor-pointer"
+                  >
+                    💾{' '}
+                    {uiLang === 'jp'
+                      ? `ローカル保存済${localHm ? ` ${localHm}` : ''}（別端末同期はログイン）`
+                      : `Lưu cục bộ${localHm ? ` ${localHm}` : ''}（Đăng nhập đồng bộ máy khác）`}
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -11868,16 +12730,21 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         weeklyFollowups={weeklyFollowups}
                         monthlyTargets={kpiMonthlyTargets}
                         kpiSettings={kpiSettings}
-                        onUpdateKpiSettings={(next) =>
-                          setKpiSettings(sanitizeKpiEvaluationSettings(next))
-                        }
-                        onResetKpiSettings={() => setKpiSettings({ ...DEFAULT_KPI_SETTINGS })}
-                        onUpdateMonthlyTarget={(ym, pts) =>
+                        onUpdateKpiSettings={(next) => {
+                          setKpiSettings(sanitizeKpiEvaluationSettings(next));
+                          requestImmediateServerSave();
+                        }}
+                        onResetKpiSettings={() => {
+                          setKpiSettings({ ...DEFAULT_KPI_SETTINGS });
+                          requestImmediateServerSave();
+                        }}
+                        onUpdateMonthlyTarget={(ym, pts) => {
                           setKpiMonthlyTargets((prev) => ({
                             ...prev,
                             [ym]: pts,
-                          }))
-                        }
+                          }));
+                          requestImmediateServerSave();
+                        }}
                         onUpdateCandidateAcceptedDate={(cand, acceptedYmd) => {
                           const nowIso = new Date().toISOString();
                           const updater = (list: Candidate[]) =>
@@ -12918,8 +13785,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       </div>
                       <p className="mt-1 text-xs text-[#64748B]">
                         {uiLang === 'jp'
-                          ? '誤上書き防止のため初期状態は保護中です。同期が必要な場合のみヘッダーの保護ボタンを解除して送信してください。'
-                          : 'Mặc định hệ thống khóa ghi đè GAS để bảo toàn dữ liệu. Chỉ mở khóa trên thanh tiêu đề khi cần đẩy đồng bộ.'}
+                          ? '【GAS → CRM】Googleシートからの誤上書き防止のため初期状態は保護中です（CRM → サーバー／ローカル自動保存は常にON）。GASへ送信する場合のみヘッダーの保護ボタンを解除してください。'
+                          : '【Chiều GAS → CRM】Mặc định khóa ghi đè từ Google Sheet để bảo vệ dữ liệu mới (Chiều CRM → Server & bản sao cục bộ luôn tự động lưu). Chỉ mở khóa khi cần đẩy dữ liệu sang GAS.'}
                       </p>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <input

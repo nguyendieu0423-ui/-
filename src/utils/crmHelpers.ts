@@ -1190,7 +1190,7 @@ const isFbNameSameOrSubsetOfName = (fbName?: string, legalName?: string): boolea
   return fTokens.every((t) => nTokens.has(t));
 };
 
-const areCandidatesSamePerson = (a: Candidate, b: Candidate): boolean => {
+export const areCandidatesSamePerson = (a: Candidate, b: Candidate): boolean => {
   if (a.id && b.id && a.id === b.id) return true;
 
   const kinA = String(a.kintoneId || '').trim().toUpperCase();
@@ -1221,7 +1221,7 @@ const areCandidatesSamePerson = (a: Candidate, b: Candidate): boolean => {
   return false;
 };
 
-const mergeCandidateRecords = (primary: Candidate, secondary: Candidate): Candidate => {
+export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate): Candidate => {
   const pickStr = (a?: string, b?: string) => {
     const sa = String(a || '').trim();
     const sb = String(b || '').trim();
