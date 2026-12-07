@@ -1,0 +1,841 @@
+import type {
+  Candidate,
+  ContractChangeRecord,
+  ResignationRecord,
+  WeeklyFollowupRecord,
+} from '../types/crm';
+import { getCandidateDisplayName } from '../i18n/crmTranslations';
+import {
+  calcJapaneseAgeFromBirthDate,
+  extractNormalizedMendanInfo,
+  extractPreferredAreaFromChat,
+  getEffectiveProposedCompany,
+  parseFlexibleDateToTimestamp,
+} from './crmHelpers';
+import {
+  addDaysToYmd,
+  getJstTodayYmd,
+  normalizeFlexibleDateToYmd,
+} from './resignationHelpers';
+import { assessWeeklyMendanSchedule } from './weeklyFollowupHelpers';
+
+// ============================================================================
+// 1. 1-CLICK NEXT-STEP STATUS SHORTCUTS
+// ============================================================================
+
+export interface NextStepShortcut {
+  nextStatus: string;
+  labelJa: string;
+  labelVi: string;
+  tone: 'blue' | 'amber' | 'emerald' | 'rose';
+}
+
+export function getNextStepShortcuts(progressStatus?: string): NextStepShortcut[] {
+  const st = String(progressStatus || '新規相談').trim();
+  switch (st) {
+    case '新規相談':
+      return [
+        {
+          nextStatus: 'ヒアリング中',
+          labelJa: '➡️ ヒアリングへ',
+          labelVi: '➡️ Hỏi thông tin',
+          tone: 'blue',
+        },
+      ];
+    case 'ヒアリング中':
+    case '面談調整中':
+      return [
+        {
+          nextStatus: '面談済み',
+          labelJa: '➡️ 面談済へ',
+          labelVi: '➡️ Đã Mendan',
+          tone: 'blue',
+        },
+      ];
+    case '面談済み':
+    case '履歴書作成中':
+      return [
+        {
+          nextStatus: '企業提案中',
+          labelJa: '➡️ 企業提案へ',
+          labelVi: '➡️ Tiến cử cty',
+          tone: 'blue',
+        },
+      ];
+    case '企業提案中':
+      return [
+        {
+          nextStatus: '書類選考中',
+          labelJa: '➡️ 書類選考へ',
+          labelVi: '➡️ Đang xét CV',
+          tone: 'blue',
+        },
+      ];
+    case '書類選考中':
+      return [
+        {
+          nextStatus: '面接調整中',
+          labelJa: '➡️ 面接調整へ',
+          labelVi: '➡️ Chờ lịch PV',
+          tone: 'blue',
+        },
+      ];
+    case '面接調整中':
+      return [
+        {
+          nextStatus: '1次面接予定',
+          labelJa: '➡️ 1次面接へ',
+          labelVi: '➡️ Lịch PV 1',
+          tone: 'blue',
+        },
+      ];
+    case '1次面接予定':
+    case '2次面接予定':
+      return [
+        {
+          nextStatus: '結果待ち',
+          labelJa: '➡️ 結果待ちへ',
+          labelVi: '➡️ Chờ kết quả',
+          tone: 'amber',
+        },
+      ];
+    case '結果待ち':
+      return [
+        {
+          nextStatus: '内定',
+          labelJa: '🎉 内定',
+          labelVi: '🎉 Đậu Naitei',
+          tone: 'emerald',
+        },
+        {
+          nextStatus: '不合格',
+          labelJa: '❌ 不合格',
+          labelVi: '❌ Trượt',
+          tone: 'rose',
+        },
+      ];
+    case '内定':
+      return [
+        {
+          nextStatus: '内定応諾',
+          labelJa: '✅ 内定応諾へ',
+          labelVi: '✅ Nhận Naitei',
+          tone: 'emerald',
+        },
+      ];
+    case '内定応諾':
+    case '入社準備中':
+      return [
+        {
+          nextStatus: '入社済み',
+          labelJa: '🏢 入社済へ',
+          labelVi: '🏢 Đã vào cty',
+          tone: 'emerald',
+        },
+      ];
+    default:
+      return [];
+  }
+}
+
+// ============================================================================
+// 2. POST-INTERVIEW > 24H OVERDUE RESULT SHORTCUTS
+// ============================================================================
+
+export function parseInterviewDateTimeToMs(raw = '', defaultYear = 2026): number {
+  const s = String(raw || '').trim();
+  if (!s) return 0;
+
+  let y = 0;
+  let m = 0;
+  let d = 0;
+
+  const fullM = s.match(/(\d{4})\s*[年\/\-]\s*(\d{1,2})\s*[月\/\-]\s*(\d{1,2})/);
+  if (fullM) {
+    y = parseInt(fullM[1], 10);
+    m = parseInt(fullM[2], 10) - 1;
+    d = parseInt(fullM[3], 10);
+  } else {
+    const shortM = s.match(/(?:^|[^\d])(\d{1,2})\s*[月\/]\s*(\d{1,2})(?:日|[^\d]|$)/);
+    if (shortM) {
+      y = defaultYear;
+      m = parseInt(shortM[1], 10) - 1;
+      d = parseInt(shortM[2], 10);
+    }
+  }
+
+  if (!y || m < 0 || m > 11 || d < 1 || d > 31) return 0;
+
+  const timeM = s.match(/(?:^|\s|T)(\d{1,2})\s*[:h時]\s*(\d{2})?/);
+  const hh = timeM ? Math.min(23, Math.max(0, parseInt(timeM[1], 10))) : 18;
+  const mm = timeM && timeM[2] ? Math.min(59, Math.max(0, parseInt(timeM[2], 10))) : 0;
+
+  const dt = new Date(y, m, d, hh, mm, 0, 0);
+  return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
+}
+
+export interface PostInterviewOverdueAssessment {
+  isOverdue: boolean;
+  hoursPassed: number;
+  scheduledLabel: string;
+}
+
+export function assessPostInterviewOverdue24h(
+  person: Partial<Candidate>,
+  nowMs = Date.now(),
+  defaultYear = 2026
+): PostInterviewOverdueAssessment {
+  const st = String(person.progressStatus || '').trim();
+  if (st !== '1次面接予定' && st !== '2次面接予定') {
+    return { isOverdue: false, hoursPassed: 0, scheduledLabel: '' };
+  }
+
+  const directTs = parseInterviewDateTimeToMs(person.interviewDate || '', defaultYear);
+  let targetTs = directTs;
+  let scheduledLabel = String(person.interviewDate || '').trim();
+
+  if (!targetTs) {
+    const mendanInfo = extractNormalizedMendanInfo(person);
+    if (mendanInfo.timestamp > 0) {
+      // extractNormalizedMendanInfo returns local midnight; anchor to 18:00 of that date
+      targetTs = mendanInfo.timestamp + 18 * 3600 * 1000;
+      scheduledLabel = mendanInfo.dateLabel;
+    }
+  }
+
+  if (!targetTs) {
+    return { isOverdue: false, hoursPassed: 0, scheduledLabel: '' };
+  }
+
+  const diffMs = nowMs - targetTs;
+  const hoursPassed = Math.floor(diffMs / 3600000);
+  return {
+    isOverdue: diffMs > 24 * 60 * 60 * 1000,
+    hoursPassed,
+    scheduledLabel,
+  };
+}
+
+// ============================================================================
+// 3. CANDIDATE REPLY AUTO-PARSER (UPPERCASE ROMAJI NAME + BIRTH + PHONE + AREA + START)
+// ============================================================================
+
+export function toUppercaseUnaccentedName(raw = ''): string {
+  const s = String(raw || '')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[()[\]（）【】「」『』,:：;]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s.toUpperCase();
+}
+
+export function stripMissingLegalNameNote(raw = ''): string {
+  return String(raw || '')
+    .replace(/\[Chưa có họ tên khai sinh[^\]]*\]\s*\n?/gi, '')
+    .replace(/\[未確認[・\s]*Facebook名[^\]]*\]\s*\n?/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function normalizeBirthDateFromTokens(rawDate: string): string {
+  const s = String(rawDate || '').trim();
+  const ymd = s.match(/(\d{4})\s*[年\/.\-]\s*(\d{1,2})\s*[月\/.\-]\s*(\d{1,2})/);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (y >= 1955 && y <= 2012 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  const dmy = s.match(/(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{4})/);
+  if (dmy) {
+    const d = Number(dmy[1]);
+    const m = Number(dmy[2]);
+    const y = Number(dmy[3]);
+    if (y >= 1955 && y <= 2012 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+function normalizeFullWidthDigits(s: string): string {
+  return s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+}
+
+export interface CandidateReplyQuickParseResult {
+  updates: Partial<Candidate>;
+  extractedFields: Array<'name' | 'birthDate' | 'phone' | 'desiredArea' | 'startDate'>;
+  cleanedMemo: string;
+  cleanedNegotiationLog: string;
+}
+
+const NON_NAME_LINE_RX =
+  /(?:chào|hello|xin\s*chào|cảm\s*ơn|vâng|dạ|ok|được\s*ạ|tìm\s*việc|chuyển\s*việc|nguyện\s*vọng|lương|bảo\s*hiểm|ký\s*túc|xí\s*nghiệp|tokutei|kaigo|thực\s*phẩm|nhà\s*hàng|khách\s*sạn|xây\s*dựng|https?:\/\/|@|tokyo|osaka|saitama|chiba|kanagawa|aichi|fukuoka|hokkaido|kyoto|hyogo|shizuoka|hiroshima|ibaraki|gunma|tochigi|mie|gifu|nagano|niigata|okayama|kumamoto|kagoshima|okinawa|nhật\s*bản|tiếng\s*nhật|n[1-5]\b|jft|visa|thẻ\s*ngoại\s*kiều|tuổi|歳|年|月|日|\d{2,})/i;
+
+export function parseCandidateReplyQuickPatch(
+  rawText: string,
+  existingPerson?: Partial<Candidate>
+): CandidateReplyQuickParseResult {
+  const normalizedInput = normalizeFullWidthDigits(String(rawText || '').trim());
+  const updates: Partial<Candidate> = {};
+  const extractedFields: Array<'name' | 'birthDate' | 'phone' | 'desiredArea' | 'startDate'> = [];
+
+  if (!normalizedInput) {
+    return {
+      updates,
+      extractedFields,
+      cleanedMemo: String(existingPerson?.memo || ''),
+      cleanedNegotiationLog: String(existingPerson?.negotiationLog || ''),
+    };
+  }
+
+  const lines = normalizedInput
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // 1. Full Name -> UPPERCASE UNACCENTED
+  let rawNameCandidate = '';
+  for (const line of lines) {
+    const cleanLine = line.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+/, '').trim();
+    const labelM = cleanLine.match(
+      /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名|本名|お名前|名前)\s*[：:]\s*(.+)$/i
+    );
+    if (labelM) {
+      const val = labelM[1].split(/[;,\t]/)[0].trim();
+      if (val && !/https?:\/\//i.test(val) && !/\d{3,}/.test(val)) {
+        rawNameCandidate = val;
+        break;
+      }
+    }
+  }
+
+  if (!rawNameCandidate) {
+    const introM = normalizedInput.match(
+      /(?:em|mình|tôi|cháu)\s*(?:tên\s*(?:là|đầy\s*đủ\s*là|thật\s*là)?|là)\s+([A-ZÀ-ỸĐ][a-zà-ỹđA-ZÀ-ỸĐ]+(?:\s+[A-ZÀ-ỸĐ][a-zà-ỹđA-ZÀ-ỸĐ]+){1,4})/
+    );
+    if (introM) {
+      rawNameCandidate = introM[1].trim();
+    }
+  }
+
+  if (!rawNameCandidate) {
+    for (const line of lines) {
+      const cleanLine = line.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s-]+/, '').trim();
+      if (cleanLine.length < 5 || cleanLine.length > 48) continue;
+      if (/[:：?!？！]/.test(cleanLine)) continue;
+      if (NON_NAME_LINE_RX.test(cleanLine)) continue;
+      const words = cleanLine.split(/\s+/);
+      if (
+        words.length >= 2 &&
+        words.length <= 5 &&
+        words.every((w) => /^[A-Za-zÀ-ỹĐđ'-]{2,}$/.test(w))
+      ) {
+        rawNameCandidate = cleanLine;
+        break;
+      }
+    }
+  }
+
+  if (rawNameCandidate) {
+    const upperName = toUppercaseUnaccentedName(rawNameCandidate);
+    if (upperName && upperName.length >= 3) {
+      updates.name = upperName;
+      extractedFields.push('name');
+    }
+  }
+
+  // 2. Birth Date (+ computed age)
+  let parsedBirthDate = '';
+  for (const line of lines) {
+    const birthLabelM = line.match(
+      /(?:ngày\s*sinh|sinh\s*ngày|năm\s*sinh|dob|生年月日|誕生日)\s*[：:]?\s*(\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}日?|\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{4})/i
+    );
+    if (birthLabelM) {
+      parsedBirthDate = normalizeBirthDateFromTokens(birthLabelM[1]);
+      if (parsedBirthDate) break;
+    }
+  }
+  if (!parsedBirthDate) {
+    const dateMatches = normalizedInput.match(
+      /\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}日?|\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{4}/g
+    );
+    if (dateMatches) {
+      for (const tok of dateMatches) {
+        const candidateDate = normalizeBirthDateFromTokens(tok);
+        if (candidateDate) {
+          parsedBirthDate = candidateDate;
+          break;
+        }
+      }
+    }
+  }
+  if (parsedBirthDate) {
+    updates.birthDate = parsedBirthDate;
+    const computedAge = calcJapaneseAgeFromBirthDate(parsedBirthDate);
+    if (computedAge) updates.age = computedAge;
+    extractedFields.push('birthDate');
+  }
+
+  // 3. Phone Number / LINE
+  const jpMobileM = normalizedInput.match(/(0[789]0)[-\s.\u30fc]?(\d{4})[-\s.\u30fc]?(\d{4})/);
+  const jpLandlineM = normalizedInput.match(/(0\d{1,3})[-\s](\d{2,4})[-\s](\d{4})/);
+  const vnPhoneM = normalizedInput.match(/(\+?84[-\s]?\d{8,10})/);
+  if (jpMobileM) {
+    updates.phone = `${jpMobileM[1]}-${jpMobileM[2]}-${jpMobileM[3]}`;
+    extractedFields.push('phone');
+  } else if (jpLandlineM) {
+    updates.phone = `${jpLandlineM[1]}-${jpLandlineM[2]}-${jpLandlineM[3]}`;
+    extractedFields.push('phone');
+  } else if (vnPhoneM) {
+    updates.phone = vnPhoneM[1].replace(/\s+/g, '');
+    extractedFields.push('phone');
+  } else {
+    const lineIdM = normalizedInput.match(/(?:line(?:\s*id)?)\s*[：:]\s*([A-Za-z0-9._-]{3,40})/i);
+    if (lineIdM) {
+      updates.phone = `LINE: ${lineIdM[1]}`;
+      extractedFields.push('phone');
+    }
+  }
+
+  // 4. Desired Area
+  const areaFromPrefs = extractPreferredAreaFromChat(normalizedInput);
+  if (areaFromPrefs) {
+    updates.desiredArea = areaFromPrefs;
+    extractedFields.push('desiredArea');
+  } else {
+    for (const line of lines) {
+      const areaLabelM = line.match(
+        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:khu\s*vực(?:\s*mong\s*muốn)?|địa\s*điểm|tỉnh|nơi\s*làm\s*việc|希望エリア|希望勤務地|勤務地|エリア)\s*[：:]\s*(.+)$/i
+      );
+      if (areaLabelM) {
+        const val = areaLabelM[1].trim();
+        if (val) {
+          updates.desiredArea = val;
+          extractedFields.push('desiredArea');
+          break;
+        }
+      }
+    }
+  }
+
+  // 5. Start Date
+  let parsedStartDate = '';
+  for (const line of lines) {
+    const startLabelM = line.match(
+      /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:thời\s*gian\s*(?:vào\s*làm|đi\s*làm|nhận\s*việc|bắt\s*đầu)|thời\s*điểm\s*(?:vào\s*làm|nhận\s*việc)|ngày\s*(?:có\s*thể\s*)?(?:vào\s*làm|nhận\s*việc|đi\s*làm)|có\s*thể\s*(?:vào\s*làm|đi\s*làm)|dự\s*kiến\s*(?:vào\s*làm|đi\s*làm)|入社可能時期|入社時期|勤務開始時期|入社希望|勤務開始)\s*[：:]\s*(.+)$/i
+    );
+    if (startLabelM) {
+      const val = startLabelM[1].trim();
+      if (val) {
+        parsedStartDate = val;
+        break;
+      }
+    }
+  }
+
+  if (!parsedStartDate) {
+    if (
+      /(?:即日可能|即日|ngay\s*lập\s*tức|làm\s*ngay|đi\s*làm\s*ngay|đi\s*làm\s*luôn|vào\s*làm\s*ngay|càng\s*sớm\s*càng\s*tốt|có\s*thể\s*nhận\s*việc\s*ngay)/i.test(
+        normalizedInput
+      )
+    ) {
+      parsedStartDate = '即日可能';
+    } else {
+      const futureMonthM = normalizedInput.match(
+        /(?:từ\s*|khoảng\s*|vào\s*|sau\s*tốt\s*nghiệp\s*)?(?:tháng\s*\d{1,2}(?:\s*[\/\-]\s*202[6-9])?|202[6-9]\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?(?:以降|頃|〜)?|\d{4}\s*[\/\-]\s*\d{1,2}\s*[\/\-]\s*\d{1,2})/i
+      );
+      if (futureMonthM) {
+        const candidateStr = futureMonthM[0].trim();
+        const maybeBirth = normalizeBirthDateFromTokens(candidateStr);
+        if (!maybeBirth || Number(maybeBirth.slice(0, 4)) >= 2025) {
+          parsedStartDate = candidateStr;
+        }
+      }
+    }
+  }
+
+  if (parsedStartDate) {
+    updates.startDate = parsedStartDate;
+    extractedFields.push('startDate');
+  }
+
+  // Strip "[Chưa có họ tên khai sinh...]" notes once legal name is available
+  const hasLegalNameNow = Boolean(updates.name || (existingPerson?.name && existingPerson.name.trim()));
+  const cleanedMemo = hasLegalNameNow
+    ? stripMissingLegalNameNote(existingPerson?.memo || '')
+    : String(existingPerson?.memo || '');
+  const cleanedNegotiationLog = hasLegalNameNow
+    ? stripMissingLegalNameNote(existingPerson?.negotiationLog || '')
+    : String(existingPerson?.negotiationLog || '');
+
+  return {
+    updates,
+    extractedFields,
+    cleanedMemo,
+    cleanedNegotiationLog,
+  };
+}
+
+// ============================================================================
+// 4. INTEGRATED 7-DAY WEEKLY SCHEDULE (TODAY -> +6 DAYS: 🔵 / 🟢 / 🔴)
+// ============================================================================
+
+export type WeeklyScheduleEventType = 'interview' | 'periodic_mendan' | 'deadline';
+
+export interface WeeklyIntegratedScheduleEvent {
+  id: string;
+  ymd: string;
+  timeLabel?: string;
+  eventType: WeeklyScheduleEventType;
+  title: string;
+  subtitle: string;
+  targetTab: 'all' | 'school' | 'mendan' | 'weekly_followup' | 'resignation' | 'contract_change' | 'proposed';
+  entityId: string;
+  candidateId?: string;
+}
+
+export interface WeeklyScheduleDayBucket {
+  ymd: string;
+  mmdd: string;
+  weekdayJa: string;
+  weekdayVi: string;
+  isToday: boolean;
+  isWeekend: boolean;
+  events: WeeklyIntegratedScheduleEvent[];
+}
+
+export interface WeeklyIntegratedScheduleResult {
+  todayYmd: string;
+  endYmd: string;
+  days: WeeklyScheduleDayBucket[];
+  counts: {
+    total: number;
+    interview: number;
+    periodicMendan: number;
+    deadline: number;
+  };
+}
+
+const WEEKDAY_JA = ['日', '月', '火', '水', '木', '金', '土'] as const;
+const WEEKDAY_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'] as const;
+
+const CLOSED_CANDIDATE_STATUSES = new Set([
+  '入社済み',
+  '他社内定・支援終了',
+  '不合格',
+  '辞退・終了',
+  '辞退・終了（連絡不通）',
+  '内定辞退',
+]);
+
+function extractHHmm(raw = ''): string {
+  const m = String(raw || '').match(/(?:^|\s|T)(\d{1,2})[:h時](\d{2})?/);
+  if (!m) return '';
+  const hh = String(Math.min(23, Math.max(0, Number(m[1])))).padStart(2, '0');
+  const mm = String(m[2] ? Math.min(59, Math.max(0, Number(m[2]))) : 0).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function buildWeeklyIntegratedSchedule({
+  candidates,
+  weeklyFollowups,
+  resignations,
+  contractChanges,
+  todayYmd = getJstTodayYmd(),
+  uiLang = 'vi',
+}: {
+  candidates: Candidate[];
+  weeklyFollowups: WeeklyFollowupRecord[];
+  resignations: ResignationRecord[];
+  contractChanges: ContractChangeRecord[];
+  todayYmd?: string;
+  uiLang?: 'vi' | 'jp';
+}): WeeklyIntegratedScheduleResult {
+  const days: WeeklyScheduleDayBucket[] = [];
+  const dayMap = new Map<string, WeeklyScheduleDayBucket>();
+
+  for (let i = 0; i < 7; i++) {
+    const ymd = addDaysToYmd(todayYmd, i);
+    const [yy, mm, dd] = ymd.split('-').map(Number);
+    const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay();
+    const bucket: WeeklyScheduleDayBucket = {
+      ymd,
+      mmdd: `${String(mm).padStart(2, '0')}/${String(dd).padStart(2, '0')}`,
+      weekdayJa: WEEKDAY_JA[dow],
+      weekdayVi: WEEKDAY_VI[dow],
+      isToday: i === 0,
+      isWeekend: dow === 0 || dow === 6,
+      events: [],
+    };
+    days.push(bucket);
+    dayMap.set(ymd, bucket);
+  }
+
+  const endYmd = days[days.length - 1]?.ymd || todayYmd;
+  const currentYear = Number(todayYmd.slice(0, 4)) || 2026;
+  const seenKeys = new Set<string>();
+
+  const pushEvent = (evt: WeeklyIntegratedScheduleEvent) => {
+    const bucket = dayMap.get(evt.ymd);
+    if (!bucket) return;
+    const dedupe = `${evt.eventType}::${evt.ymd}::${evt.entityId}::${evt.title}`;
+    if (seenKeys.has(dedupe)) return;
+    seenKeys.add(dedupe);
+    bucket.events.push(evt);
+  };
+
+  // A. Candidate Mendan & Company Interviews (🔵) + Candidate Visa Deadlines (🔴)
+  candidates.forEach((p) => {
+    const st = String(p.progressStatus || '新規相談').trim();
+    const displayName = getCandidateDisplayName(p, uiLang);
+    const comp = getEffectiveProposedCompany(p) || p.naiteiCompany || '';
+    const isClosed = CLOSED_CANDIDATE_STATUSES.has(st);
+
+    if (!isClosed) {
+      // 1) Company Interview date
+      const ivYmd = normalizeFlexibleDateToYmd(p.interviewDate);
+      if (ivYmd && dayMap.has(ivYmd)) {
+        const timeStr = extractHHmm(p.interviewDate);
+        pushEvent({
+          id: `ws_iv_${p.id}_${ivYmd}`,
+          ymd: ivYmd,
+          timeLabel: timeStr || undefined,
+          eventType: 'interview',
+          title: `${displayName}`,
+          subtitle:
+            uiLang === 'jp'
+              ? `${st}${comp ? ` · ${comp}` : ''}`
+              : `${st}${comp ? ` · ${comp}` : ''}`,
+          targetTab: p._isSchool ? 'school' : 'mendan',
+          entityId: p.id,
+          candidateId: p.id,
+        });
+      }
+
+      // 2) Candidate Mendan date (if different day from interviewDate)
+      const mendanYmd =
+        normalizeFlexibleDateToYmd(p.mendanDate) ||
+        (() => {
+          const m = extractNormalizedMendanInfo(p);
+          if (m.timestamp > 0) {
+            const dt = new Date(m.timestamp + 9 * 3600 * 1000);
+            return dt.toISOString().slice(0, 10);
+          }
+          return '';
+        })();
+      if (mendanYmd && mendanYmd !== ivYmd && dayMap.has(mendanYmd)) {
+        const timeStr = extractHHmm(p.mendanDate);
+        pushEvent({
+          id: `ws_md_${p.id}_${mendanYmd}`,
+          ymd: mendanYmd,
+          timeLabel: timeStr || undefined,
+          eventType: 'interview',
+          title: displayName,
+          subtitle:
+            uiLang === 'jp'
+              ? `候補者面談 (${st})`
+              : `Mendan ứng viên (${st})`,
+          targetTab: p._isSchool ? 'school' : 'mendan',
+          entityId: p.id,
+          candidateId: p.id,
+        });
+      }
+
+      // 3) Visa submission deadline (Naitei)
+      const visaSubYmd = normalizeFlexibleDateToYmd(p.visaSubmissionDeadline);
+      if (visaSubYmd && dayMap.has(visaSubYmd)) {
+        pushEvent({
+          id: `ws_vsub_${p.id}_${visaSubYmd}`,
+          ymd: visaSubYmd,
+          eventType: 'deadline',
+          title: displayName,
+          subtitle:
+            uiLang === 'jp'
+              ? `ビザ書類提出期限${comp ? ` · ${comp}` : ''}`
+              : `Hạn nộp hồ sơ Visa${comp ? ` · ${comp}` : ''}`,
+          targetTab: 'proposed',
+          entityId: p.id,
+          candidateId: p.id,
+        });
+      }
+
+      // 4) Candidate residence card expiry
+      const visaExpTs = parseFlexibleDateToTimestamp(p.visaExpiry || '', currentYear);
+      const visaExpYmd =
+        normalizeFlexibleDateToYmd(p.visaExpiry) ||
+        (visaExpTs > 0 ? new Date(visaExpTs + 9 * 3600 * 1000).toISOString().slice(0, 10) : '');
+      if (visaExpYmd && dayMap.has(visaExpYmd)) {
+        pushEvent({
+          id: `ws_vexp_${p.id}_${visaExpYmd}`,
+          ymd: visaExpYmd,
+          eventType: 'deadline',
+          title: displayName,
+          subtitle:
+            uiLang === 'jp'
+              ? `在留期限 (${p.visaExpiry || visaExpYmd})`
+              : `Hết hạn thẻ ngoại kiều (${p.visaExpiry || visaExpYmd})`,
+          targetTab: p._isSchool ? 'school' : 'all',
+          entityId: p.id,
+          candidateId: p.id,
+        });
+      }
+    }
+  });
+
+  // B. Weekly Followup Periodic Mendan (🟢) & Visa / 3-3号 Deadlines (🔴)
+  weeklyFollowups.forEach((rec) => {
+    const recName = rec.fullName || rec.fbName || '-';
+    if (
+      rec.reactionStatus !== 'resigning_excluded' &&
+      rec.reactionStatus !== 'self_support_switched'
+    ) {
+      const mendan = assessWeeklyMendanSchedule(rec, todayYmd);
+      if (mendan.nextMendanDate && dayMap.has(mendan.nextMendanDate)) {
+        pushEvent({
+          id: `ws_wm_${rec.id}_${mendan.nextMendanDate}`,
+          ymd: mendan.nextMendanDate,
+          eventType: 'periodic_mendan',
+          title: recName,
+          subtitle:
+            uiLang === 'jp'
+              ? `${mendan.isSuggestedFromJoin ? '初回定期面談' : '定期面談(3ヶ月)'} · ${rec.companyName || '-'}`
+              : `${mendan.isSuggestedFromJoin ? 'Mendan đầu (3T)' : 'Mendan định kỳ (3T)'} · ${rec.companyName || '-'}`,
+          targetTab: 'weekly_followup',
+          entityId: rec.id,
+        });
+      }
+
+      const visaExpYmd = normalizeFlexibleDateToYmd(rec.visaExpiry);
+      if (visaExpYmd && rec.visaRenewalStage !== 'renewed_completed' && dayMap.has(visaExpYmd)) {
+        pushEvent({
+          id: `ws_wfv_${rec.id}_${visaExpYmd}`,
+          ymd: visaExpYmd,
+          eventType: 'deadline',
+          title: recName,
+          subtitle:
+            uiLang === 'jp'
+              ? `ビザ更新期限 · ${rec.companyName || '-'}`
+              : `Hạn gia hạn Visa · ${rec.companyName || '-'}`,
+          targetTab: 'weekly_followup',
+          entityId: rec.id,
+        });
+      }
+    }
+
+    if (
+      rec.reactionStatus === 'self_support_switched' &&
+      !rec.supportEndHandoverCompleted &&
+      rec.supportEndLegalDeadline &&
+      dayMap.has(rec.supportEndLegalDeadline)
+    ) {
+      pushEvent({
+        id: `ws_wf33_${rec.id}_${rec.supportEndLegalDeadline}`,
+        ymd: rec.supportEndLegalDeadline,
+        eventType: 'deadline',
+        title: recName,
+        subtitle:
+          uiLang === 'jp'
+            ? `支援終了届出(3-3号)期限 · ${rec.companyName || '-'}`
+            : `Hạn nộp 3-3号 kết thúc shien · ${rec.companyName || '-'}`,
+        targetTab: 'weekly_followup',
+        entityId: rec.id,
+      });
+    }
+  });
+
+  // C. Resignation Paperwork & Legal Deadlines (🔴)
+  resignations.forEach((rec) => {
+    if (rec.paperworkStatus === '完了') return;
+    const recName = rec.fullName || rec.fbName || '-';
+    const pwYmd = normalizeFlexibleDateToYmd(rec.paperworkDeadline);
+    if (pwYmd && dayMap.has(pwYmd)) {
+      pushEvent({
+        id: `ws_res_${rec.id}_${pwYmd}`,
+        ymd: pwYmd,
+        eventType: 'deadline',
+        title: recName,
+        subtitle:
+          uiLang === 'jp'
+            ? `退職届出期限 · ${rec.previousCompany || '-'}`
+            : `Hạn báo cáo nghỉ việc · ${rec.previousCompany || '-'}`,
+        targetTab: 'resignation',
+        entityId: rec.id,
+      });
+    }
+    const legYmd = normalizeFlexibleDateToYmd(rec.supportEndLegalDeadline);
+    if (legYmd && legYmd !== pwYmd && dayMap.has(legYmd)) {
+      pushEvent({
+        id: `ws_resl_${rec.id}_${legYmd}`,
+        ymd: legYmd,
+        eventType: 'deadline',
+        title: recName,
+        subtitle:
+          uiLang === 'jp'
+            ? `法定14日届出期限 · ${rec.previousCompany || '-'}`
+            : `Hạn pháp định 14 ngày · ${rec.previousCompany || '-'}`,
+        targetTab: 'resignation',
+        entityId: rec.id,
+      });
+    }
+  });
+
+  // D. Contract Change (3-1-1 / 1-6) Deadlines (🔴)
+  contractChanges.forEach((rec) => {
+    if (rec.paperworkStatus === '完了') return;
+    const recName = rec.fullName || rec.fbName || '-';
+    const pwYmd = normalizeFlexibleDateToYmd(rec.paperworkDeadline);
+    if (pwYmd && dayMap.has(pwYmd)) {
+      pushEvent({
+        id: `ws_cc_${rec.id}_${pwYmd}`,
+        ymd: pwYmd,
+        eventType: 'deadline',
+        title: recName,
+        subtitle:
+          uiLang === 'jp'
+            ? `契約変更届(3-1-1)期限 · ${rec.companyName || '-'}`
+            : `Hạn nộp đổi HĐ (3-1-1) · ${rec.companyName || '-'}`,
+        targetTab: 'contract_change',
+        entityId: rec.id,
+      });
+    }
+  });
+
+  const typeOrder: Record<WeeklyScheduleEventType, number> = {
+    deadline: 0,
+    interview: 1,
+    periodic_mendan: 2,
+  };
+
+  let total = 0;
+  let interview = 0;
+  let periodicMendan = 0;
+  let deadline = 0;
+
+  days.forEach((d) => {
+    d.events.sort((a, b) => {
+      if (a.timeLabel && b.timeLabel && a.eventType === 'interview' && b.eventType === 'interview') {
+        return a.timeLabel.localeCompare(b.timeLabel);
+      }
+      return typeOrder[a.eventType] - typeOrder[b.eventType];
+    });
+    d.events.forEach((e) => {
+      total += 1;
+      if (e.eventType === 'interview') interview += 1;
+      else if (e.eventType === 'periodic_mendan') periodicMendan += 1;
+      else if (e.eventType === 'deadline') deadline += 1;
+    });
+  });
+
+  return {
+    todayYmd,
+    endYmd,
+    days,
+    counts: { total, interview, periodicMendan, deadline },
+  };
+}

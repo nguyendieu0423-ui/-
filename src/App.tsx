@@ -254,6 +254,13 @@ import {
   evaluateCompanyTurnoverRanking,
   getTrendVelocityBadge,
 } from './utils/reportAnalyticsHelpers';
+import {
+  assessPostInterviewOverdue24h,
+  buildWeeklyIntegratedSchedule,
+  getNextStepShortcuts,
+  parseCandidateReplyQuickPatch,
+  type WeeklyScheduleEventType,
+} from './utils/dailySpeedupHelpers';
 
 const MESSENGER_WEBHOOK_URL = 'https://fb-crm.ai.studio/api/webhooks/messenger';
 const FB_PAGE_LINK_STORAGE_KEY = 'tokutei_fb_page_link_v1';
@@ -501,6 +508,21 @@ export default function App() {
   }, [candidateViewMode]);
 
   const [drawerCandidateId, setDrawerCandidateId] = useState<string | null>(null);
+  const [quickJobMatchPopup, setQuickJobMatchPopup] = useState<{
+    personId: string;
+    isSchool: boolean;
+  } | null>(null);
+  const [drawerQuickReplyText, setDrawerQuickReplyText] = useState('');
+  const [quickReplyExpandedCardId, setQuickReplyExpandedCardId] = useState<string | null>(null);
+  const [weeklyScheduleFilter, setWeeklyScheduleFilter] = useState<
+    'all' | WeeklyScheduleEventType
+  >('all');
+  const [weeklyScheduleViewMode, setWeeklyScheduleViewMode] = useState<'integrated' | 'cards'>(
+    'integrated'
+  );
+  useEffect(() => {
+    setDrawerQuickReplyText('');
+  }, [drawerCandidateId]);
   const [kpiMonthlyTargets, setKpiMonthlyTargets] = useState<KpiMonthlyTargetMap>(() =>
     readFallbackKpiMonthlyTargets()
   );
@@ -4228,6 +4250,25 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       .slice(0, 8);
   }, [allPeopleCombined]);
 
+  const weeklyIntegratedSchedule = useMemo(() => {
+    void periodicScanTick;
+    return buildWeeklyIntegratedSchedule({
+      candidates: allPeopleCombined,
+      weeklyFollowups,
+      resignations,
+      contractChanges,
+      todayYmd: getJstTodayYmd(),
+      uiLang,
+    });
+  }, [
+    allPeopleCombined,
+    weeklyFollowups,
+    resignations,
+    contractChanges,
+    periodicScanTick,
+    uiLang,
+  ]);
+
   const urgentFollowUpList = useMemo(() => {
     return allPeopleCombined
       .map((person) => ({ person, reason: getUrgentFollowUpReason(person, uiLang) }))
@@ -5198,6 +5239,33 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     [filteredCandidates, candidateVisibleLimit]
   );
 
+  const visibleJobMatchMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateCandidateKyujinMatches>>();
+    visibleCandidates.forEach((p) => {
+      const st = String(p.progressStatus || '').trim();
+      if (
+        PROPOSED_JITAI_STATUSES.includes(st) ||
+        PROPOSED_FAILED_STATUSES.includes(st) ||
+        st === '入社済み'
+      ) {
+        return;
+      }
+      const hasCriteria =
+        Boolean(
+          String(p.desiredIndustry || '').trim() &&
+            !/^(?:未設定|未定|不問|要確認)$/i.test(String(p.desiredIndustry || '').trim())
+        ) ||
+        Boolean(
+          String(p.desiredArea || '').trim() &&
+            !/^(?:未設定|未定|不問|要確認)$/i.test(String(p.desiredArea || '').trim())
+        ) ||
+        Boolean(p.jlpt && p.jlpt !== '要確認');
+      if (!hasCriteria) return;
+      map.set(p.id, evaluateCandidateKyujinMatches(p, kyujins, uiLang));
+    });
+    return map;
+  }, [visibleCandidates, kyujins, uiLang]);
+
   const kyujinStats = useMemo(() => {
     let totalSlots = 0;
     let openSlots = 0;
@@ -5423,6 +5491,134 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     if (isSchool) setSchoolStudents(updater);
     else setCandidates(updater);
     showToast(t.toasts.statusUpdated(newStatus));
+  };
+
+  const handleApplyQuickReplyToCandidate = (
+    person: Candidate,
+    isSchool: boolean,
+    rawText: string
+  ): boolean => {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ 候補者の返信テキストを貼り付けてください'
+          : '⚠️ Vui lòng dán nội dung tin nhắn ứng viên trả lời'
+      );
+      return false;
+    }
+    const { updates, extractedFields, cleanedMemo, cleanedNegotiationLog } =
+      parseCandidateReplyQuickPatch(trimmed, person);
+    if (extractedFields.length === 0) {
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ 氏名・生年月日・電話番号・希望エリア・入社時期を検出できませんでした'
+          : '⚠️ Chưa nhận diện được Họ tên / Ngày sinh / SĐT / Khu vực / Thời điểm vào làm'
+      );
+      return false;
+    }
+
+    const todayIso = getJstTodayYmd();
+    const nowIso = new Date().toISOString();
+    const appendedLog = [
+      cleanedNegotiationLog,
+      `[${todayIso} 返信自動入力]\n${trimmed}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const updater = (list: Candidate[]) =>
+      list.map((c) =>
+        c.id === person.id
+          ? {
+              ...c,
+              ...updates,
+              memo: cleanedMemo,
+              negotiationLog: appendedLog,
+              lastContactDate: todayIso,
+              updatedAt: nowIso,
+            }
+          : c
+      );
+    if (isSchool) setSchoolStudents(updater);
+    else setCandidates(updater);
+
+    const labels: Record<string, string> = {
+      name: uiLang === 'jp' ? '氏名(英大文字)' : 'Họ tên IN HOA',
+      birthDate: uiLang === 'jp' ? '生年月日' : 'Ngày sinh',
+      phone: uiLang === 'jp' ? '電話番号' : 'SĐT',
+      desiredArea: uiLang === 'jp' ? '希望エリア' : 'Khu vực',
+      startDate: uiLang === 'jp' ? '入社可能時期' : 'Ngày vào làm',
+    };
+    showToast(
+      uiLang === 'jp'
+        ? `✅ 自動反映完了: ${extractedFields.map((f) => labels[f]).join('・')}`
+        : `✅ Đã tự điền: ${extractedFields.map((f) => labels[f]).join(', ')}`
+    );
+    return true;
+  };
+
+  const handleApplyQuickReplyToEditingPerson = (rawText: string) => {
+    if (!editingPerson) return;
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ 上の欄に候補者の返信テキストを貼り付けてください'
+          : '⚠️ Vui lòng dán tin nhắn phản hồi vào ô phía dưới trước'
+      );
+      return;
+    }
+    const { updates, extractedFields, cleanedMemo, cleanedNegotiationLog } =
+      parseCandidateReplyQuickPatch(trimmed, editingPerson.data);
+    if (extractedFields.length === 0) {
+      setCandidateExtractBanner({
+        type: 'warning',
+        text:
+          uiLang === 'jp'
+            ? '⚠️ 氏名・生年月日・電話番号・希望エリア・入社時期が見つかりませんでした。形式をご確認ください。'
+            : '⚠️ Không tìm thấy Họ tên / Ngày sinh / SĐT / Khu vực / Thời điểm vào làm trong đoạn văn bản.',
+      });
+      return;
+    }
+    const todayIso = getJstTodayYmd();
+    setEditingPerson({
+      ...editingPerson,
+      data: {
+        ...editingPerson.data,
+        ...updates,
+        memo: cleanedMemo,
+        negotiationLog: [
+          cleanedNegotiationLog,
+          `[${todayIso} 返信自動入力]\n${trimmed}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        lastContactDate: todayIso,
+      },
+    });
+    const fieldNames = extractedFields
+      .map((f) =>
+        f === 'name'
+          ? `氏名: ${updates.name}`
+          : f === 'birthDate'
+          ? `生年月日: ${updates.birthDate}`
+          : f === 'phone'
+          ? `電話: ${updates.phone}`
+          : f === 'desiredArea'
+          ? `エリア: ${updates.desiredArea}`
+          : `入社時期: ${updates.startDate}`
+      )
+      .join(' / ');
+    setCandidateExtractBanner({
+      type: 'success',
+      text: `⚡ ${fieldNames}`,
+    });
+    showToast(
+      uiLang === 'jp'
+        ? '✅ 返信テキストから自動入力しました（英字大文字変換＆未確認メモ削除済）'
+        : '✅ Đã tự điền từ tin nhắn (In hoa tên không dấu & xóa ghi chú tạm)'
+    );
   };
 
   const handleStatusTransitionRequest = (
@@ -7760,6 +7956,60 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               ))}
             </select>
 
+            {(() => {
+              const postIv = assessPostInterviewOverdue24h(person);
+              if (!postIv.isOverdue) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1">
+                  <span className="text-[10px] font-bold text-amber-900 whitespace-nowrap">
+                    ⚠️ 面接結果未入力
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStatusTransitionRequest(person, isSchool, '内定')}
+                    className="rounded border border-emerald-300 bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    🎉 内定
+                  </button>
+                  {person.progressStatus === '1次面接予定' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleStatusTransitionRequest(person, isSchool, '2次面接予定')
+                      }
+                      className="rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-50 cursor-pointer"
+                    >
+                      ➡️ 2次面接
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleStatusTransitionRequest(person, isSchool, '不合格')}
+                    className="rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    ❌ 不合格
+                  </button>
+                </div>
+              );
+            })()}
+
+            {drawerCandidateId !== person.id && (
+              <button
+                type="button"
+                onClick={() =>
+                  setQuickReplyExpandedCardId((prev) => (prev === person.id ? null : person.id))
+                }
+                className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
+                title={
+                  uiLang === 'jp'
+                    ? '候補者の返信から氏名(英大文字)・生年月日・電話・エリア・入社時期を自動入力'
+                    : 'Dán tin nhắn phản hồi để tự điền họ tên IN HOA, ngày sinh, SĐT, khu vực, ngày vào làm'
+                }
+              >
+                ⚡ {uiLang === 'jp' ? '返信自動入力' : 'Điền nhanh tin nhắn'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => handleMarkContactedToday(person, isSchool)}
@@ -8006,6 +8256,66 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </button>
           </div>
         </div>
+
+        {/* Quick Reply Auto-Parser Box inside 詳細 Drawer or expanded card */}
+        {(drawerCandidateId === person.id || quickReplyExpandedCardId === person.id) && (
+          <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50/60 p-3">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-bold text-indigo-950">
+                ⚡{' '}
+                {uiLang === 'jp'
+                  ? '候補者返信テキスト自動入力（本名英字大文字・生年月日・電話・希望エリア・入社時期）'
+                  : 'Tự động điền từ tin nhắn ứng viên (Tên IN HOA không dấu · Ngày sinh · SĐT · Khu vực · Ngày vào làm)'}
+              </div>
+              {drawerCandidateId !== person.id && (
+                <button
+                  type="button"
+                  onClick={() => setQuickReplyExpandedCardId(null)}
+                  className="text-[10px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                >
+                  {t.close}
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={2}
+              value={drawerQuickReplyText}
+              onChange={(e) => setDrawerQuickReplyText(e.target.value)}
+              placeholder={
+                uiLang === 'jp'
+                  ? '例：Nguyễn Thị Hoa / 1999/05/12 / 080-1234-5678 / 埼玉県 / 4月入社希望'
+                  : 'VD: Nguyễn Thị Hoa / 12/05/1999 / 080-1234-5678 / Saitama / Tháng 4/2026...'
+              }
+              className="w-full rounded-md border border-indigo-200 bg-white px-2.5 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-indigo-500 focus:outline-none"
+            />
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] text-indigo-800">
+                {uiLang === 'jp'
+                  ? '※ 氏名を自動で英字大文字に変換し、「[Chưa có họ tên khai sinh...]」メモを自動削除します'
+                  : '※ Tự động chuyển tên sang IN HOA không dấu & xóa thẻ ghi chú "[Chưa có họ tên khai sinh...]"'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const ok = handleApplyQuickReplyToCandidate(
+                    person,
+                    isSchool,
+                    drawerQuickReplyText
+                  );
+                  if (ok) {
+                    setDrawerQuickReplyText('');
+                    if (drawerCandidateId !== person.id) {
+                      setQuickReplyExpandedCardId(null);
+                    }
+                  }
+                }}
+                className="rounded-md bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 whitespace-nowrap cursor-pointer"
+              >
+                ⚡ {uiLang === 'jp' ? '自動解析して反映' : 'Tự động trích xuất & Lưu'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Structured Key-Value Grid */}
         <div className="mt-3 grid grid-cols-2 gap-3 border-t border-dashed border-[#E2E8F0] pt-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -9630,32 +9940,134 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   {person.desiredIndustry || t.cardLabels.unset}
                                   {person.desiredArea ? ` · ${person.desiredArea}` : ''}
                                 </div>
+                                {(() => {
+                                  const matchEval = visibleJobMatchMap.get(person.id);
+                                  const matchCount = matchEval?.matches?.length || 0;
+                                  if (matchCount === 0) return null;
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQuickJobMatchPopup({
+                                          personId: person.id,
+                                          isSchool,
+                                        })
+                                      }
+                                      title={
+                                        uiLang === 'jp'
+                                          ? '希望分野・エリア・日本語レベルに合致する公開求人を表示して提案'
+                                          : 'Xem các đơn Kyujin khớp ngành, khu vực & JLPT để tiến cử nhanh'
+                                      }
+                                      className="mt-1 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                                    >
+                                      🎯 合致求人 {matchCount}件
+                                    </button>
+                                  );
+                                })()}
                               </td>
 
                               <td className="px-3 py-2.5 align-top">
-                                <select
-                                  value={st}
-                                  onChange={(e) =>
-                                    handleStatusTransitionRequest(person, isSchool, e.target.value)
-                                  }
-                                  className={`rounded border px-2 py-1 text-[11px] font-semibold focus:border-[#16A34A] focus:outline-none cursor-pointer ${
-                                    isNaiteiJitai
-                                      ? 'border-orange-300 bg-orange-50 text-orange-800'
-                                      : isNaitei
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                      : isFailed
-                                      ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                      : isJitai
-                                      ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
-                                  }`}
-                                >
-                                  {PROGRESS_STATUSES.map((opt) => (
-                                    <option key={opt} value={opt}>
-                                      {opt}
-                                    </option>
-                                  ))}
-                                </select>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <select
+                                    value={st}
+                                    onChange={(e) =>
+                                      handleStatusTransitionRequest(person, isSchool, e.target.value)
+                                    }
+                                    className={`rounded border px-2 py-1 text-[11px] font-semibold focus:border-[#16A34A] focus:outline-none cursor-pointer ${
+                                      isNaiteiJitai
+                                        ? 'border-orange-300 bg-orange-50 text-orange-800'
+                                        : isNaitei
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        : isFailed
+                                        ? 'border-violet-200 bg-violet-50 text-violet-800'
+                                        : isJitai
+                                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                        : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
+                                    }`}
+                                  >
+                                    {PROGRESS_STATUSES.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {(() => {
+                                    const postIv = assessPostInterviewOverdue24h(person);
+                                    if (postIv.isOverdue) {
+                                      return (
+                                        <div className="mt-1 flex w-full flex-wrap items-center gap-1">
+                                          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 whitespace-nowrap">
+                                            ⚠️ 面接結果未入力
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleStatusTransitionRequest(person, isSchool, '内定')
+                                            }
+                                            className="rounded border border-emerald-400 bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
+                                          >
+                                            🎉 内定
+                                          </button>
+                                          {st === '1次面接予定' && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleStatusTransitionRequest(
+                                                  person,
+                                                  isSchool,
+                                                  '2次面接予定'
+                                                )
+                                              }
+                                              className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                            >
+                                              ➡️ 2次面接
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleStatusTransitionRequest(
+                                                person,
+                                                isSchool,
+                                                '不合格'
+                                              )
+                                            }
+                                            className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
+                                          >
+                                            ❌ 不合格
+                                          </button>
+                                        </div>
+                                      );
+                                    }
+                                    const shortcuts = getNextStepShortcuts(st);
+                                    if (shortcuts.length === 0) return null;
+                                    return shortcuts.map((sc) => (
+                                      <button
+                                        key={sc.nextStatus}
+                                        type="button"
+                                        onClick={() =>
+                                          handleStatusTransitionRequest(
+                                            person,
+                                            isSchool,
+                                            sc.nextStatus
+                                          )
+                                        }
+                                        title={`${st} → ${sc.nextStatus}`}
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
+                                          sc.tone === 'emerald'
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                            : sc.tone === 'rose'
+                                            ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                            : sc.tone === 'amber'
+                                            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                            : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                                        }`}
+                                      >
+                                        {sc.labelJa}
+                                      </button>
+                                    ));
+                                  })()}
+                                </div>
                               </td>
 
                               <td className="px-3 py-2.5 align-top font-mono text-[11px] tabular-nums">
@@ -12421,29 +12833,205 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
             </div>
 
-            {/* Alert Card 1: Upcoming PV / Mendan + Google Calendar Sync */}
-            <div className="mb-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+            {/* Alert Card 1: Integrated Weekly Schedule (Mon-Sun) + Upcoming PV / Mendan + Google Calendar Sync */}
+            <div className="mb-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
                   {t.nextPvMendan}
                 </span>
-                <button
-                  type="button"
-                  disabled={isBulkSyncingCalendar}
-                  onClick={requestBulkSyncUpcomingCalendar}
-                  className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                  title={
-                    hasCalendarToken
-                      ? t.syncAllUpcoming
-                      : t.syncAllUpcoming
-                  }
-                >
-                  <Calendar className="h-3 w-3" aria-hidden="true" />
-                  {isBulkSyncingCalendar ? t.syncingCalendarBtn : t.syncAllUpcoming}
-                </button>
+                <div className="flex items-center gap-1">
+                  <div className="inline-flex rounded border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setWeeklyScheduleViewMode('integrated')}
+                      className={`rounded px-1.5 py-0.5 cursor-pointer ${
+                        weeklyScheduleViewMode === 'integrated'
+                          ? 'bg-white text-[#0F172A] shadow-xs'
+                          : 'text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      🗓️ {uiLang === 'jp' ? '今週(月〜日)' : 'Lịch 7 ngày'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWeeklyScheduleViewMode('cards')}
+                      className={`rounded px-1.5 py-0.5 cursor-pointer ${
+                        weeklyScheduleViewMode === 'cards'
+                          ? 'bg-white text-[#0F172A] shadow-xs'
+                          : 'text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      📋 {uiLang === 'jp' ? '面談カード' : 'Thẻ PV'} ({upcomingMendanAlerts.length})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isBulkSyncingCalendar}
+                    onClick={requestBulkSyncUpcomingCalendar}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    title={t.syncAllUpcoming}
+                  >
+                    <Calendar className="h-3 w-3" aria-hidden="true" />
+                    {isBulkSyncingCalendar ? t.syncingCalendarBtn : t.syncAllUpcoming}
+                  </button>
+                </div>
               </div>
 
-              {upcomingMendanAlerts.length > 0 ? (
+              {weeklyScheduleViewMode === 'integrated' ? (
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-bold text-[#0F172A]">
+                      📅{' '}
+                      {uiLang === 'jp'
+                        ? '今週の統合スケジュール（今日〜6日後）'
+                        : 'Lịch trình tuần tích hợp (Hôm nay → +6 ngày)'}
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold text-[#64748B] tabular-nums">
+                      {weeklyIntegratedSchedule.counts.total}{' '}
+                      {uiLang === 'jp' ? '件' : 'việc'}
+                    </span>
+                  </div>
+
+                  {/* Legend & Filter Pills */}
+                  <div className="mb-2.5 flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        {
+                          id: 'all',
+                          label: uiLang === 'jp' ? `全 ${weeklyIntegratedSchedule.counts.total}` : `Tất cả (${weeklyIntegratedSchedule.counts.total})`,
+                          activeCls: 'border-[#0F172A] bg-[#0F172A] text-white',
+                        },
+                        {
+                          id: 'interview',
+                          label: `🔵 ${uiLang === 'jp' ? '面談・面接' : 'Mendan/PV'} (${weeklyIntegratedSchedule.counts.interview})`,
+                          activeCls: 'border-sky-600 bg-sky-600 text-white',
+                        },
+                        {
+                          id: 'periodic_mendan',
+                          label: `🟢 ${uiLang === 'jp' ? '定期3M' : 'Định kỳ 3T'} (${weeklyIntegratedSchedule.counts.periodicMendan})`,
+                          activeCls: 'border-emerald-600 bg-emerald-600 text-white',
+                        },
+                        {
+                          id: 'deadline',
+                          label: `🔴 ${uiLang === 'jp' ? 'ビザ・退職期限' : 'Hạn Visa/Nghỉ'} (${weeklyIntegratedSchedule.counts.deadline})`,
+                          activeCls: 'border-rose-600 bg-rose-600 text-white',
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setWeeklyScheduleFilter(f.id)}
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                          weeklyScheduleFilter === f.id
+                            ? f.activeCls
+                            : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* 7-Day Bucket List */}
+                  <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-0.5">
+                    {weeklyIntegratedSchedule.days.map((day) => {
+                      const visibleEvents =
+                        weeklyScheduleFilter === 'all'
+                          ? day.events
+                          : day.events.filter((ev) => ev.eventType === weeklyScheduleFilter);
+                      return (
+                        <div
+                          key={day.ymd}
+                          className={`rounded-md border px-2.5 py-1.5 ${
+                            day.isToday
+                              ? 'border-emerald-300 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
+                              : 'border-[#E2E8F0] bg-white/90'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`font-mono text-[11px] font-bold tabular-nums ${
+                                  day.isToday
+                                    ? 'text-emerald-700'
+                                    : day.isWeekend
+                                    ? 'text-rose-700'
+                                    : 'text-[#0F172A]'
+                                }`}
+                              >
+                                {day.mmdd} ({uiLang === 'jp' ? day.weekdayJa : day.weekdayVi})
+                              </span>
+                              {day.isToday && (
+                                <span className="rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-800">
+                                  {uiLang === 'jp' ? '今日' : 'Hôm nay'}
+                                </span>
+                              )}
+                            </div>
+                            {visibleEvents.length === 0 ? (
+                              <span className="text-[10px] text-[#94A3B8]">
+                                {uiLang === 'jp' ? '予定なし' : 'Trống'}
+                              </span>
+                            ) : (
+                              <span className="font-mono text-[10px] font-semibold text-[#475569] tabular-nums">
+                                {visibleEvents.length}
+                              </span>
+                            )}
+                          </div>
+
+                          {visibleEvents.length > 0 && (
+                            <div className="mt-1.5 space-y-1">
+                              {visibleEvents.map((ev) => {
+                                const toneClasses =
+                                  ev.eventType === 'deadline'
+                                    ? 'border-rose-200 bg-rose-50/80 text-rose-900 hover:bg-rose-100'
+                                    : ev.eventType === 'periodic_mendan'
+                                    ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900 hover:bg-emerald-100'
+                                    : 'border-sky-200 bg-sky-50/80 text-sky-900 hover:bg-sky-100';
+                                const dotIcon =
+                                  ev.eventType === 'deadline'
+                                    ? '🔴'
+                                    : ev.eventType === 'periodic_mendan'
+                                    ? '🟢'
+                                    : '🔵';
+                                return (
+                                  <button
+                                    key={ev.id}
+                                    type="button"
+                                    onClick={() => {
+                                      if (ev.candidateId) {
+                                        setDrawerCandidateId(ev.candidateId);
+                                      } else {
+                                        setActiveTab(ev.targetTab);
+                                      }
+                                    }}
+                                    className={`flex w-full items-start gap-1.5 rounded border px-2 py-1 text-left transition-colors cursor-pointer ${toneClasses}`}
+                                  >
+                                    <span className="text-[10px] leading-tight">{dotIcon}</span>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate text-[11px] font-semibold leading-tight">
+                                        {ev.timeLabel ? (
+                                          <span className="mr-1 font-mono text-[10px]">
+                                            {ev.timeLabel}
+                                          </span>
+                                        ) : null}
+                                        {ev.title}
+                                      </div>
+                                      <div className="truncate text-[10px] opacity-80">
+                                        {ev.subtitle}
+                                      </div>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : upcomingMendanAlerts.length > 0 ? (
                 upcomingMendanAlerts.slice(0, 3).map(({ person, mendan }) => {
                   const isSchool = Boolean(person._isSchool || person.channel === 'school');
                   const hasSyncedCal = Boolean(person.googleCalendarEventId);
@@ -13067,6 +13655,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyQuickReplyToEditingPerson(editChatSnippet)}
+                    className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                    title={
+                      uiLang === 'jp'
+                        ? '本名英字大文字・生年月日・電話・エリア・入社時期を即時反映（0ms）'
+                        : 'Điền nhanh Họ tên IN HOA không dấu, Ngày sinh, SĐT, Khu vực, Thời điểm vào làm (0ms)'
+                    }
+                  >
+                    ⚡ {uiLang === 'jp' ? '返信テキスト自動入力' : 'Điền nhanh phản hồi'}
+                  </button>
                   <button
                     type="button"
                     disabled={isExtractingCandidateAi}
@@ -16795,6 +17395,131 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           onNotify={(msg) => showToast(msg)}
         />
       )}
+
+      {/* QUICK JOB MATCH POPUP MODAL (TRIGGERED FROM 🎯 合致求人 X件 BADGE) */}
+      {quickJobMatchPopup &&
+        (() => {
+          const targetPerson = allPeopleCombined.find(
+            (p) => p.id === quickJobMatchPopup.personId
+          );
+          if (!targetPerson) return null;
+          const isSchool = quickJobMatchPopup.isSchool;
+          const matchEval = evaluateCandidateKyujinMatches(targetPerson, kyujins, uiLang);
+          const proposedComp = getEffectiveProposedCompany(targetPerson);
+          return (
+            <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+              <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-2xl">
+                <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3">
+                  <div>
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                      🎯 {uiLang === 'jp' ? '自動求人マッチング' : 'Gợi ý đơn hàng phù hợp'}
+                    </div>
+                    <h3 className="mt-0.5 text-base font-bold text-[#0F172A]">
+                      {getCandidateDisplayName(targetPerson, uiLang)}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-[#64748B]">
+                      {uiLang === 'jp' ? '希望' : 'Nguyện vọng'}:{' '}
+                      {targetPerson.desiredIndustry || '-'} · {targetPerson.desiredArea || '-'} ·{' '}
+                      {targetPerson.jlpt || '要確認'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQuickJobMatchPopup(null)}
+                    className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-xs font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                  >
+                    {t.close}
+                  </button>
+                </div>
+
+                {matchEval.noticeMessage && (
+                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+                    {matchEval.noticeMessage}
+                  </div>
+                )}
+
+                <div className="mt-3 space-y-2.5">
+                  {matchEval.matches.map(({ score, reasons, company, slot }) => {
+                    const isAlreadyProposedHere =
+                      Boolean(proposedComp) &&
+                      normalizeKyujinCompanyName(proposedComp).toLowerCase() ===
+                        normalizeKyujinCompanyName(company.companyName).toLowerCase();
+                    const areaLabel = formatPublicArea(slot.area || '') || slot.area || '-';
+                    const salaryMeta = getKyujinSlotSalaryDisplayMeta(
+                      slot,
+                      slot.employmentType || company.employmentType || ''
+                    );
+                    return (
+                      <div
+                        key={`${company.id}_${slot.slotId}`}
+                        className="flex flex-col gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                              {score}%
+                            </span>
+                            {slot.jobCode && (
+                              <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                                #{String(slot.jobCode).replace(/^#+/, '')}
+                              </span>
+                            )}
+                            <span className="font-bold text-xs text-[#0F172A]">
+                              {company.companyName}
+                            </span>
+                            <span className="text-[11px] text-[#475569]">({areaLabel})</span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] text-[#475569]">
+                            <span>{slot.industry || company.industry}</span>
+                            {salaryMeta.displayValue ? (
+                              <span>· 💰 {salaryMeta.displayValue}</span>
+                            ) : null}
+                            {slot.minJlpt ? <span>· 🗣️ {slot.minJlpt}</span> : null}
+                            {slot.housingSupport ? <span>· 🏠 {slot.housingSupport}</span> : null}
+                          </div>
+                          {reasons.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {reasons.map((r, rIdx) => (
+                                <span
+                                  key={rIdx}
+                                  className="rounded border border-emerald-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-emerald-800"
+                                >
+                                  {r}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isAlreadyProposedHere}
+                          onClick={() => {
+                            handleProposeCompanyToCandidate(
+                              targetPerson,
+                              isSchool,
+                              company.companyName,
+                              slot
+                            );
+                            setQuickJobMatchPopup(null);
+                          }}
+                          className={`rounded-md border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                            isAlreadyProposedHere
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 opacity-75 cursor-default'
+                              : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer'
+                          }`}
+                        >
+                          {isAlreadyProposedHere
+                            ? t.jobMatch.alreadyProposedTag
+                            : 'この求人に提案する'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Multi-turn Gemini Chatbot Drawer (conditional mount) */}
       {chatbotOpen && (
