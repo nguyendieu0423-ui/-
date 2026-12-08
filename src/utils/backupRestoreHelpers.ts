@@ -12,8 +12,9 @@ import type {
   WeeklyFollowupRecord,
 } from '../types/crm';
 import {
-  areCandidatesSamePerson,
+  areCandidatesSameByNameOrFbName,
   deduplicateAndNormalizeKyujins,
+  deduplicateBackupCandidatesList,
   mergeCandidateRecords,
 } from './crmHelpers';
 import {
@@ -72,6 +73,7 @@ export interface PreparedBackupRestoreData {
   hasKpiSettings: boolean;
   hasDailyFocusCompleted: boolean;
   usedIndexedDbOffload: boolean;
+  dedupedRemovedInBackup?: number;
   candidates: Candidate[];
   schoolStudents: Candidate[];
   kyujins: KyujinCompany[];
@@ -91,6 +93,7 @@ export interface BackupRestoreDiffStats {
   updatedCandidates: number;
   addedStudents: number;
   updatedStudents: number;
+  dedupedRemoved: number;
   addedKyujins: number;
   addedPtPartners: number;
   addedResignations: number;
@@ -148,7 +151,7 @@ export function mergeCandidatesDiffForBackupRestore(
     };
 
     const schIdx = nextSchool.findIndex((existing) =>
-      areCandidatesSamePerson(existing, incoming)
+      areCandidatesSameByNameOrFbName(existing, incoming)
     );
     if (schIdx >= 0) {
       const existing = nextSchool[schIdx];
@@ -177,7 +180,7 @@ export function mergeCandidatesDiffForBackupRestore(
     }
 
     const candIdx = nextCandidates.findIndex((existing) =>
-      areCandidatesSamePerson(existing, incoming)
+      areCandidatesSameByNameOrFbName(existing, incoming)
     );
     if (candIdx >= 0) {
       const existing = nextCandidates[candIdx];
@@ -306,6 +309,7 @@ export function applyBackupRestorePlan(
     updatedCandidates: 0,
     addedStudents: 0,
     updatedStudents: 0,
+    dedupedRemoved: prepared.dedupedRemovedInBackup || 0,
     addedKyujins: 0,
     addedPtPartners: 0,
     addedResignations: 0,
@@ -315,13 +319,17 @@ export function applyBackupRestorePlan(
 
   if (mode === 'overwrite') {
     const prevResigById = new Map(current.resignations.map((item) => [item.id, item]));
-    const nextCandidates = prepared.hasCandidatesSection
+    const rawNextCandidates = prepared.hasCandidatesSection
       ? prepared.candidates
       : current.candidates;
-    const nextStudents =
+    const rawNextStudents =
       prepared.hasStudentsSection || prepared.schoolStudents.length > 0
         ? prepared.schoolStudents
         : current.schoolStudents;
+    const dedupedOverwrite = deduplicateBackupCandidatesList(rawNextCandidates, rawNextStudents);
+    const nextCandidates = dedupedOverwrite.candidates;
+    const nextStudents = dedupedOverwrite.schoolStudents;
+    stats.dedupedRemoved += dedupedOverwrite.removedDuplicates;
     const nextKyujins = prepared.hasKyujinsSection ? prepared.kyujins : current.kyujins;
     const nextPt = prepared.hasPtSection ? prepared.ptPartners : current.ptPartners;
     const nextResignations = prepared.hasResignationsSection

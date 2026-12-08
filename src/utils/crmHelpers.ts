@@ -1221,6 +1221,28 @@ export const areCandidatesSamePerson = (a: Candidate, b: Candidate): boolean => 
   return false;
 };
 
+export const areCandidatesSameByNameOrFbName = (a: Candidate, b: Candidate): boolean => {
+  if (areCandidatesSamePerson(a, b)) return true;
+
+  const bdA = String(a.birthDate || '').trim();
+  const bdB = String(b.birthDate || '').trim();
+  if (bdA && bdB && bdA !== bdB) return false;
+
+  const validNameA = !isInvalidDisplayName(a.name) ? normNameKey(a.name) : '';
+  const validNameB = !isInvalidDisplayName(b.name) ? normNameKey(b.name) : '';
+  if (validNameA.length >= 2 && validNameB.length >= 2 && validNameA === validNameB) {
+    return true;
+  }
+
+  const validFbA = !isInvalidDisplayName(a.fbName) ? normNameKey(a.fbName) : '';
+  const validFbB = !isInvalidDisplayName(b.fbName) ? normNameKey(b.fbName) : '';
+  if (validFbA.length >= 2 && validFbB.length >= 2 && validFbA === validFbB) {
+    return true;
+  }
+
+  return false;
+};
+
 export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate): Candidate => {
   const pickStr = (a?: string, b?: string) => {
     const sa = String(a || '').trim();
@@ -1391,6 +1413,74 @@ export const deduplicateCandidatesUnion = (
     pushOrMerge(c, isSch);
   });
   return result;
+};
+
+export const deduplicateBackupCandidatesList = (
+  candidatesList: Candidate[] = [],
+  schoolStudentsList: Candidate[] = []
+): {
+  candidates: Candidate[];
+  schoolStudents: Candidate[];
+  removedDuplicates: number;
+} => {
+  const schoolDeduped: Candidate[] = [];
+  const regularDeduped: Candidate[] = [];
+  let removedDuplicates = 0;
+
+  for (const rawStu of schoolStudentsList) {
+    const stu: Candidate = { ...rawStu, channel: 'school', _isSchool: true };
+    const idx = schoolDeduped.findIndex((existing) =>
+      areCandidatesSameByNameOrFbName(existing, stu)
+    );
+    if (idx >= 0) {
+      schoolDeduped[idx] = mergeCandidateRecords(schoolDeduped[idx], stu);
+      removedDuplicates += 1;
+    } else {
+      schoolDeduped.push(stu);
+    }
+  }
+
+  for (const rawCand of candidatesList) {
+    const isSch = Boolean(
+      rawCand._isSchool || rawCand.channel === 'school' || String(rawCand.schoolName || '').trim()
+    );
+    const cand: Candidate = {
+      ...rawCand,
+      channel: isSch ? 'school' : rawCand.channel || 'personal',
+      _isSchool: isSch,
+    };
+
+    const schIdx = schoolDeduped.findIndex((stu) =>
+      areCandidatesSameByNameOrFbName(stu, cand)
+    );
+    if (schIdx >= 0) {
+      schoolDeduped[schIdx] = mergeCandidateRecords(schoolDeduped[schIdx], cand);
+      removedDuplicates += 1;
+      continue;
+    }
+
+    if (isSch) {
+      schoolDeduped.push({ ...cand, channel: 'school', _isSchool: true });
+      continue;
+    }
+
+    const regIdx = regularDeduped.findIndex((existing) =>
+      areCandidatesSameByNameOrFbName(existing, cand)
+    );
+    if (regIdx >= 0) {
+      regularDeduped[regIdx] = mergeCandidateRecords(regularDeduped[regIdx], cand);
+      removedDuplicates += 1;
+      continue;
+    }
+
+    regularDeduped.push(cand);
+  }
+
+  return {
+    candidates: regularDeduped,
+    schoolStudents: schoolDeduped,
+    removedDuplicates,
+  };
 };
 
 export const mergeDuplicateCandidatesByName = (
@@ -2229,7 +2319,17 @@ export const migrateLegacyData = (rawData: unknown): MigratedLegacyDataResult =>
 
   const hasTopLevelMatch = allKnownSectionKeys.some((k) => Array.isArray(rootObj[k]));
   if (!hasTopLevelMatch) {
-    for (const wrapperKey of ['data', 'payload', 'backup', 'backupData', 'crmData']) {
+    for (const wrapperKey of [
+      'data',
+      'payload',
+      'backup',
+      'backupData',
+      'crmData',
+      'snapshot',
+      'state',
+      'crm',
+      'result',
+    ]) {
       const inner = rootObj[wrapperKey];
       if (isRecordObject(inner) && allKnownSectionKeys.some((k) => Array.isArray(inner[k]))) {
         rootObj = inner;

@@ -88,6 +88,16 @@ export interface CandidateTrendsAnalysis {
   proposals: TrendActionProposal[];
 }
 
+export interface CompanyTurnoverMemberDetail {
+  id: string;
+  fullName: string;
+  nationality?: string;
+  joinDate?: string;
+  endDate?: string;
+  reason?: string;
+  status: 'active' | 'resigned';
+}
+
 export interface CompanyTurnoverItem {
   companyName: string;
   activeSupportedCount: number;
@@ -100,6 +110,23 @@ export interface CompanyTurnoverItem {
   topReasonJa: string;
   topReasonVi: string;
   isHighTurnover: boolean; // >= 25%
+  isHighAlertWatch: boolean; // totalRoster >= 3 && turnoverRatePct >= 25
+  activeMembers: CompanyTurnoverMemberDetail[];
+  resignedMembers: CompanyTurnoverMemberDetail[];
+}
+
+export function normalizeCompanyName(rawName?: string): string {
+  const nfkc = String(rawName || '')
+    .normalize('NFKC')
+    .replace(/㈱/g, '株式会社')
+    .replace(/[（(]\s*株\s*[)）]/g, '株式会社')
+    .replace(/㈲/g, '有限会社')
+    .replace(/[（(]\s*有\s*[)）]/g, '有限会社')
+    .replace(/株式会社\s+/g, '株式会社')
+    .replace(/\s+株式会社/g, '株式会社')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return nfkc;
 }
 
 function getPreviousMonthYm(currentYm: string): string {
@@ -523,27 +550,39 @@ export function evaluateCompanyTurnoverRanking(params: {
     displayName: string;
     activeSet: Set<string>;
     naiteiSet: Set<string>;
+    activeMembersMap: Map<string, CompanyTurnoverMemberDetail>;
     resigList: ResignationRecord[];
+    resignedMembers: CompanyTurnoverMemberDetail[];
     earlyCount: number;
     reasonCounts: Record<ResignationTurnoverReasonCategory, number>;
   };
 
   const buckets = new Map<string, Bucket>();
 
+  const pickPreferredCompanyDisplay = (current: string, incoming: string): string => {
+    const curHasLegal = /株式会社|有限会社|医療法人|社会福祉法人|合同会社/.test(current);
+    const incHasLegal = /株式会社|有限会社|医療法人|社会福祉法人|合同会社/.test(incoming);
+    if (incHasLegal && !curHasLegal) return incoming;
+    if (curHasLegal && !incHasLegal) return current;
+    return incoming.length > current.length ? incoming : current;
+  };
+
   const ensureBucket = (rawCompany?: string): Bucket | null => {
-    const clean = String(rawCompany || '').trim();
-    if (!clean) return null;
-    const key = normalizeCompanyMatchKey(clean) || clean.toLowerCase();
+    const normalizedDisplay = normalizeCompanyName(rawCompany);
+    if (!normalizedDisplay) return null;
+    const key = normalizeCompanyMatchKey(normalizedDisplay) || normalizedDisplay.toLowerCase();
     const hit = buckets.get(key);
     if (hit) {
-      if (clean.length > hit.displayName.length) hit.displayName = clean;
+      hit.displayName = pickPreferredCompanyDisplay(hit.displayName, normalizedDisplay);
       return hit;
     }
     const created: Bucket = {
-      displayName: clean,
+      displayName: normalizedDisplay,
       activeSet: new Set<string>(),
       naiteiSet: new Set<string>(),
+      activeMembersMap: new Map<string, CompanyTurnoverMemberDetail>(),
       resigList: [],
+      resignedMembers: [],
       earlyCount: 0,
       reasonCounts: {
         salary_shift: 0,
@@ -563,6 +602,15 @@ export function evaluateCompanyTurnoverRanking(params: {
     if (!bucket) continue;
     const personKey = normalizePersonNameKey(w.fullName) || w.id;
     bucket.activeSet.add(personKey);
+    if (!bucket.activeMembersMap.has(personKey)) {
+      bucket.activeMembersMap.set(personKey, {
+        id: w.id,
+        fullName: w.fullName || w.fbName || '-',
+        nationality: w.nationality,
+        joinDate: w.joinDate,
+        status: 'active',
+      });
+    }
   }
 
   for (const c of candidates) {
@@ -573,12 +621,30 @@ export function evaluateCompanyTurnoverRanking(params: {
     if (!bucket) continue;
     const personKey = normalizePersonNameKey(c.name || c.fbName) || c.id;
     bucket.naiteiSet.add(personKey);
+    if (!bucket.activeMembersMap.has(personKey)) {
+      bucket.activeMembersMap.set(personKey, {
+        id: c.id,
+        fullName: c.name || c.fbName || '-',
+        nationality: c.nationality,
+        joinDate: c.expectedJoinDate,
+        status: 'active',
+      });
+    }
   }
 
   for (const r of resignations) {
     const bucket = ensureBucket(r.previousCompany);
     if (!bucket) continue;
     bucket.resigList.push(r);
+    bucket.resignedMembers.push({
+      id: r.id,
+      fullName: r.fullName || r.fbName || '-',
+      nationality: r.nationality,
+      joinDate: r.joinDate,
+      endDate: r.lastWorkDate || r.resignationDate,
+      reason: r.resignationReasonCode || r.handoverNotes || r.rcMemo || '',
+      status: 'resigned',
+    });
     const reasonCat = inferTurnoverReasonCategory(r);
     bucket.reasonCounts[reasonCat] += 1;
 
@@ -603,7 +669,7 @@ export function evaluateCompanyTurnoverRanking(params: {
     const activeSupportedCount = b.activeSet.size;
     const naiteiCount = b.naiteiSet.size;
     const resignationCount = b.resigList.length;
-    if (resignationCount === 0 && activeSupportedCount === 0) return;
+    if (resignationCount === 0 && activeSupportedCount === 0 && naiteiCount === 0) return;
 
     const retainedBase = Math.max(activeSupportedCount, naiteiCount);
     const totalRoster = retainedBase + resignationCount;
@@ -633,17 +699,21 @@ export function evaluateCompanyTurnoverRanking(params: {
       topReasonJa: getTurnoverReasonLabel(topReasonCategory, 'jp'),
       topReasonVi: getTurnoverReasonLabel(topReasonCategory, 'vi'),
       isHighTurnover: resignationCount >= 2 && turnoverRatePct >= 25,
+      isHighAlertWatch: totalRoster >= 3 && turnoverRatePct >= 25,
+      activeMembers: Array.from(b.activeMembersMap.values()),
+      resignedMembers: b.resignedMembers,
     });
   });
 
-  return rows
-    .sort((a, b) => {
-      if (b.resignationCount !== a.resignationCount) {
-        return b.resignationCount - a.resignationCount;
-      }
+  return rows.sort((a, b) => {
+    if (b.resignationCount !== a.resignationCount) {
+      return b.resignationCount - a.resignationCount;
+    }
+    if (b.turnoverRatePct !== a.turnoverRatePct) {
       return b.turnoverRatePct - a.turnoverRatePct;
-    })
-    .slice(0, 15);
+    }
+    return b.totalRoster - a.totalRoster;
+  });
 }
 
 export function buildThreePillarSummaryLines(params: {

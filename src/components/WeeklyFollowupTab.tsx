@@ -84,6 +84,7 @@ import {
   buildWeeklyFollowupRecordsFromMatrix,
   buildWeeklyFollowupSummaryText,
   computeWeeklyFollowupScheduleStatus,
+  DEFAULT_WEEKLY_MENDAN_BOOKING_URL,
   DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
   deletePeriodicMendanHistoryEntry,
   deletePeriodicTimelineEvent,
@@ -93,6 +94,7 @@ import {
   getWeeklyDefaultLang,
   inspectWeeklyFollowupSpreadsheetFile,
   isNenmatsuChoseiSeason,
+  isWeeklyRecentMendanExempt,
   markWeeklyRecordSent,
   matchWeeklyRecordToCandidate,
   mergeImportedWeeklyFollowupsPreservingExisting,
@@ -175,6 +177,16 @@ function readStoredSenderBirthYear(): number {
   return DEFAULT_WEEKLY_SENDER_BIRTH_YEAR;
 }
 
+function readStoredMendanBookingUrl(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.WEEKLY_MENDAN_BOOKING_URL);
+    if (raw && raw.trim()) return raw.trim();
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_WEEKLY_MENDAN_BOOKING_URL;
+}
+
 export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   lang = 'vi',
   records,
@@ -206,6 +218,21 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       // ignore storage errors
     }
   }, [senderBirthYear]);
+
+  // Configurable 3-month periodic Mendan Google Calendar appointment booking URL
+  const [mendanBookingUrl, setMendanBookingUrl] = useState<string>(() =>
+    readStoredMendanBookingUrl()
+  );
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.WEEKLY_MENDAN_BOOKING_URL,
+        mendanBookingUrl.trim() || DEFAULT_WEEKLY_MENDAN_BOOKING_URL
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [mendanBookingUrl]);
 
   // Debounced search & pagination
   const [searchDraft, setSearchDraft] = useState('');
@@ -963,7 +990,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       getActiveTopic(rec),
       getActiveLang(rec),
       senderBirthYear,
-      linkedCandidate
+      linkedCandidate,
+      todayYmd,
+      mendanBookingUrl
     );
   };
 
@@ -982,7 +1011,9 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         nextTopic,
         nextLang,
         senderBirthYear,
-        linkedCandidate
+        linkedCandidate,
+        todayYmd,
+        mendanBookingUrl
       ),
     }));
   };
@@ -1154,7 +1185,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const handleCompletePeriodicMendan = (rec: WeeklyFollowupRecord) => {
     const method = mendanMethodDrafts[rec.id] || rec.lastMendanMethod || 'オンライン';
     const note = (mendanNoteDrafts[rec.id] || '').trim();
-    const updated = recordPeriodicMendanCompleted(rec, method, note, todayYmd);
+    const updated = recordPeriodicMendanCompleted(rec, method, note, todayYmd, todayYmd);
     onSaveSingleRecord(updated, false);
     setMendanNoteDrafts((prev) => {
       if (prev[rec.id] === undefined) return prev;
@@ -1164,8 +1195,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     });
     onNotify(
       isJp
-        ? `🗓️ ${rec.fullName}: 本日の定期面談を記録しました（次回予定: ${updated.nextMendanDate}）`
-        : `🗓️ ${rec.fullName}: Đã hoàn tất Mendan định kỳ hôm nay (Lịch kế tiếp: ${updated.nextMendanDate})`,
+        ? `🗓️ ${rec.fullName}: 本日の定期面談を記録しました（次回予定: ${updated.nextMendanDate} · 今週フォローも+7日自動繰越）`
+        : `🗓️ ${rec.fullName}: Đã hoàn tất Mendan hôm nay (Lịch tới: ${updated.nextMendanDate} · Tự miễn nhắn tuần này +7 ngày)`,
       'success'
     );
   };
@@ -1173,13 +1204,18 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const handleChangeLastMendanDate = (rec: WeeklyFollowupRecord, newDateYmd: string) => {
     const method = mendanMethodDrafts[rec.id] || rec.lastMendanMethod || 'オンライン';
     const note = (mendanNoteDrafts[rec.id] || '').trim();
-    const updated = updatePeriodicLastMendanDate(rec, newDateYmd, method, note);
+    const updated = updatePeriodicLastMendanDate(rec, newDateYmd, method, note, todayYmd);
     onSaveSingleRecord(updated, false);
     if (updated.lastMendanDate) {
+      const deferredNote = isWeeklyRecentMendanExempt(updated, todayYmd)
+        ? isJp
+          ? '（今週フォロー+7日自動繰越）'
+          : ' (Tự miễn nhắn tuần này +7 ngày)'
+        : '';
       onNotify(
         isJp
-          ? `🗓️ ${rec.fullName}: 前回面談日を ${updated.lastMendanDate} に更新し、次回予定を ${updated.nextMendanDate} に自動計算しました`
-          : `🗓️ ${rec.fullName}: Đã cập nhật ngày Mendan gần nhất (${updated.lastMendanDate}) & tự tính lần tới: ${updated.nextMendanDate}`,
+          ? `🗓️ ${rec.fullName}: 前回面談日を ${updated.lastMendanDate} に更新し、次回予定を ${updated.nextMendanDate} に自動計算しました${deferredNote}`
+          : `🗓️ ${rec.fullName}: Đã cập nhật ngày Mendan gần nhất (${updated.lastMendanDate}) & tự tính lần tới: ${updated.nextMendanDate}${deferredNote}`,
         'success'
       );
     } else {
@@ -1424,6 +1460,30 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   }
                 }}
                 className="w-16 rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-center font-mono text-xs font-bold text-[#0F172A] tabular-nums"
+              />
+            </label>
+
+            {/* Periodic Mendan Calendar Booking Link setting */}
+            <label
+              title={
+                isJp
+                  ? 'トピック4（生活・面談フォロー）や定期面談リマインドに自動挿入される予約カレンダーURL'
+                  : 'Link đặt lịch Google Calendar tự động chèn vào Chủ đề 4 & nhắc Mendan 3 tháng'
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#334155] whitespace-nowrap shrink-0"
+            >
+              <span>🗓️ {isJp ? '面談予約URL:' : 'Link đặt lịch Mendan:'}</span>
+              <input
+                type="url"
+                value={mendanBookingUrl}
+                onChange={(e) => setMendanBookingUrl(e.target.value)}
+                onBlur={() => {
+                  if (!mendanBookingUrl.trim()) {
+                    setMendanBookingUrl(DEFAULT_WEEKLY_MENDAN_BOOKING_URL);
+                  }
+                }}
+                placeholder={DEFAULT_WEEKLY_MENDAN_BOOKING_URL}
+                className="w-44 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 font-mono text-[11px] text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
               />
             </label>
 
@@ -2078,6 +2138,18 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             </button>
                           )}
                         </div>
+                      )}
+                      {isWeeklyRecentMendanExempt(record, todayYmd) && (
+                        <span
+                          title={
+                            isJp
+                              ? `直近（${record.lastMendanDate || ''}）に定期面談実施済みのため今週の週次連絡を自動スキップ（次回: ${record.nextScheduledDate || ''}）`
+                              : `Đã Mendan định kỳ (${record.lastMendanDate || ''}) nên tự miễn nhắn tuần này (lịch tới: ${record.nextScheduledDate || ''})`
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-800 whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word]"
+                        >
+                          ✨ 直近面談済・今週フォロー免除
+                        </span>
                       )}
                       {weeklyVisaAutoAlert.isAlert && (
                         <span

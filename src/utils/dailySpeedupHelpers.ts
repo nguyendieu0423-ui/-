@@ -862,11 +862,27 @@ export interface EigyoProposalDraft {
   industry: string;
   entryNo: string;
   fullName: string;
+  nationality: string;
+  sourceChannel: string;
   jlpt: string;
   qualifications: string;
   desiredJoinDate: string;
   desiredInterviewDate: string;
   desiredConditions: string;
+}
+
+export function formatEigyoSourceChannel(person: Partial<Candidate> = {}): string {
+  const ch = person.channel || 'personal';
+  const partner = String(person.ptPartnerName || '').trim();
+  if (ch === 'pt') {
+    return partner ? `PT提携（${partner}）` : 'PT提携';
+  }
+  if (ch === 'personal') return 'FB個人';
+  if (ch === 'company') return 'FB会社公式';
+  if (ch === 'line') return 'LINE';
+  if (ch === 'school') return '日本語学校';
+  if (ch === 'other') return 'その他（直接紹介等）';
+  return 'FB個人';
 }
 
 export function buildInitialEigyoProposalDraft(
@@ -897,6 +913,8 @@ export function buildInitialEigyoProposalDraft(
     industry: String(person.desiredIndustry || '').trim() || '未設定',
     entryNo: String(person.kintoneId || '').trim() || '-',
     fullName: upperName,
+    nationality: String(person.nationality || '').trim() || '要確認',
+    sourceChannel: formatEigyoSourceChannel(person),
     jlpt: String(person.jlpt || '').trim() || '要確認',
     qualifications:
       [person.passedExam, person.japanExperience]
@@ -922,6 +940,8 @@ export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
     `業種：${draft.industry.trim() || '未設定'}`,
     `エントリーNO：${draft.entryNo.trim() || '-'}`,
     `氏名：${draft.fullName.trim() || '-'}`,
+    `国籍：${draft.nationality.trim() || '要確認'}`,
+    `経由：${draft.sourceChannel.trim() || 'FB個人'}`,
     `日本語レベル：${draft.jlpt.trim() || '要確認'}`,
     `取得資格：${draft.qualifications.trim() || 'なし'}`,
     `入社希望日：${draft.desiredJoinDate.trim() || '内定後、在留資格手続き完了次第'}`,
@@ -954,4 +974,124 @@ export function isFreeJinzaiCandidate(person: Partial<Candidate> = {}): boolean 
       )
     : false;
 }
+
+// ============================================================================
+// 6. FAILURE NOTICE MESSAGE COMPOSER (書類選考不合格 & 企業面接不合格)
+// ============================================================================
+
+export type FailureNoticeStage = 'document' | 'interview';
+export type FailureNoticeLang = 'vi' | 'jp';
+
+export interface FailureReasonTagOption {
+  id: string;
+  label: string;
+  phraseVi: string;
+  phraseJp: string;
+}
+
+export const FAILURE_REASON_TAGS: FailureReasonTagOption[] = [
+  {
+    id: 'limited_slots',
+    label: 'Số lượng tuyển có hạn',
+    phraseVi: 'số lượng tuyển dụng đợt này có hạn',
+    phraseJp: '今回の募集枠が限られていること',
+  },
+  {
+    id: 'prioritize_experience',
+    label: 'Ưu tiên ứng viên có kinh nghiệm',
+    phraseVi: 'đợt này công ty ưu tiên ứng viên có thêm kinh nghiệm thực tế',
+    phraseJp: '今回は実務経験をお持ちの方を優先して選考したこと',
+  },
+  {
+    id: 'higher_japanese',
+    label: 'Yêu cầu tiếng Nhật cao hơn',
+    phraseVi: 'vị trí đợt này công ty yêu cầu trình độ tiếng Nhật cao hơn một chút',
+    phraseJp: '今回は業務上より高い日本語レベルが求められたこと',
+  },
+  {
+    id: 'pause_nationality',
+    label: 'Tạm ngưng tuyển quốc tịch này',
+    phraseVi: 'đợt này công ty đang tạm ngưng nhận hồ sơ theo quốc tịch hiện tại',
+    phraseJp: '社内の受入体制の都合により今回は該当国籍の採用を一時見合わせていること',
+  },
+];
+
+export function resolveDefaultFailureNoticeLang(nationality?: string): FailureNoticeLang {
+  const clean = String(nationality || '').trim();
+  if (clean === 'ベトナム' || /viet|việt/i.test(clean)) {
+    return 'vi';
+  }
+  return 'jp';
+}
+
+export function resolveDefaultFailureNoticeStage(person: Partial<Candidate> = {}): FailureNoticeStage {
+  if (
+    person.interviewDate?.trim() ||
+    /面接/.test(String(person.declineReason || '')) ||
+    /面接不合格|面接結果/.test(String(person.memo || ''))
+  ) {
+    return 'interview';
+  }
+  return 'document';
+}
+
+export function buildFailureNoticeMessage(params: {
+  person: Partial<Candidate>;
+  stage: FailureNoticeStage;
+  lang: FailureNoticeLang;
+  selectedReasonIds?: string[];
+  companyOverride?: string;
+}): string {
+  const { person, stage, lang, selectedReasonIds = [], companyOverride } = params;
+
+  const displayName =
+    String(person.name || '').trim() ||
+    String(person.fbName || '').trim() ||
+    (lang === 'vi' ? 'bạn' : '候補者');
+  const rawCompany =
+    String(companyOverride ?? (getEffectiveProposedCompany(person) || person.proposedCompany || '')).trim();
+  const proposedCompany =
+    rawCompany && !rawCompany.includes(FREE_JINZAI_COMPANY_VALUE)
+      ? rawCompany
+      : lang === 'vi'
+      ? 'công ty ứng tuyển'
+      : '応募先企業';
+  const desiredIndustry =
+    String(person.desiredIndustry || '').trim() ||
+    (lang === 'vi' ? 'bạn mong muốn' : 'ご希望職種');
+  const desiredArea =
+    String(person.desiredArea || '').trim() ||
+    (lang === 'vi' ? 'bạn mong muốn' : 'ご希望エリア');
+
+  const activeTags = FAILURE_REASON_TAGS.filter((t) => selectedReasonIds.includes(t.id));
+
+  if (lang === 'vi') {
+    const reasonClauseVi =
+      activeTags.length > 0
+        ? activeTags.map((t) => t.phraseVi).join(' và ')
+        : 'tiêu chí tuyển dụng đợt này của công ty chưa thật sự phù hợp với điều kiện/kinh nghiệm hiện tại';
+
+    if (stage === 'document') {
+      return `Chào ${displayName} nhé, bên mình vừa nhận được phản hồi từ công ty ${proposedCompany} về hồ sơ của bạn. Rất tiếc lần này do ${reasonClauseVi} nên hồ sơ của bạn chưa qua vòng xét duyệt. Tuy nhiên hồ sơ của bạn bên mình đã hoàn thiện sẵn rồi nên mình sẽ lọc ngay các đơn khác cùng ngành ${desiredIndustry} ở khu vực ${desiredArea} phù hợp hơn để giới thiệu tiếp cho bạn nhé. Bạn vẫn đang tiếp tục tìm đơn đúng không ạ?`;
+    }
+    return `Chào ${displayName} nhé, cảm ơn bạn đã tham gia buổi phỏng vấn với công ty ${proposedCompany} vừa qua. Bên mình vừa nhận được kết quả từ phía công ty: rất tiếc lần này${
+      activeTags.length > 0 ? ` do ${reasonClauseVi} nên` : ''
+    } bạn chưa phù hợp để đi tiếp cùng công ty trong đợt tuyển này. Bạn đừng quá lo lắng nhé, sau buổi phỏng vấn vừa rồi bên mình đã nắm rõ hơn điểm mạnh của bạn để lọc các đơn khác cùng ngành ${desiredIndustry} ở khu vực ${desiredArea} phù hợp hơn cho bạn. Bạn có muốn mình gửi ngay danh sách đơn mới để ứng tuyển tiếp không ạ?`;
+  }
+
+  // Japanese ('jp')
+  const reasonClauseJp =
+    activeTags.length > 0
+      ? `${activeTags.map((t) => t.phraseJp).join('、および')}により`
+      : '今回は会社の募集条件との兼ね合いにより';
+
+  if (stage === 'document') {
+    return `${displayName}さん、こんにちは。先日ご応募いただいた「${proposedCompany}」の書類選考の結果が出ましたのでご連絡いたします。慎重に選考を行いましたが、${reasonClauseJp}、残念ながら見送りとなりました。せっかくご応募いただいたのにご希望に添えず申し訳ございません。ただ、履歴書はすでに作成済みですので、引き続きご希望の「${desiredIndustry}（${desiredArea}周辺）」で条件に合う別求人を探してすぐにご紹介いたしますね。引き続き転職活動は継続されますでしょうか？`;
+  }
+
+  const interviewReasonInsertJp =
+    activeTags.length > 0 ? `${reasonClauseJp}、` : '';
+  return `${displayName}さん、こんにちは。先日は「${proposedCompany}」の面接にご参加いただきありがとうございました。企業より選考結果のご連絡があり、${interviewReasonInsertJp}誠に残念ながら今回はご縁につながらない結果となりました。お時間をいただいたにもかかわらず残念なお知らせとなり申し訳ございません。ただ、今回の面接で${displayName}さんの強みやご希望もより明確になりましたので、引き続きご希望の「${desiredIndustry}（${desiredArea}周辺）」でより合う求人をご案内できればと思っております。よろしければすぐ別の求人をお送りしましょうか？`;
+}
+
 

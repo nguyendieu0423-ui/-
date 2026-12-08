@@ -361,6 +361,34 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                 />
               </div>
 
+              {/* 国籍 */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  国籍
+                </label>
+                <input
+                  type="text"
+                  value={draft.nationality}
+                  onChange={(e) => updateDraftField('nationality', e.target.value)}
+                  placeholder="ベトナム / ミャンマー / ウズベキスタン..."
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
+              {/* 経由 */}
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  経由
+                </label>
+                <input
+                  type="text"
+                  value={draft.sourceChannel}
+                  onChange={(e) => updateDraftField('sourceChannel', e.target.value)}
+                  placeholder="FB個人 / FB会社公式 / PT提携（...） / LINE..."
+                  className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                />
+              </div>
+
               {/* 取得資格 + quick chips */}
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-[11px] font-bold text-[#334155]">

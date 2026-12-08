@@ -608,6 +608,8 @@ export interface WeeklyFollowupRecord {
   supportEndHandoverNote?: string;
   supportEndHandoverCompleted?: boolean;
   replyPersonalityInsight?: CandidateReplyInsight;
+  weeklyFollowupSkippedReason?: string;
+  weeklyExemptUntil?: string;
   updatedAt?: string;
 }
 

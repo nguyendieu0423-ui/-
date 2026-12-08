@@ -33,6 +33,7 @@ import {
 } from './nyukanHelpers';
 
 export const DEFAULT_WEEKLY_SENDER_BIRTH_YEAR = 1999;
+export const DEFAULT_WEEKLY_MENDAN_BOOKING_URL = 'https://calendar.app.google/rvNkHiyTWbWxD8pEA';
 
 export const WEEKLY_WEEKDAY_OPTIONS: WeeklyFollowupWeekday[] = [
   '火曜',
@@ -741,6 +742,8 @@ export function updateWeeklyContactStateManual(
       nextScheduledDate: '',
       lastSentAt: '',
       lastReplyAt: '',
+      weeklyFollowupSkippedReason: '',
+      weeklyExemptUntil: '',
       updatedAt: new Date().toISOString(),
     });
   }
@@ -947,13 +950,42 @@ export function assessWeeklyMendanSchedule(
   };
 }
 
+export function isWeeklyRecentMendanExempt(
+  record: Pick<
+    WeeklyFollowupRecord,
+    'lastMendanDate' | 'nextScheduledDate' | 'contactState' | 'reactionStatus' | 'weeklyExemptUntil' | 'weeklyFollowupSkippedReason'
+  >,
+  todayYmd = getJstTodayYmd()
+): boolean {
+  if (
+    record.reactionStatus === 'resigning_excluded' ||
+    record.reactionStatus === 'self_support_switched'
+  ) {
+    return false;
+  }
+  if (record.contactState !== 'reply_confirmed') return false;
+  const lastMendanYmd = normalizeFlexibleDateToYmd(record.lastMendanDate);
+  if (lastMendanYmd) {
+    const daysSinceMendan = diffDaysYmd(lastMendanYmd, todayYmd);
+    if (daysSinceMendan >= 0 && daysSinceMendan < 7) {
+      return true;
+    }
+  }
+  const exemptUntil = normalizeFlexibleDateToYmd(record.weeklyExemptUntil);
+  if (exemptUntil && diffDaysYmd(todayYmd, exemptUntil) > 0) {
+    return true;
+  }
+  return false;
+}
+
 export function recordPeriodicMendanCompleted(
   record: WeeklyFollowupRecord,
   method: '対面' | 'オンライン' = 'オンライン',
   note = '',
-  dateYmd = getJstTodayYmd()
+  dateYmd = getJstTodayYmd(),
+  todayYmd = getJstTodayYmd()
 ): WeeklyFollowupRecord {
-  const cleanDate = normalizeFlexibleDateToYmd(dateYmd) || getJstTodayYmd();
+  const cleanDate = normalizeFlexibleDateToYmd(dateYmd) || todayYmd;
   const nextMendanDate = addMonthsToYmd(cleanDate, 3);
   const cleanNote = note.trim();
   const mendanEntry: WeeklyMendanLogEntry = {
@@ -971,8 +1003,35 @@ export function recordPeriodicMendanCompleted(
     detail: cleanNote || undefined,
   };
 
+  // Auto-defer weekly follow-up by +7 days when periodic Mendan is completed
+  const deferredNextWeekly = addDaysToYmd(cleanDate, 7);
+  const skipReasonText = '定期面談実施済みのため今週の週次フォローをスキップ（次回 +7日）';
+  const skipHistoryEntry: WeeklyFollowupHistoryEntry = {
+    id: `hist_mendan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    sentAt: `${cleanDate} (面談済)`,
+    sentDateYmd: cleanDate,
+    topicIndex: 3,
+    topicLabel: '定期面談完了（週次スキップ）',
+    replyConfirmedAt: `${cleanDate} (面談済)`,
+    reactionStatus:
+      record.reactionStatus === 'resigning_excluded' ||
+      record.reactionStatus === 'self_support_switched'
+        ? 'good'
+        : record.reactionStatus,
+    replySummary: `✅ ${skipReasonText}`,
+  };
+  const prevLogs = Array.isArray(record.historyLogs) ? record.historyLogs : [];
+
   return normalizeWeeklyFollowupDates({
     ...record,
+    contactState: 'reply_confirmed',
+    lastContactDate: cleanDate,
+    nextScheduledDate: deferredNextWeekly,
+    lastSentAt: record.lastSentAt || `${cleanDate} (面談済)`,
+    lastReplyAt: `${cleanDate} (面談済)`,
+    weeklyFollowupSkippedReason: skipReasonText,
+    weeklyExemptUntil: deferredNextWeekly,
+    historyLogs: [skipHistoryEntry, ...prevLogs].slice(0, 20),
     lastMendanDate: cleanDate,
     nextMendanDate,
     lastMendanMethod: method,
@@ -987,7 +1046,8 @@ export function updatePeriodicLastMendanDate(
   record: WeeklyFollowupRecord,
   newLastDateYmd: string,
   method: '対面' | 'オンライン' = record.lastMendanMethod || 'オンライン',
-  note = ''
+  note = '',
+  todayYmd = getJstTodayYmd()
 ): WeeklyFollowupRecord {
   const cleanDate = normalizeFlexibleDateToYmd(newLastDateYmd) || '';
   if (!cleanDate) {
@@ -995,6 +1055,8 @@ export function updatePeriodicLastMendanDate(
       ...record,
       lastMendanDate: '',
       nextMendanDate: '',
+      weeklyFollowupSkippedReason: '',
+      weeklyExemptUntil: '',
       updatedAt: new Date().toISOString(),
     });
   }
@@ -1048,8 +1110,50 @@ export function updatePeriodicLastMendanDate(
   const computedNext =
     latestDate === cleanDate ? nextMendanDate : addMonthsToYmd(latestDate, 3);
 
+  // If the recorded Mendan date is within the current 7-day cycle, auto-defer weekly follow-up +7 days
+  const daysSinceMendan = diffDaysYmd(latestDate, todayYmd);
+  const shouldDeferWeekly = daysSinceMendan >= 0 && daysSinceMendan < 7;
+  const deferredWeeklyNext = shouldDeferWeekly ? addDaysToYmd(latestDate, 7) : record.nextScheduledDate;
+  const skipReasonText = '定期面談実施済みのため今週の週次フォローをスキップ（次回 +7日）';
+  const prevLogs = Array.isArray(record.historyLogs) ? record.historyLogs : [];
+  const alreadyHasSkipLog = prevLogs.some(
+    (l) => l.sentDateYmd === latestDate && String(l.replySummary || '').includes('週次フォローをスキップ')
+  );
+  const nextLogs =
+    shouldDeferWeekly && !alreadyHasSkipLog
+      ? [
+          {
+            id: `hist_mendan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            sentAt: `${latestDate} (面談済)`,
+            sentDateYmd: latestDate,
+            topicIndex: 3 as WeeklyFollowupTopicIndex,
+            topicLabel: '定期面談完了（週次スキップ）',
+            replyConfirmedAt: `${latestDate} (面談済)`,
+            reactionStatus:
+              record.reactionStatus === 'resigning_excluded' ||
+              record.reactionStatus === 'self_support_switched'
+                ? 'good'
+                : record.reactionStatus,
+            replySummary: `✅ ${skipReasonText}`,
+          },
+          ...prevLogs,
+        ].slice(0, 20)
+      : prevLogs;
+
   return normalizeWeeklyFollowupDates({
     ...record,
+    ...(shouldDeferWeekly
+      ? {
+          contactState: 'reply_confirmed' as const,
+          lastContactDate: latestDate,
+          nextScheduledDate: deferredWeeklyNext,
+          lastSentAt: record.lastSentAt || `${latestDate} (面談済)`,
+          lastReplyAt: `${latestDate} (面談済)`,
+          weeklyFollowupSkippedReason: skipReasonText,
+          weeklyExemptUntil: deferredWeeklyNext,
+          historyLogs: nextLogs,
+        }
+      : {}),
     lastMendanDate: latestDate,
     nextMendanDate: computedNext,
     lastMendanMethod: method,
@@ -2352,13 +2456,45 @@ function buildVisaRenewalReminderSuffix(
   }）が近づいております。継続・手続き希望についてお早めにご返信ください。${henkoNoteJp}`;
 }
 
+function buildMendanBookingSuffix(
+  record: WeeklyFollowupRecord,
+  langCode: NyukanBilingualLang | 'jp',
+  senderBirthYear: number,
+  bookingUrl: string
+): string {
+  const cleanUrl = (bookingUrl || DEFAULT_WEEKLY_MENDAN_BOOKING_URL).trim();
+  if (!cleanUrl) return '';
+
+  if (langCode === 'vi') {
+    const p = resolveVietnamesePronouns(record, senderBirthYear);
+    return `\n\n🗓️ Sắp tới đến lịch Mendan định kỳ (hỏi thăm cuộc sống & công việc), ${p.targetPronoun} chọn khung giờ phù hợp để đặt lịch hẹn với ${p.senderPronoun} qua link này nha: ${cleanUrl}`;
+  }
+  if (langCode === 'my') {
+    return `\n\n🗓️ ပုံမှန် မေးမြန်းဆွေးနွေးမှု (面談) အတွက် အဆင်ပြေသည့် အချိန်ကို အောက်ပါလင့်ခ်မှတစ်ဆင့် ကြိုတင်စာရင်းသွင်းပေးပါနော်:\n${cleanUrl}`;
+  }
+  if (langCode === 'ne') {
+    return `\n\n🗓️ नियमित परामर्श (面談) को समय तय गर्न कृपया तलको लिङ्कबाट आफूलाई पायक पर्ने समय छान्नुहोस्:\n${cleanUrl}`;
+  }
+  if (langCode === 'id') {
+    return `\n\n🗓️ Untuk jadwal mendan rutin (面談), silakan pilih waktu yang sesuai melalui link kalender berikut ya:\n${cleanUrl}`;
+  }
+  if (langCode === 'zh') {
+    return `\n\n🗓️ 关于定期面谈（面談）的预约，请通过以下日历链接选择您方便的时间：\n${cleanUrl}`;
+  }
+  if (langCode === 'en') {
+    return `\n\n🗓️ For your periodic check-in meeting (面談), please book a convenient time slot via this link:\n${cleanUrl}`;
+  }
+  return `\n\n🗓️ 定期面談（生活・お仕事フォロー）のご予約は、以下のカレンダーリンクからご都合の良い日時をお選びください：\n${cleanUrl}`;
+}
+
 export function buildWeeklyCheckinMessage(
   record: WeeklyFollowupRecord,
   topicIndex: WeeklyFollowupTopicIndex,
   langCode: NyukanBilingualLang | 'jp',
   senderBirthYear = DEFAULT_WEEKLY_SENDER_BIRTH_YEAR,
   linkedCandidate?: Pick<Candidate, 'visaExpiry' | 'visaStatus'>,
-  todayYmd = getJstTodayYmd()
+  todayYmd = getJstTodayYmd(),
+  bookingUrl = DEFAULT_WEEKLY_MENDAN_BOOKING_URL
 ): string {
   // Topic 5: Bilingual (Japanese + Vietnamese) 年末調整・扶養控除案内
   if (topicIndex === 4) {
@@ -2502,9 +2638,15 @@ export function buildWeeklyCheckinMessage(
     }
   }
 
+  const mendanSchedule = assessWeeklyMendanSchedule(record, todayYmd);
+  const shouldIncludeBookingLink = topicIndex === 3 || mendanSchedule.isDueSoonOrOverdue;
+  const mendanBookingSuffix = shouldIncludeBookingLink
+    ? buildMendanBookingSuffix(record, langCode, senderBirthYear, bookingUrl)
+    : '';
+
   const visaAlert = assessWeeklyVisaRenewalAlert(record, linkedCandidate, todayYmd);
   const visaSuffix = buildVisaRenewalReminderSuffix(record, langCode, senderBirthYear, visaAlert);
-  return `${baseMsg}${visaSuffix}`;
+  return `${baseMsg}${mendanBookingSuffix}${visaSuffix}`;
 }
 
 export function upsertCandidateIntoWeeklyFollowups(

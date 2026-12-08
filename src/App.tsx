@@ -42,6 +42,7 @@ import { CompanyMasterModal } from './components/CompanyMasterModal';
 import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
 import { EigyoProposalModal } from './components/EigyoProposalModal';
+import { FailureNoticeModal } from './components/FailureNoticeModal';
 import { MonthlyKpiPanel } from './components/MonthlyKpiPanel';
 import {
   IndustryMomComparisonChart,
@@ -129,6 +130,7 @@ import {
   cleanupAndReclassifyCandidates,
   copyTextSafely,
   deduplicateAndNormalizeKyujins,
+  deduplicateBackupCandidatesList,
   deduplicateCandidatesUnion,
   detectEmploymentTypeFromText,
   detectIndustryFromText,
@@ -192,10 +194,16 @@ import {
   stripKyujinPdfNoise,
 } from './utils/crmHelpers';
 import {
+  attachRirekishoFromLocalStore,
   compressSavedRirekishoInCandidates,
   loadCandidateCvsFromIdb,
   persistCandidatesWithIdbFallback,
   persistJsonWithQuotaCheck,
+  readRirekishoStoreFromLocalStorage,
+  removeRirekishoFromLocalStore,
+  replaceRirekishoLocalStore,
+  stripSavedRirekishoFromList,
+  upsertRirekishoEntriesToLocalStore,
 } from './utils/cvStorage';
 import {
   buildCandidateCalendarEventDraft,
@@ -254,6 +262,7 @@ import {
   evaluateCandidateTrendsAndSupplyGap,
   evaluateCompanyTurnoverRanking,
   getTrendVelocityBadge,
+  type CompanyTurnoverItem,
 } from './utils/reportAnalyticsHelpers';
 import {
   FREE_JINZAI_COMPANY_VALUE,
@@ -277,6 +286,7 @@ const CHANNEL_CLEANUP_VERSION_KEY = 'tokutei_crm_channel_cleanup_v2';
 
 interface LocalSnapshotMeta {
   updatedAt: string;
+  exportedAt?: string;
   revision: number;
   dirty: boolean;
   lastServerSavedAt?: string;
@@ -285,6 +295,7 @@ interface LocalSnapshotMeta {
 
 interface AutoBackupSnapshotPayload {
   updatedAt: string;
+  exportedAt?: string;
   candidates?: Candidate[];
   schoolStudents?: Candidate[];
   kyujins?: KyujinCompany[];
@@ -299,6 +310,53 @@ interface AutoBackupSnapshotPayload {
   dailyFocusCompleted?: DailyFocusCompletionMap;
 }
 
+function parseTimestampSafeMs(iso?: string): number {
+  if (!iso || typeof iso !== 'string') return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function computeLatestSnapshotTimestampMs(input: {
+  updatedAt?: string;
+  exportedAt?: string;
+  lastLocalSavedAt?: string;
+  candidates?: Candidate[];
+  schoolStudents?: Candidate[];
+  resignations?: ResignationRecord[];
+  contractChanges?: ContractChangeRecord[];
+  weeklyFollowups?: WeeklyFollowupRecord[];
+}): number {
+  let maxMs = Math.max(
+    parseTimestampSafeMs(input.updatedAt),
+    parseTimestampSafeMs(input.exportedAt),
+    parseTimestampSafeMs(input.lastLocalSavedAt)
+  );
+  const scanPerson = (p?: Candidate) => {
+    if (!p) return;
+    const t1 = parseTimestampSafeMs(p.updatedAt);
+    const t2 = parseTimestampSafeMs(p.savedRirekisho?.updatedAt);
+    const t3 = parseTimestampSafeMs(p.savedRirekisho?.exportedAt);
+    if (t1 > maxMs) maxMs = t1;
+    if (t2 > maxMs) maxMs = t2;
+    if (t3 > maxMs) maxMs = t3;
+  };
+  input.candidates?.forEach(scanPerson);
+  input.schoolStudents?.forEach(scanPerson);
+  input.resignations?.forEach((r) => {
+    const t = parseTimestampSafeMs(r?.updatedAt);
+    if (t > maxMs) maxMs = t;
+  });
+  input.contractChanges?.forEach((c) => {
+    const t = parseTimestampSafeMs(c?.updatedAt);
+    if (t > maxMs) maxMs = t;
+  });
+  input.weeklyFollowups?.forEach((w) => {
+    const t = parseTimestampSafeMs(w?.updatedAt);
+    if (t > maxMs) maxMs = t;
+  });
+  return maxMs;
+}
+
 function readSnapshotMeta(): LocalSnapshotMeta | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.SNAPSHOT_META);
@@ -307,6 +365,7 @@ function readSnapshotMeta(): LocalSnapshotMeta | null {
     if (!parsed || typeof parsed !== 'object') return null;
     return {
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
       revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
       dirty: Boolean(parsed.dirty),
       lastServerSavedAt:
@@ -321,9 +380,86 @@ function readSnapshotMeta(): LocalSnapshotMeta | null {
 
 function writeSnapshotMeta(meta: LocalSnapshotMeta): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.SNAPSHOT_META, JSON.stringify(meta));
+    const prev = readSnapshotMeta();
+    const merged: LocalSnapshotMeta = {
+      ...meta,
+      exportedAt: meta.exportedAt || prev?.exportedAt || '',
+    };
+    localStorage.setItem(STORAGE_KEYS.SNAPSHOT_META, JSON.stringify(merged));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+const DELETED_TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+function readDeletedIdTombstones(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DELETED_IDS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const cutoff = Date.now() - DELETED_TOMBSTONE_TTL_MS;
+    const pruned: Record<string, number> = {};
+    let changed = false;
+    for (const [id, ts] of Object.entries(parsed)) {
+      if (id && typeof ts === 'number' && ts >= cutoff) {
+        pruned[id] = ts;
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(pruned));
+    }
+    return pruned;
+  } catch {
+    return {};
+  }
+}
+
+function addDeletedIdTombstone(id: string): void {
+  if (!id) return;
+  try {
+    const cur = readDeletedIdTombstones();
+    cur[id] = Date.now();
+    localStorage.setItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(cur));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function removeDeletedIdTombstones(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  try {
+    const cur = readDeletedIdTombstones();
+    let changed = false;
+    for (const id of ids) {
+      if (id && id in cur) {
+        delete cur[id];
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(cur));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function checkHasInitialLocalCandidateStorage(): boolean {
+  try {
+    const meta = readSnapshotMeta();
+    return Boolean(
+      meta?.updatedAt ||
+        meta?.lastLocalSavedAt ||
+        localStorage.getItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT) !== null ||
+        localStorage.getItem(STORAGE_KEYS.CANDIDATES) !== null ||
+        localStorage.getItem(STORAGE_KEYS.SCHOOL_STUDENTS) !== null
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -341,27 +477,17 @@ function readAutoBackupSnapshot(): AutoBackupSnapshotPayload | null {
 
 function writeAutoBackupSnapshot(snapshot: AutoBackupSnapshotPayload): void {
   try {
-    const serialized = JSON.stringify(snapshot);
-    if (serialized.length <= 2_400_000) {
-      localStorage.setItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT, serialized);
-      return;
-    }
-    const stripPhoto = (c: Candidate): Candidate =>
-      c.savedRirekisho
-        ? (() => {
-            const copy = { ...c };
-            delete copy.savedRirekisho;
-            return copy;
-          })()
-        : c;
+    // Always keep savedRirekisho separated into tokutei_crm_rirekisho_store so auto-backup stays lightweight
     const compact: AutoBackupSnapshotPayload = {
       ...snapshot,
-      candidates: snapshot.candidates?.map(stripPhoto),
-      schoolStudents: snapshot.schoolStudents?.map(stripPhoto),
+      candidates: snapshot.candidates ? stripSavedRirekishoFromList(snapshot.candidates) : undefined,
+      schoolStudents: snapshot.schoolStudents
+        ? stripSavedRirekishoFromList(snapshot.schoolStudents)
+        : undefined,
     };
-    const compactSerialized = JSON.stringify(compact);
-    if (compactSerialized.length <= 2_400_000) {
-      localStorage.setItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT, compactSerialized);
+    const serialized = JSON.stringify(compact);
+    if (serialized.length <= 2_400_000) {
+      localStorage.setItem(STORAGE_KEYS.AUTO_BACKUP_SNAPSHOT, serialized);
     }
   } catch {
     // ignore localStorage quota errors
@@ -383,7 +509,7 @@ function readFallbackCandidates(): Candidate[] {
     if (saved !== null) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        return parsed.map(migrateCandidateRecord);
+        return attachRirekishoFromLocalStore(parsed.map(migrateCandidateRecord));
       }
     }
   } catch {
@@ -391,9 +517,9 @@ function readFallbackCandidates(): Candidate[] {
   }
   const backup = readAutoBackupSnapshot();
   if (backup && Array.isArray(backup.candidates)) {
-    return backup.candidates.map(migrateCandidateRecord);
+    return attachRirekishoFromLocalStore(backup.candidates.map(migrateCandidateRecord));
   }
-  return INITIAL_CANDIDATES.map(migrateCandidateRecord);
+  return attachRirekishoFromLocalStore(INITIAL_CANDIDATES.map(migrateCandidateRecord));
 }
 
 function readFallbackSchoolStudents(): Candidate[] {
@@ -402,7 +528,7 @@ function readFallbackSchoolStudents(): Candidate[] {
     if (saved !== null) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        return parsed.map(migrateCandidateRecord);
+        return attachRirekishoFromLocalStore(parsed.map(migrateCandidateRecord));
       }
     }
   } catch {
@@ -410,9 +536,9 @@ function readFallbackSchoolStudents(): Candidate[] {
   }
   const backup = readAutoBackupSnapshot();
   if (backup && Array.isArray(backup.schoolStudents)) {
-    return backup.schoolStudents.map(migrateCandidateRecord);
+    return attachRirekishoFromLocalStore(backup.schoolStudents.map(migrateCandidateRecord));
   }
-  return INITIAL_SCHOOL_STUDENTS.map(migrateCandidateRecord);
+  return attachRirekishoFromLocalStore(INITIAL_SCHOOL_STUDENTS.map(migrateCandidateRecord));
 }
 
 function readFallbackKyujins(): KyujinCompany[] {
@@ -877,6 +1003,10 @@ export default function App() {
     person: Candidate;
     isSchool: boolean;
   } | null>(null);
+  const [failureNoticeModal, setFailureNoticeModal] = useState<Candidate | null>(null);
+  const [turnoverWatchlistOnly, setTurnoverWatchlistOnly] = useState(false);
+  const [companyTurnoverDetailModal, setCompanyTurnoverDetailModal] =
+    useState<CompanyTurnoverItem | null>(null);
 
   const handleSaveEigyoProposalAndCopy = async ({
     person,
@@ -904,6 +1034,7 @@ export default function App() {
         if (p.id !== person.id) return p;
         const cleanEntryNo = draft.entryNo.trim();
         const cleanFullName = draft.fullName.trim();
+        const cleanNationality = draft.nationality.trim();
         const cleanIndustry = draft.industry.trim();
         const cleanJlpt = draft.jlpt.trim();
         const cleanQual = draft.qualifications.trim();
@@ -936,6 +1067,10 @@ export default function App() {
           ...p,
           kintoneId: cleanEntryNo && cleanEntryNo !== '-' ? cleanEntryNo : p.kintoneId,
           name: cleanFullName && cleanFullName !== '-' ? cleanFullName : p.name,
+          nationality:
+            cleanNationality && cleanNationality !== '要確認'
+              ? cleanNationality
+              : p.nationality,
           desiredIndustry:
             cleanIndustry && cleanIndustry !== '未設定' ? cleanIndustry : p.desiredIndustry,
           jlpt: cleanJlpt && cleanJlpt !== '要確認' ? cleanJlpt : p.jlpt,
@@ -1050,6 +1185,10 @@ export default function App() {
   const sqlHydratedForUidRef = useRef<string | null>(null);
   const sqlSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipNextSqlSaveRef = useRef(false);
+  const localMutationSeqRef = useRef(0);
+  const hadInitialLocalStorageRef = useRef<boolean>(checkHasInitialLocalCandidateStorage());
+  const candidatesMountedPersistRef = useRef(false);
+  const schoolStudentsMountedPersistRef = useRef(false);
   const latestIdTokenRef = useRef<string | null>(null);
   const initialMetaRef = useRef<LocalSnapshotMeta | null>(readSnapshotMeta());
   const localRevisionRef = useRef<number>(initialMetaRef.current?.revision || 0);
@@ -1079,6 +1218,8 @@ export default function App() {
   const [serverStorageMode, setServerStorageMode] = useState<string>('');
 
   const requestImmediateServerSave = useCallback(() => {
+    localMutationSeqRef.current += 1;
+    skipNextSqlSaveRef.current = false;
     immediateSavePendingRef.current = true;
     if (sqlSyncTimerRef.current) {
       clearTimeout(sqlSyncTimerRef.current);
@@ -2743,6 +2884,7 @@ export default function App() {
       if (silent && (dirtyPendingRef.current || saveInFlightRef.current || queuedResaveRef.current)) {
         return;
       }
+      const seqAtRequestStart = localMutationSeqRef.current;
       if (!silent) setIsRefreshingSql(true);
       try {
         const token = await auth.currentUser.getIdToken();
@@ -2775,32 +2917,84 @@ export default function App() {
         const isServerBacked =
           data.storageMode === 'cloudsql' || data.storageMode === 'server_file';
 
+        // Abort applying server snapshot if the user mutated state while fetch was in flight
+        if (localMutationSeqRef.current !== seqAtRequestStart) {
+          return;
+        }
+
+        const localMetaForPoll = readSnapshotMeta();
+        const effectiveLocalPollMs = computeLatestSnapshotTimestampMs({
+          updatedAt: snapshotUpdatedAtRef.current || localMetaForPoll?.updatedAt,
+          exportedAt: localMetaForPoll?.exportedAt,
+          lastLocalSavedAt: localMetaForPoll?.lastLocalSavedAt,
+          candidates: latestPayloadRef.current.candidates,
+          schoolStudents: latestPayloadRef.current.schoolStudents,
+          resignations: latestPayloadRef.current.resignations,
+          contractChanges: latestPayloadRef.current.contractChanges,
+          weeklyFollowups: latestPayloadRef.current.weeklyFollowups,
+        });
+        const effectiveServerPollMs = computeLatestSnapshotTimestampMs({
+          updatedAt: data.updatedAt,
+          candidates: data.candidates,
+          schoolStudents: data.schoolStudents,
+          resignations: data.resignations,
+          contractChanges: data.contractChanges,
+          weeklyFollowups: data.weeklyFollowups,
+        });
+
+        const deletedIds = readDeletedIdTombstones();
+
+        if (
+          silent &&
+          effectiveLocalPollMs > 0 &&
+          (!effectiveServerPollMs || effectiveLocalPollMs > effectiveServerPollMs)
+        ) {
+          if (Array.isArray(data.pendingWebhookCandidates) && data.pendingWebhookCandidates.length > 0) {
+            const validWebhooks = data.pendingWebhookCandidates.filter((c) => !deletedIds[c.id]);
+            if (validWebhooks.length > 0) {
+              setCandidates((prev) =>
+                mergePendingWebhookCandidates(prev, validWebhooks)
+              );
+            }
+          }
+          if (dirtyPendingRef.current) {
+            void executeServerSave();
+          }
+          return;
+        }
+
         const mergeCandidateListNonDestructively = (
           prevList: Candidate[],
           incomingList: Candidate[]
         ): Candidate[] => {
           const prevMap = new Map(prevList.map((c) => [c.id, c]));
           const seenIds = new Set<string>();
-          const merged = incomingList.map((incRaw) => {
+          const merged: Candidate[] = [];
+          for (const incRaw of incomingList) {
+            if (!incRaw?.id || deletedIds[incRaw.id]) continue;
             const inc = migrateCandidateRecord(incRaw);
             seenIds.add(inc.id);
             const cur = prevMap.get(inc.id);
-            if (!cur) return inc;
+            if (!cur) {
+              merged.push(inc);
+              continue;
+            }
             const curTs = cur.updatedAt ? Date.parse(cur.updatedAt) : 0;
             const incTs = inc.updatedAt ? Date.parse(inc.updatedAt) : 0;
             if (curTs > incTs) {
-              return cur;
+              merged.push(cur);
+              continue;
             }
-            return {
+            merged.push({
               ...inc,
               contactAttemptCount: Math.max(
                 cur.contactAttemptCount || 0,
                 inc.contactAttemptCount || 0
               ),
               savedRirekisho: cur.savedRirekisho || inc.savedRirekisho,
-            };
-          });
-          const localOnly = prevList.filter((c) => !seenIds.has(c.id));
+            });
+          }
+          const localOnly = prevList.filter((c) => !seenIds.has(c.id) && !deletedIds[c.id]);
           return [...localOnly, ...merged];
         };
 
@@ -2808,89 +3002,91 @@ export default function App() {
           await executeServerSave();
         }
 
+        if (localMutationSeqRef.current !== seqAtRequestStart) {
+          return;
+        }
+
+        const curPayload = latestPayloadRef.current;
+        const pendingApplies: Array<() => void> = [];
+
         if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.candidates)) {
-          setCandidates((prev) => {
-            const nonDestructive = mergeCandidateListNonDestructively(prev, data.candidates!);
-            const merged = mergePendingWebhookCandidates(
-              nonDestructive,
-              data.pendingWebhookCandidates
-            );
-            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return merged;
-          });
+          const validWebhooks = (data.pendingWebhookCandidates || []).filter((c) => !deletedIds[c.id]);
+          const nonDestructive = mergeCandidateListNonDestructively(
+            curPayload.candidates,
+            data.candidates
+          );
+          const merged = attachRirekishoFromLocalStore(
+            mergePendingWebhookCandidates(nonDestructive, validWebhooks)
+          );
+          if (JSON.stringify(curPayload.candidates) !== JSON.stringify(merged)) {
+            pendingApplies.push(() => setCandidates(merged));
+          }
         } else if (
           Array.isArray(data.pendingWebhookCandidates) &&
           data.pendingWebhookCandidates.length > 0
         ) {
-          setCandidates((prev) =>
-            mergePendingWebhookCandidates(prev, data.pendingWebhookCandidates)
-          );
+          const validWebhooks = data.pendingWebhookCandidates.filter((c) => !deletedIds[c.id]);
+          if (validWebhooks.length > 0) {
+            setCandidates((prev) => mergePendingWebhookCandidates(prev, validWebhooks));
+          }
         }
 
         if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.schoolStudents)) {
-          setSchoolStudents((prev) => {
-            const merged = mergeCandidateListNonDestructively(prev, data.schoolStudents!);
-            const nextJson = JSON.stringify(merged);
-            if (JSON.stringify(prev) === nextJson) return prev;
-            skipNextSqlSaveRef.current = true;
-            return merged;
-          });
+          const mergedStudents = attachRirekishoFromLocalStore(
+            mergeCandidateListNonDestructively(curPayload.schoolStudents, data.schoolStudents)
+          );
+          if (JSON.stringify(curPayload.schoolStudents) !== JSON.stringify(mergedStudents)) {
+            pendingApplies.push(() => setSchoolStudents(mergedStudents));
+          }
         }
 
         if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.kyujins) && data.kyujins.length > 0) {
           const normalizedIncoming = deduplicateAndNormalizeKyujins(data.kyujins);
-          setKyujins((prev) => {
-            if (JSON.stringify(prev) === JSON.stringify(normalizedIncoming)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return normalizedIncoming;
-          });
+          if (JSON.stringify(curPayload.kyujins) !== JSON.stringify(normalizedIncoming)) {
+            pendingApplies.push(() => setKyujins(normalizedIncoming));
+          }
         }
 
         if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.ptPartners) && data.ptPartners.length > 0) {
-          setPtPartners((prev) => {
-            if (JSON.stringify(prev) === JSON.stringify(data.ptPartners)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return data.ptPartners!;
-          });
+          if (JSON.stringify(curPayload.ptPartners) !== JSON.stringify(data.ptPartners)) {
+            const nextPt = data.ptPartners;
+            pendingApplies.push(() => setPtPartners(nextPt));
+          }
         }
 
         if (isServerBacked && !dirtyPendingRef.current && Array.isArray(data.resignations)) {
-          setResignations((prev) => {
-            const prevMap = new Map(prev.map((item) => [item.id, item]));
-            const incomingIds = new Set<string>();
-            const merged = data.resignations!.map((incoming) => {
-              incomingIds.add(incoming.id);
-              const existing = prevMap.get(incoming.id);
-              if (
-                existing &&
-                (existing.gasProtected ||
-                  (existing.manualProtectedFields && existing.manualProtectedFields.length > 0))
-              ) {
-                const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
-                const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
-                if (existingTs > incomingTs) {
-                  return normalizeAndAutoComputeResignationDates(
-                    mergeResignationWithGasProtection(
-                      existing,
-                      incoming as ResignationRecord & Record<string, unknown>,
-                      true
-                    )
-                  );
-                }
+          const prevMap = new Map(curPayload.resignations.map((item) => [item.id, item]));
+          const incomingIds = new Set<string>();
+          const merged = data.resignations.map((incoming) => {
+            incomingIds.add(incoming.id);
+            const existing = prevMap.get(incoming.id);
+            if (
+              existing &&
+              (existing.gasProtected ||
+                (existing.manualProtectedFields && existing.manualProtectedFields.length > 0))
+            ) {
+              const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+              const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+              if (existingTs > incomingTs) {
+                return normalizeAndAutoComputeResignationDates(
+                  mergeResignationWithGasProtection(
+                    existing,
+                    incoming as ResignationRecord & Record<string, unknown>,
+                    true
+                  )
+                );
               }
-              return normalizeAndAutoComputeResignationDates({
-                ...incoming,
-                nationality: normalizeResignationNationality(incoming.nationality),
-              });
+            }
+            return normalizeAndAutoComputeResignationDates({
+              ...incoming,
+              nationality: normalizeResignationNationality(incoming.nationality),
             });
-            const localOnly = prev.filter((item) => !incomingIds.has(item.id));
-            const combined = [...localOnly, ...merged];
-            const nextJson = JSON.stringify(combined);
-            if (JSON.stringify(prev) === nextJson) return prev;
-            skipNextSqlSaveRef.current = true;
-            return combined;
           });
+          const localOnly = curPayload.resignations.filter((item) => !incomingIds.has(item.id));
+          const combined = [...localOnly, ...merged];
+          if (JSON.stringify(curPayload.resignations) !== JSON.stringify(combined)) {
+            pendingApplies.push(() => setResignations(combined));
+          }
         }
 
         if (
@@ -2899,29 +3095,27 @@ export default function App() {
           Array.isArray(data.contractChanges) &&
           data.contractChanges.length > 0
         ) {
-          setContractChanges((prev) => {
-            const prevMap = new Map(prev.map((item) => [item.id, item]));
-            const incomingIds = new Set<string>();
-            const merged = data.contractChanges!.map((incoming) => {
-              incomingIds.add(incoming.id);
-              const existing = prevMap.get(incoming.id);
-              if (
-                existing &&
-                (existing.gasProtected ||
-                  (existing.manualProtectedFields && existing.manualProtectedFields.length > 0))
-              ) {
-                const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
-                const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
-                if (existingTs > incomingTs) return existing;
-              }
-              return normalizeAndAutoComputeContractChangeDates(incoming);
-            });
-            const localOnly = prev.filter((item) => !incomingIds.has(item.id));
-            const combined = [...localOnly, ...merged];
-            if (JSON.stringify(prev) === JSON.stringify(combined)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return combined;
+          const prevMap = new Map(curPayload.contractChanges.map((item) => [item.id, item]));
+          const incomingIds = new Set<string>();
+          const merged = data.contractChanges.map((incoming) => {
+            incomingIds.add(incoming.id);
+            const existing = prevMap.get(incoming.id);
+            if (
+              existing &&
+              (existing.gasProtected ||
+                (existing.manualProtectedFields && existing.manualProtectedFields.length > 0))
+            ) {
+              const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+              const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+              if (existingTs > incomingTs) return existing;
+            }
+            return normalizeAndAutoComputeContractChangeDates(incoming);
           });
+          const localOnly = curPayload.contractChanges.filter((item) => !incomingIds.has(item.id));
+          const combined = [...localOnly, ...merged];
+          if (JSON.stringify(curPayload.contractChanges) !== JSON.stringify(combined)) {
+            pendingApplies.push(() => setContractChanges(combined));
+          }
         }
 
         if (
@@ -2930,23 +3124,23 @@ export default function App() {
           Array.isArray(data.nyukanCompanyMasters) &&
           data.nyukanCompanyMasters.length > 0
         ) {
-          setNyukanCompanyMasters((prev) => {
-            const cleanedIncoming = cleanCompanyMastersList(data.nyukanCompanyMasters!);
-            const prevIds = new Set(prev.map((c) => c.id));
-            const incIds = new Set(cleanedIncoming.map((c) => c.id));
-            const merged = [
-              ...prev.filter((c) => !incIds.has(c.id)),
-              ...cleanedIncoming.map((c) => {
-                const existing = prevIds.has(c.id) ? prev.find((x) => x.id === c.id) : undefined;
-                return existing && !c.corporateNumber && existing.corporateNumber
-                  ? { ...c, corporateNumber: existing.corporateNumber }
-                  : c;
-              }),
-            ];
-            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return merged;
-          });
+          const cleanedIncoming = cleanCompanyMastersList(data.nyukanCompanyMasters);
+          const prevIds = new Set(curPayload.nyukanCompanyMasters.map((c) => c.id));
+          const incIds = new Set(cleanedIncoming.map((c) => c.id));
+          const merged = [
+            ...curPayload.nyukanCompanyMasters.filter((c) => !incIds.has(c.id)),
+            ...cleanedIncoming.map((c) => {
+              const existing = prevIds.has(c.id)
+                ? curPayload.nyukanCompanyMasters.find((x) => x.id === c.id)
+                : undefined;
+              return existing && !c.corporateNumber && existing.corporateNumber
+                ? { ...c, corporateNumber: existing.corporateNumber }
+                : c;
+            }),
+          ];
+          if (JSON.stringify(curPayload.nyukanCompanyMasters) !== JSON.stringify(merged)) {
+            pendingApplies.push(() => setNyukanCompanyMasters(merged));
+          }
         }
 
         if (
@@ -2955,16 +3149,14 @@ export default function App() {
           Array.isArray(data.nyukanSupportOrgs) &&
           data.nyukanSupportOrgs.length > 0
         ) {
-          setNyukanSupportOrgs((prev) => {
-            const incIds = new Set(data.nyukanSupportOrgs!.map((s) => s.id));
-            const merged = [
-              ...prev.filter((s) => !incIds.has(s.id)),
-              ...data.nyukanSupportOrgs!,
-            ];
-            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return merged;
-          });
+          const incIds = new Set(data.nyukanSupportOrgs.map((s) => s.id));
+          const merged = [
+            ...curPayload.nyukanSupportOrgs.filter((s) => !incIds.has(s.id)),
+            ...data.nyukanSupportOrgs,
+          ];
+          if (JSON.stringify(curPayload.nyukanSupportOrgs) !== JSON.stringify(merged)) {
+            pendingApplies.push(() => setNyukanSupportOrgs(merged));
+          }
         }
 
         if (
@@ -2973,43 +3165,42 @@ export default function App() {
           Array.isArray(data.weeklyFollowups) &&
           data.weeklyFollowups.length > 0
         ) {
-          setWeeklyFollowups((prev) => {
-            const prevMap = new Map(prev.map((item) => [item.id, item]));
-            const incomingIds = new Set<string>();
-            const merged = data.weeklyFollowups!.map((incoming) => {
-              incomingIds.add(incoming.id);
-              const existing = prevMap.get(incoming.id);
-              if (existing) {
-                const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
-                const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
-                if (existingTs > incomingTs) return existing;
-              }
-              return normalizeWeeklyFollowupDates(incoming);
-            });
-            const localOnly = prev.filter((item) => !incomingIds.has(item.id));
-            const combined = [...localOnly, ...merged];
-            if (JSON.stringify(prev) === JSON.stringify(combined)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return combined;
+          const prevMap = new Map(curPayload.weeklyFollowups.map((item) => [item.id, item]));
+          const incomingIds = new Set<string>();
+          const merged = data.weeklyFollowups.map((incoming) => {
+            incomingIds.add(incoming.id);
+            const existing = prevMap.get(incoming.id);
+            if (existing) {
+              const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+              const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+              if (existingTs > incomingTs) return existing;
+            }
+            return normalizeWeeklyFollowupDates(incoming);
           });
+          const localOnly = curPayload.weeklyFollowups.filter((item) => !incomingIds.has(item.id));
+          const combined = [...localOnly, ...merged];
+          if (JSON.stringify(curPayload.weeklyFollowups) !== JSON.stringify(combined)) {
+            pendingApplies.push(() => setWeeklyFollowups(combined));
+          }
         }
 
         if (isServerBacked && !dirtyPendingRef.current && data.kpiSettings) {
           const sanitized = sanitizeKpiEvaluationSettings(data.kpiSettings);
-          setKpiSettings((prev) => {
-            if (JSON.stringify(prev) === JSON.stringify(sanitized)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return sanitized;
-          });
+          if (JSON.stringify(curPayload.kpiSettings) !== JSON.stringify(sanitized)) {
+            pendingApplies.push(() => setKpiSettings(sanitized));
+          }
         }
 
         if (isServerBacked && !dirtyPendingRef.current && data.kpiMonthlyTargets) {
           const nextTargets = { ...DEFAULT_KPI_MONTHLY_TARGETS, ...data.kpiMonthlyTargets };
-          setKpiMonthlyTargets((prev) => {
-            if (JSON.stringify(prev) === JSON.stringify(nextTargets)) return prev;
-            skipNextSqlSaveRef.current = true;
-            return nextTargets;
-          });
+          if (JSON.stringify(curPayload.kpiMonthlyTargets) !== JSON.stringify(nextTargets)) {
+            pendingApplies.push(() => setKpiMonthlyTargets(nextTargets));
+          }
+        }
+
+        if (pendingApplies.length > 0) {
+          skipNextSqlSaveRef.current = true;
+          pendingApplies.forEach((fn) => fn());
         }
 
         if (!silent) {
@@ -3082,25 +3273,86 @@ export default function App() {
         void fetchWebhookStatus(token);
 
         const localMeta = readSnapshotMeta();
+        const autoBackup = readAutoBackupSnapshot();
+        const currentLocalState = latestPayloadRef.current;
+        const hasPersistedLocalStorage = Boolean(
+          hadInitialLocalStorageRef.current ||
+            localMeta?.dirty ||
+            localMeta?.updatedAt ||
+            localMeta?.lastLocalSavedAt ||
+            autoBackup
+        );
+
         const serverUpdatedAt = typeof data.updatedAt === 'string' ? data.updatedAt : '';
-        const localUpdatedMs = localMeta?.updatedAt ? Date.parse(localMeta.updatedAt) : 0;
-        const serverUpdatedMs = serverUpdatedAt ? Date.parse(serverUpdatedAt) : 0;
+        const localUpdatedMs = computeLatestSnapshotTimestampMs({
+          updatedAt: snapshotUpdatedAtRef.current || localMeta?.updatedAt || autoBackup?.updatedAt,
+          exportedAt: localMeta?.exportedAt || autoBackup?.exportedAt,
+          lastLocalSavedAt: localMeta?.lastLocalSavedAt,
+          candidates: currentLocalState.candidates,
+          schoolStudents: currentLocalState.schoolStudents,
+          resignations: currentLocalState.resignations,
+          contractChanges: currentLocalState.contractChanges,
+          weeklyFollowups: currentLocalState.weeklyFollowups,
+        });
+        const serverUpdatedMs = computeLatestSnapshotTimestampMs({
+          updatedAt: serverUpdatedAt,
+          candidates: data.candidates,
+          schoolStudents: data.schoolStudents,
+          resignations: data.resignations,
+          contractChanges: data.contractChanges,
+          weeklyFollowups: data.weeklyFollowups,
+        });
         const localIsNewer =
           Boolean(localMeta?.dirty) ||
-          (localUpdatedMs > 0 && (!serverUpdatedMs || localUpdatedMs > serverUpdatedMs));
+          dirtyPendingRef.current ||
+          (hasPersistedLocalStorage &&
+            localUpdatedMs > 0 &&
+            (!serverUpdatedMs || localUpdatedMs > serverUpdatedMs));
+
+        const deletedIds = readDeletedIdTombstones();
 
         if (data.hasExistingData && !localIsNewer) {
           skipNextSqlSaveRef.current = true;
-          const loadedCandidates = Array.isArray(data.candidates)
-            ? data.candidates.map(migrateCandidateRecord)
+          const serverCandidates = (Array.isArray(data.candidates) ? data.candidates : [])
+            .filter((c) => Boolean(c?.id) && !deletedIds[c.id])
+            .map(migrateCandidateRecord);
+          const serverCandIds = new Set(serverCandidates.map((c) => c.id));
+          // Preserve any newer locally-added non-seed records that were not synced yet
+          const preservedLocalCands = hasPersistedLocalStorage
+            ? currentLocalState.candidates.filter((c) => {
+                if (!c?.id || deletedIds[c.id]) return false;
+                if (serverCandIds.has(c.id)) return false;
+                const ts = parseTimestampSafeMs(c.updatedAt);
+                return !c.id.startsWith('cand_init_') && ts > serverUpdatedMs;
+              })
             : [];
+          const loadedCandidates = attachRirekishoFromLocalStore([
+            ...preservedLocalCands,
+            ...serverCandidates,
+          ]);
+          const validWebhooks = (data.pendingWebhookCandidates || []).filter(
+            (c) => !deletedIds[c.id]
+          );
           const mergedWebhooks = mergePendingWebhookCandidates(
             loadedCandidates,
-            data.pendingWebhookCandidates
+            validWebhooks
           );
-          const loadedStudents = Array.isArray(data.schoolStudents)
-            ? data.schoolStudents.map(migrateCandidateRecord)
+          const serverStudents = (Array.isArray(data.schoolStudents) ? data.schoolStudents : [])
+            .filter((s) => Boolean(s?.id) && !deletedIds[s.id])
+            .map(migrateCandidateRecord);
+          const serverStuIds = new Set(serverStudents.map((s) => s.id));
+          const preservedLocalStudents = hasPersistedLocalStorage
+            ? currentLocalState.schoolStudents.filter((s) => {
+                if (!s?.id || deletedIds[s.id]) return false;
+                if (serverStuIds.has(s.id)) return false;
+                const ts = parseTimestampSafeMs(s.updatedAt);
+                return !s.id.startsWith('stu_init_') && ts > serverUpdatedMs;
+              })
             : [];
+          const loadedStudents = attachRirekishoFromLocalStore([
+            ...preservedLocalStudents,
+            ...serverStudents,
+          ]);
           let needsCleanup = false;
           try {
             needsCleanup = localStorage.getItem(CHANNEL_CLEANUP_VERSION_KEY) !== 'done';
@@ -3162,7 +3414,9 @@ export default function App() {
             setDailyFocusCompleted(data.dailyFocusCompleted);
           }
 
-          const syncedStamp = serverUpdatedAt || new Date().toISOString();
+          const syncedStamp =
+            serverUpdatedAt ||
+            (serverUpdatedMs > 0 ? new Date(serverUpdatedMs).toISOString() : new Date().toISOString());
           dirtyPendingRef.current = false;
           snapshotUpdatedAtRef.current = syncedStamp;
           setServerSaveState('saved');
@@ -3176,16 +3430,21 @@ export default function App() {
             lastLocalSavedAt: localMeta?.lastLocalSavedAt || syncedStamp,
           });
         } else {
-          // Local data is newer OR server has no existing data yet -> preserve local & push to server
+          // Local data is newer OR server has no existing data yet -> preserve localStorage & push to server
           const currentLocal = latestPayloadRef.current;
-          const seedCandidates = mergePendingWebhookCandidates(
-            currentLocal.candidates.length > 0 ? currentLocal.candidates : readFallbackCandidates(),
-            data.pendingWebhookCandidates
+          const seedCandidates = attachRirekishoFromLocalStore(
+            mergePendingWebhookCandidates(
+              currentLocal.candidates.length > 0
+                ? currentLocal.candidates
+                : readFallbackCandidates(),
+              data.pendingWebhookCandidates
+            )
           );
-          const seedSchools =
+          const seedSchools = attachRirekishoFromLocalStore(
             currentLocal.schoolStudents.length > 0
               ? currentLocal.schoolStudents
-              : readFallbackSchoolStudents();
+              : readFallbackSchoolStudents()
+          );
           const seedKyujins =
             currentLocal.kyujins.length > 0 ? currentLocal.kyujins : readFallbackKyujins();
           const seedPt =
@@ -3219,7 +3478,9 @@ export default function App() {
             setCandidates(seedCandidates);
           }
 
-          const pushUpdatedAt = localMeta?.updatedAt || new Date().toISOString();
+          const pushUpdatedAt =
+            localMeta?.updatedAt ||
+            (localUpdatedMs > 0 ? new Date(localUpdatedMs).toISOString() : new Date().toISOString());
           snapshotUpdatedAtRef.current = pushUpdatedAt;
           setServerSaveState('saving');
 
@@ -3357,6 +3618,8 @@ export default function App() {
       return;
     }
 
+    localMutationSeqRef.current += 1;
+    hadInitialLocalStorageRef.current = true;
     const nowIso = new Date().toISOString();
     localRevisionRef.current += 1;
     snapshotUpdatedAtRef.current = nowIso;
@@ -3467,6 +3730,7 @@ export default function App() {
   useEffect(() => {
     if (oneTimeChannelCleanupRanRef.current) return;
     oneTimeChannelCleanupRanRef.current = true;
+    if (!hadInitialLocalStorageRef.current) return;
     try {
       if (localStorage.getItem(CHANNEL_CLEANUP_VERSION_KEY) === 'done') return;
     } catch {
@@ -3485,10 +3749,18 @@ export default function App() {
   }, [candidates, schoolStudents]);
 
   useEffect(() => {
+    if (!candidatesMountedPersistRef.current) {
+      candidatesMountedPersistRef.current = true;
+      if (!hadInitialLocalStorageRef.current) return;
+    }
     void persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, candidates);
   }, [candidates]);
 
   useEffect(() => {
+    if (!schoolStudentsMountedPersistRef.current) {
+      schoolStudentsMountedPersistRef.current = true;
+      if (!hadInitialLocalStorageRef.current) return;
+    }
     void persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, schoolStudents);
   }, [schoolStudents]);
 
@@ -3591,6 +3863,7 @@ export default function App() {
           return next;
         });
 
+      upsertRirekishoEntriesToLocalStore([{ ...person, savedRirekisho: record }]);
       if (isSchool) {
         setSchoolStudents(updater);
       } else {
@@ -4453,10 +4726,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   // ==========================================================================
   const handleExportBackupJson = () => {
     try {
+      const rirekishoStoreMap = readRirekishoStoreFromLocalStorage();
+      const attachCvForExport = (c: Candidate): Candidate =>
+        c.savedRirekisho || !rirekishoStoreMap[c.id]
+          ? c
+          : { ...c, savedRirekisho: rirekishoStoreMap[c.id] };
       const payload = {
         exportedAt: new Date().toISOString(),
-        candidates,
-        schoolStudents,
+        candidates: candidates.map(attachCvForExport),
+        schoolStudents: schoolStudents.map(attachCvForExport),
         kyujins,
         ptPartners,
         resignations,
@@ -4565,26 +4843,55 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         );
       }
 
-      const migrated = migrateLegacyData(parsed);
-      const cleanedBackup =
-        migrated.hasCandidatesSection || migrated.hasStudentsSection
-          ? cleanupAndReclassifyCandidates(migrated.candidates, migrated.schoolStudents)
-          : null;
-
-      const compressedCandidates =
-        migrated.hasCandidatesSection && cleanedBackup
-          ? await compressSavedRirekishoInCandidates(cleanedBackup.candidates)
-          : [];
-      const compressedStudents =
-        (migrated.hasStudentsSection || (cleanedBackup && cleanedBackup.schoolStudents.length > 0)) &&
-        cleanedBackup
-          ? await compressSavedRirekishoInCandidates(cleanedBackup.schoolStudents)
-          : [];
-
       const parsedObj =
         parsed && typeof parsed === 'object' && !Array.isArray(parsed)
           ? (parsed as Record<string, unknown>)
           : null;
+
+      const rawStoreMap =
+        parsedObj &&
+        parsedObj.rirekishoStore &&
+        typeof parsedObj.rirekishoStore === 'object' &&
+        !Array.isArray(parsedObj.rirekishoStore)
+          ? (parsedObj.rirekishoStore as Record<string, SavedRirekishoRecord>)
+          : parsedObj &&
+            parsedObj[STORAGE_KEYS.RIREKISHO_STORE] &&
+            typeof parsedObj[STORAGE_KEYS.RIREKISHO_STORE] === 'object' &&
+            !Array.isArray(parsedObj[STORAGE_KEYS.RIREKISHO_STORE])
+          ? (parsedObj[STORAGE_KEYS.RIREKISHO_STORE] as Record<string, SavedRirekishoRecord>)
+          : null;
+
+      const attachExternalCvMap = (list: Candidate[]): Candidate[] =>
+        rawStoreMap
+          ? list.map((c) =>
+              !c.savedRirekisho && rawStoreMap[c.id]?.draft
+                ? { ...c, savedRirekisho: rawStoreMap[c.id] }
+                : c
+            )
+          : list;
+
+      const migrated = migrateLegacyData(parsed);
+      const migratedCandidatesWithCv = attachExternalCvMap(migrated.candidates);
+      const migratedStudentsWithCv = attachExternalCvMap(migrated.schoolStudents);
+
+      const cleanedBackup =
+        migrated.hasCandidatesSection || migrated.hasStudentsSection
+          ? cleanupAndReclassifyCandidates(migratedCandidatesWithCv, migratedStudentsWithCv)
+          : null;
+
+      // Deduplicate across both candidates & schoolStudents by 氏名 or FB名
+      const dedupedBackup = cleanedBackup
+        ? deduplicateBackupCandidatesList(cleanedBackup.candidates, cleanedBackup.schoolStudents)
+        : { candidates: [], schoolStudents: [], removedDuplicates: 0 };
+
+      const compressedCandidates =
+        dedupedBackup.candidates.length > 0
+          ? await compressSavedRirekishoInCandidates(dedupedBackup.candidates)
+          : [];
+      const compressedStudents =
+        dedupedBackup.schoolStudents.length > 0
+          ? await compressSavedRirekishoInCandidates(dedupedBackup.schoolStudents)
+          : [];
 
       const contractChangesArr =
         parsedObj && Array.isArray(parsedObj.contractChanges)
@@ -4620,11 +4927,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         fileName: file.name,
         isCsv: false,
         exportedAt:
-          typeof parsedObj?.exportedAt === 'string' ? parsedObj.exportedAt : undefined,
-        hasCandidatesSection: migrated.hasCandidatesSection,
-        hasStudentsSection:
-          migrated.hasStudentsSection ||
-          Boolean(cleanedBackup && cleanedBackup.schoolStudents.length > 0),
+          typeof parsedObj?.exportedAt === 'string'
+            ? parsedObj.exportedAt
+            : typeof parsedObj?.updatedAt === 'string'
+            ? parsedObj.updatedAt
+            : undefined,
+        hasCandidatesSection: migrated.hasCandidatesSection || compressedCandidates.length > 0,
+        hasStudentsSection: migrated.hasStudentsSection || compressedStudents.length > 0,
         hasKyujinsSection: migrated.hasKyujinsSection,
         hasPtSection: migrated.hasPtSection,
         hasResignationsSection: migrated.hasResignationsSection,
@@ -4640,6 +4949,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         hasKpiSettings,
         hasDailyFocusCompleted,
         usedIndexedDbOffload: false,
+        dedupedRemovedInBackup:
+          (cleanedBackup?.dedupedCount || 0) + dedupedBackup.removedDuplicates,
         candidates: compressedCandidates,
         schoolStudents: compressedStudents,
         kyujins: migrated.kyujins,
@@ -4703,6 +5014,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       let usedIndexedDbOffload = false;
       const storageErrors: string[] = [];
 
+      if (mode === 'overwrite') {
+        replaceRirekishoLocalStore([...nextSnapshot.candidates, ...nextSnapshot.schoolStudents]);
+      }
+
       const persistRes = await persistCandidatesWithIdbFallback(
         STORAGE_KEYS.CANDIDATES,
         nextSnapshot.candidates
@@ -4726,6 +5041,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         storageErrors.push(`Kyujins: ${kjPersist.errorMessage}`);
       }
       persistJsonWithQuotaCheck(STORAGE_KEYS.PT_PARTNERS, nextSnapshot.ptPartners);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.RESIGNATIONS, nextSnapshot.resignations);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.CONTRACT_CHANGES, nextSnapshot.contractChanges);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.WEEKLY_FOLLOWUPS, nextSnapshot.weeklyFollowups);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.NYUKAN_COMPANIES, nextSnapshot.nyukanCompanyMasters);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.NYUKAN_SUPPORT_ORGS, nextSnapshot.nyukanSupportOrgs);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.KPI_MONTHLY_TARGETS, nextSnapshot.kpiMonthlyTargets);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.KPI_SETTINGS, nextSnapshot.kpiSettings);
+      persistJsonWithQuotaCheck(STORAGE_KEYS.DAILY_FOCUS, nextSnapshot.dailyFocusCompleted);
 
       if (storageErrors.length > 0) {
         throw new Error(
@@ -4745,6 +5068,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
       writeSnapshotMeta({
         updatedAt: nowIso,
+        exportedAt: pendingBackupRestore.exportedAt || nowIso,
         revision: nextRev,
         dirty: true,
         lastServerSavedAt: lastServerSavedAtRef.current || undefined,
@@ -4752,6 +5076,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       });
       writeAutoBackupSnapshot({
         updatedAt: nowIso,
+        exportedAt: pendingBackupRestore.exportedAt || nowIso,
         ...nextSnapshot,
       });
 
@@ -4769,6 +5094,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         nextSnapshot.kpiSettings !== kpiSettings ||
         nextSnapshot.dailyFocusCompleted !== dailyFocusCompleted;
 
+      removeDeletedIdTombstones([
+        ...nextSnapshot.candidates.map((c) => c.id),
+        ...nextSnapshot.schoolStudents.map((s) => s.id),
+      ]);
       if (hasSnapshotRefChange) {
         skipNextSqlSaveRef.current = true;
       }
@@ -4787,7 +5116,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       setGasWriteLocked(true);
 
       let syncedToServer = false;
-      if (authStatus === 'signed_in' && auth.currentUser) {
+      if (auth.currentUser && authStatusRef.current === 'signed_in') {
         syncedToServer = await executeServerSave({
           payload: nextSnapshot,
           updatedAt: nowIso,
@@ -4801,7 +5130,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           : ' (Ảnh/CV dung lượng lớn lưu vào IndexedDB)'
         : '';
       const serverNote =
-        authStatus === 'signed_in'
+        auth.currentUser && authStatusRef.current === 'signed_in'
           ? syncedToServer
             ? uiLang === 'jp'
               ? ' ・✅ サーバー自動保存済'
@@ -4813,6 +5142,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           ? ' ・💾 ローカル保存済'
           : ' · 💾 Đã lưu cục bộ';
 
+      const dedupNote =
+        stats.dedupedRemoved > 0
+          ? uiLang === 'jp'
+            ? `（重複除外 ${stats.dedupedRemoved}件）`
+            : ` (Đã lọc ${stats.dedupedRemoved} hồ sơ trùng)`
+          : '';
+
       setPendingBackupRestore(null);
 
       if (mode === 'merge') {
@@ -4820,16 +5156,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         const totalStu = nextSnapshot.schoolStudents.length;
         const addedTotal = stats.addedCandidates + stats.addedStudents;
         const updatedTotal = stats.updatedCandidates + stats.updatedStudents;
+        const restoredFromBackupCount =
+          pendingBackupRestore.candidates.length + pendingBackupRestore.schoolStudents.length;
         showToast(
           uiLang === 'jp'
-            ? `🔄 差分マージ復元完了：新規追加 +${addedTotal}名・補完更新 ${updatedTotal}名（合計 ${totalCand + totalStu}名 ／ 求人 ${nextSnapshot.kyujins.length}社）${idbNote}${serverNote}`
-            : `🔄 Đã gộp thêm xong: +${addedTotal} hồ sơ mới, cập nhật bổ sung ${updatedTotal} hồ sơ (Tổng ${totalCand + totalStu} hồ sơ / ${nextSnapshot.kyujins.length} công ty)${idbNote}${serverNote}`
+            ? `🔄 復元完了：読込 ${restoredFromBackupCount}件${dedupNote} → 新規追加 +${addedTotal}名・補完更新 ${updatedTotal}名（合計 相談者${totalCand}名＋留学生${totalStu}名 ／ 求人 ${nextSnapshot.kyujins.length}社）${idbNote}${serverNote}`
+            : `🔄 Đã khôi phục ${restoredFromBackupCount} hồ sơ${dedupNote}: +${addedTotal} mới, gộp cập nhật ${updatedTotal} (Tổng ${totalCand} ứng viên + ${totalStu} DHS / ${nextSnapshot.kyujins.length} công ty)${idbNote}${serverNote}`
         );
       } else {
+        const totalRestored =
+          nextSnapshot.candidates.length + nextSnapshot.schoolStudents.length;
         showToast(
           uiLang === 'jp'
-            ? `⚠️ 完全上書き復元完了：相談者 ${nextSnapshot.candidates.length}名 ／ 留学生 ${nextSnapshot.schoolStudents.length}名 ／ 求人 ${nextSnapshot.kyujins.length}社${idbNote}${serverNote}`
-            : `⚠️ Đã ghi đè toàn bộ: ${nextSnapshot.candidates.length} ứng viên / ${nextSnapshot.schoolStudents.length} DHS / ${nextSnapshot.kyujins.length} công ty${idbNote}${serverNote}`
+            ? `⚠️ 完全上書き復元完了（合計 ${totalRestored}件${dedupNote}）：相談者 ${nextSnapshot.candidates.length}名 ／ 留学生 ${nextSnapshot.schoolStudents.length}名 ／ 求人 ${nextSnapshot.kyujins.length}社${idbNote}${serverNote}`
+            : `⚠️ Đã khôi phục ghi đè ${totalRestored} hồ sơ${dedupNote}: ${nextSnapshot.candidates.length} ứng viên + ${nextSnapshot.schoolStudents.length} DHS / ${nextSnapshot.kyujins.length} công ty${idbNote}${serverNote}`
         );
       }
     } catch (err) {
@@ -6223,6 +6563,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       );
     if (isSchool) setSchoolStudents(updater);
     else setCandidates(updater);
+    requestImmediateServerSave();
     showToast(t.toasts.statusUpdated(newStatus));
   };
 
@@ -6424,6 +6765,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     if (isSchool) setSchoolStudents(updater);
     else setCandidates(updater);
     setNaiteiPromptModal(null);
+    requestImmediateServerSave();
     showToast(t.toasts.statusUpdated(targetStatus));
   };
 
@@ -6452,6 +6794,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     if (isSchool) setSchoolStudents(updater);
     else setCandidates(updater);
     setJitaiPromptModal(null);
+    requestImmediateServerSave();
     showToast(t.toasts.statusUpdated(targetStatus));
   };
 
@@ -7293,7 +7636,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           : extracted.negotiationLog || rawArchive;
 
       const newPerson: Candidate = {
-        id: `cand_${Date.now()}`,
+        id: `cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         name: validLegalName || validFbName || 'Ứng viên FB (chưa rõ tên)',
         fbName: validFbName,
         fbProfileUrl: extracted.fbProfileUrl || '',
@@ -7327,10 +7670,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       };
 
       if (fbChatChannel === 'school') {
-        setSchoolStudents((prev) => [newPerson, ...prev]);
+        const nextStudents = [newPerson, ...schoolStudents.filter((s) => s.id !== newPerson.id)];
+        setSchoolStudents(nextStudents);
+        void persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, nextStudents);
         setActiveTab('school');
       } else {
-        setCandidates((prev) => [newPerson, ...prev]);
+        const nextCands = [newPerson, ...candidates.filter((c) => c.id !== newPerson.id)];
+        setCandidates(nextCands);
+        void persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, nextCands);
         setActiveTab(
           fbChatChannel === 'company'
             ? 'company'
@@ -7344,6 +7691,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         );
       }
 
+      removeDeletedIdTombstones([newPerson.id]);
+      requestImmediateServerSave();
       setFbChatModalOpen(false);
       setFbChatRawText('');
       const channelToastLabel =
@@ -7624,26 +7973,29 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       });
     }
 
+    removeDeletedIdTombstones([savedPerson.id]);
     if (isSchoolTarget) {
+      const nextCands = !isNew ? candidates.filter((c) => c.id !== savedPerson.id) : candidates;
       if (!isNew) {
-        setCandidates((prev) => prev.filter((c) => c.id !== savedPerson.id));
+        setCandidates(nextCands);
+        void persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, nextCands);
       }
-      setSchoolStudents((prev) => {
-        const exists = prev.some((s) => s.id === savedPerson.id);
-        return exists
-          ? prev.map((s) => (s.id === savedPerson.id ? savedPerson : s))
-          : [savedPerson, ...prev];
-      });
+      const nextSchools = schoolStudents.some((s) => s.id === savedPerson.id)
+        ? schoolStudents.map((s) => (s.id === savedPerson.id ? savedPerson : s))
+        : [savedPerson, ...schoolStudents];
+      setSchoolStudents(nextSchools);
+      void persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, nextSchools);
     } else {
+      const nextSchools = !isNew ? schoolStudents.filter((s) => s.id !== savedPerson.id) : schoolStudents;
       if (!isNew) {
-        setSchoolStudents((prev) => prev.filter((s) => s.id !== savedPerson.id));
+        setSchoolStudents(nextSchools);
+        void persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, nextSchools);
       }
-      setCandidates((prev) => {
-        const exists = prev.some((c) => c.id === savedPerson.id);
-        return exists
-          ? prev.map((c) => (c.id === savedPerson.id ? savedPerson : c))
-          : [savedPerson, ...prev];
-      });
+      const nextCands = candidates.some((c) => c.id === savedPerson.id)
+        ? candidates.map((c) => (c.id === savedPerson.id ? savedPerson : c))
+        : [savedPerson, ...candidates];
+      setCandidates(nextCands);
+      void persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, nextCands);
     }
 
     setEditingPerson(null);
@@ -7733,11 +8085,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       cancelLabel: t.cancel,
       tone: 'danger',
       onConfirm: () => {
+        addDeletedIdTombstone(personId);
+        removeRirekishoFromLocalStore(personId);
         if (isSchool) {
-          setSchoolStudents((prev) => prev.filter((s) => s.id !== personId));
+          const nextSchools = schoolStudents.filter((s) => s.id !== personId);
+          setSchoolStudents(nextSchools);
+          void persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, nextSchools);
         } else {
-          setCandidates((prev) => prev.filter((c) => c.id !== personId));
+          const nextCands = candidates.filter((c) => c.id !== personId);
+          setCandidates(nextCands);
+          void persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, nextCands);
         }
+        requestImmediateServerSave();
         setConfirmDialog(null);
         showToast(t.toasts.deletedCandidate);
         if (linkedEventId) {
@@ -8906,6 +9265,21 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             >
               📨 営業提案
             </button>
+
+            {PROPOSED_FAILED_STATUSES.includes(person.progressStatus || '') && (
+              <button
+                type="button"
+                onClick={() => setFailureNoticeModal(person)}
+                title={
+                  uiLang === 'jp'
+                    ? '書類選考・企業面接の不合格連絡文を作成してコピー'
+                    : 'Soạn tin nhắn báo kết quả Trượt (hồ sơ / phỏng vấn) để gửi giữ chân ứng viên'
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                💬 不合格連絡作成
+              </button>
+            )}
 
             <button
               type="button"
@@ -10520,7 +10894,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           isSchool: activeTab === 'school',
                           isNew: true,
                           data: {
-                            id: `cand_${Date.now()}`,
+                            id: `cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                             kintoneId: '',
                             name: '',
                             fbName: '',
@@ -11229,6 +11603,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     >
                                       📨 営業提案
                                     </button>
+                                    {isFailed && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setFailureNoticeModal(person)}
+                                        title={
+                                          uiLang === 'jp'
+                                            ? '不合格連絡文を作成してコピー'
+                                            : 'Soạn tin nhắn báo kết quả Trượt để copy gửi ứng viên'
+                                        }
+                                        className="rounded border border-rose-300 bg-rose-50 px-1.5 py-1 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
+                                      >
+                                        💬 不合格連絡作成
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => setDrawerCandidateId(person.id)}
@@ -13567,6 +13955,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     {(() => {
                       const totalCompanies = companyTurnoverRanking.length;
                       const highTurnoverCount = companyTurnoverRanking.filter((r) => r.isHighTurnover).length;
+                      const highAlertWatchCount = companyTurnoverRanking.filter((r) => r.isHighAlertWatch).length;
+                      const displayedTurnoverRows = turnoverWatchlistOnly
+                        ? companyTurnoverRanking.filter((r) => r.isHighAlertWatch)
+                        : companyTurnoverRanking;
                       const sumResig = companyTurnoverRanking.reduce((s, r) => s + r.resignationCount, 0);
                       const sumRoster = companyTurnoverRanking.reduce((s, r) => s + r.totalRoster, 0);
                       const overallTurnoverRatePct =
@@ -13603,15 +13995,51 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </div>
                       </div>
 
-                      {companyTurnoverRanking.length === 0 ? (
-                        <p className="text-xs text-[#64748B]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setTurnoverWatchlistOnly(false)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                              !turnoverWatchlistOnly
+                                ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                                : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#CBD5E1]'
+                            }`}
+                          >
+                            すべて表示 ({totalCompanies})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTurnoverWatchlistOnly(true)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                              turnoverWatchlistOnly
+                                ? 'border-rose-600 bg-rose-600 text-white'
+                                : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                            }`}
+                          >
+                            🚨 重点警戒（受入3名以上 &amp; 離職率25%以上） ({highAlertWatchCount})
+                          </button>
+                        </div>
+                        <span className="text-[11px] text-[#64748B]">
                           {uiLang === 'jp'
+                            ? '※企業名クリックで支援中・退職者メンバー一覧を表示'
+                            : '※ Bấm vào tên công ty để xem danh sách đang shien & đã nghỉ việc'}
+                        </span>
+                      </div>
+
+                      {displayedTurnoverRows.length === 0 ? (
+                        <p className="text-xs text-[#64748B]">
+                          {turnoverWatchlistOnly
+                            ? uiLang === 'jp'
+                              ? '現在、重点警戒（受入3名以上 & 離職率25%以上）に該当する企業はありません。'
+                              : 'Hiện không có công ty nào thuộc nhóm cảnh báo trọng điểm (từ 3 người & nghỉ ≥25%).'
+                            : uiLang === 'jp'
                             ? '企業別の在籍・退職データが蓄積されると自動表示されます。'
                             : 'Chưa có đủ dữ liệu công ty để xếp hạng.'}
                         </p>
                       ) : (
                         <div className="overflow-x-auto">
-                          <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+                          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
                             <thead>
                               <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold uppercase text-[#64748B]">
                                 <th className="px-3 py-2">{uiLang === 'jp' ? '受入企業名' : 'Công ty tiếp nhận'}</th>
@@ -13624,51 +14052,88 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-[#E2E8F0]">
-                              {companyTurnoverRanking.slice(0, 15).map((row) => (
-                                <tr
-                                  key={row.companyName}
-                                  className={row.isHighTurnover ? 'bg-rose-50/50' : 'hover:bg-[#F8FAFC]'}
-                                >
-                                  <td className="px-3 py-2 font-semibold text-[#0F172A]">
-                                    {row.companyName}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                    {row.totalRoster}{' '}
-                                    <span className="text-[10px] text-[#64748B]">
-                                      ({uiLang === 'jp' ? `在籍${row.activeSupportedCount}` : `shien ${row.activeSupportedCount}`})
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono font-bold text-[#0F172A] tabular-nums">
-                                    {row.resignationCount}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono text-amber-800 tabular-nums">
-                                    {row.earlyTurnoverCount}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono font-bold tabular-nums">
-                                    <span className={row.isHighTurnover ? 'text-rose-700' : 'text-[#0F172A]'}>
-                                      {row.turnoverRatePct}%
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2 text-[#475569]">
-                                    {uiLang === 'jp' ? row.topReasonJa : row.topReasonVi}
-                                  </td>
-                                  <td className="px-3 py-2 text-right">
-                                    {row.isHighTurnover ? (
-                                      <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 whitespace-nowrap">
-                                        {uiLang === 'jp' ? '🚨 離職率高 (≥25%)' : '🚨 Tỉ lệ nghỉ cao (≥25%)'}
+                              {displayedTurnoverRows.map((row) => {
+                                const barWidthPct = Math.min(100, Math.max(0, row.turnoverRatePct));
+                                const barColorClass =
+                                  row.turnoverRatePct >= 50
+                                    ? 'bg-rose-600'
+                                    : row.turnoverRatePct >= 25
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500';
+                                return (
+                                  <tr
+                                    key={row.companyName}
+                                    className={row.isHighTurnover ? 'bg-rose-50/50 hover:bg-rose-50' : 'hover:bg-[#F8FAFC]'}
+                                  >
+                                    <td className="px-3 py-2 font-semibold text-[#0F172A]">
+                                      <button
+                                        type="button"
+                                        onClick={() => setCompanyTurnoverDetailModal(row)}
+                                        className="inline-flex items-center gap-1.5 text-left font-semibold text-[#0F172A] hover:text-emerald-700 hover:underline cursor-pointer"
+                                        title={
+                                          uiLang === 'jp'
+                                            ? 'クリックして支援中・退職者の詳細を表示'
+                                            : 'Bấm để xem chi tiết nhân sự đang shien và đã nghỉ việc'
+                                        }
+                                      >
+                                        <span>{row.companyName}</span>
+                                        <span className="text-[10px] text-[#64748B]">🔍</span>
+                                      </button>
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                      {row.totalRoster}{' '}
+                                      <span className="text-[10px] text-[#64748B]">
+                                        ({uiLang === 'jp' ? `在籍${row.activeSupportedCount}` : `shien ${row.activeSupportedCount}`})
                                       </span>
-                                    ) : row.resignationCount === 0 ? (
-                                      <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
-                                        {uiLang === 'jp' ? '🟢 定着良好' : '🟢 Giữ chân tốt'}
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
-                                        {uiLang === 'jp' ? '🟡 要観察' : '🟡 Theo dõi'}
-                                      </span>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono font-bold text-[#0F172A] tabular-nums">
+                                      {row.resignationCount}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono text-amber-800 tabular-nums">
+                                      {row.earlyTurnoverCount}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono font-bold tabular-nums">
+                                      <div className="ml-auto flex w-28 flex-col items-end gap-1">
+                                        <span
+                                          className={
+                                            row.turnoverRatePct >= 50
+                                              ? 'text-rose-700'
+                                              : row.turnoverRatePct >= 25
+                                              ? 'text-amber-700'
+                                              : 'text-emerald-700'
+                                          }
+                                        >
+                                          {row.turnoverRatePct}%
+                                        </span>
+                                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                                          <div
+                                            className={`h-full rounded-full transition-all ${barColorClass}`}
+                                            style={{ width: `${barWidthPct}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td className="px-3 py-2 text-[#475569]">
+                                      {uiLang === 'jp' ? row.topReasonJa : row.topReasonVi}
+                                    </td>
+                                    <td className="px-3 py-2 text-right">
+                                      {row.isHighTurnover ? (
+                                        <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 whitespace-nowrap">
+                                          {uiLang === 'jp' ? '🚨 離職率高 (≥25%)' : '🚨 Tỉ lệ nghỉ cao (≥25%)'}
+                                        </span>
+                                      ) : row.resignationCount === 0 ? (
+                                        <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
+                                          {uiLang === 'jp' ? '🟢 定着良好' : '🟢 Giữ chân tốt'}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                                          {uiLang === 'jp' ? '🟡 要観察' : '🟡 Theo dõi'}
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
@@ -18071,21 +18536,46 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-[#0F172A] focus:border-rose-400 focus:bg-white focus:outline-none"
               />
             </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setJitaiPromptModal(null)}
-                className="rounded-md border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
-              >
-                {t.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmJitaiPrompt}
-                className="rounded-md bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
-              >
-                {t.jitaiModal.confirmBtn}
-              </button>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+              {PROPOSED_FAILED_STATUSES.includes(jitaiPromptModal.targetStatus) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const found = allPeopleCombined.find(
+                      (p) => p.id === jitaiPromptModal.personId
+                    );
+                    if (found) {
+                      setFailureNoticeModal({
+                        ...found,
+                        progressStatus: jitaiPromptModal.targetStatus,
+                        declineReason:
+                          jitaiPromptModal.reason.trim() || found.declineReason,
+                      });
+                    }
+                  }}
+                  className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                >
+                  💬 不合格連絡作成
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setJitaiPromptModal(null)}
+                  className="rounded-md border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmJitaiPrompt}
+                  className="rounded-md bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  {t.jitaiModal.confirmBtn}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -18567,6 +19057,124 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           onClose={() => setEigyoProposalModal(null)}
           onSaveProfileAndCopy={handleSaveEigyoProposalAndCopy}
         />
+      )}
+
+      {/* FAILURE RESULT MESSAGE COMPOSER MODAL (書類選考不合格 & 企業面接不合格) */}
+      {failureNoticeModal && (
+        <FailureNoticeModal
+          isOpen={Boolean(failureNoticeModal)}
+          person={failureNoticeModal}
+          uiLang={uiLang}
+          onClose={() => setFailureNoticeModal(null)}
+          onCopied={() => showToast('✅ 不合格連絡文をコピーしました')}
+        />
+      )}
+
+      {/* COMPANY TURNOVER DETAIL POPUP */}
+      {companyTurnoverDetailModal && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-3 sm:p-4 backdrop-blur-[1px]">
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+              <div>
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                  {uiLang === 'jp'
+                    ? '🏢 受入企業別 在籍・退職者内訳'
+                    : '🏢 Chi tiết nhân sự Đang hỗ trợ & Đã nghỉ việc'}
+                </div>
+                <h3 className="mt-0.5 text-base font-bold text-[#0F172A]">
+                  {companyTurnoverDetailModal.companyName}
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">
+                    {uiLang === 'jp' ? '支援中' : 'Đang shien'}: {companyTurnoverDetailModal.activeSupportedCount}
+                  </span>
+                  <span className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-800">
+                    {uiLang === 'jp' ? '退職者' : 'Đã nghỉ'}: {companyTurnoverDetailModal.resignationCount}
+                  </span>
+                  <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-bold text-[#0F172A]">
+                    {uiLang === 'jp' ? '離職率' : 'Tỉ lệ nghỉ'}: {companyTurnoverDetailModal.turnoverRatePct}%
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompanyTurnoverDetailModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+              >
+                {uiLang === 'jp' ? '閉じる' : 'Đóng'}
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5 text-xs">
+              <div>
+                <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                  🟢 {uiLang === 'jp' ? '支援中（在籍中）' : 'Đang hỗ trợ (支援中)'} ({companyTurnoverDetailModal.activeMembers.length})
+                </h4>
+                {companyTurnoverDetailModal.activeMembers.length === 0 ? (
+                  <p className="rounded-md border border-dashed border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px] text-[#64748B]">
+                    {uiLang === 'jp' ? '現在支援中のメンバーはいません。' : 'Hiện không có nhân sự đang hỗ trợ.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
+                    {companyTurnoverDetailModal.activeMembers.map((m) => (
+                      <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                        <div className="font-semibold text-[#0F172A]">
+                          {m.fullName}
+                          {m.nationality ? (
+                            <span className="ml-2 rounded border border-slate-200 bg-[#F8FAFC] px-1.5 py-0.5 text-[10px] font-medium text-[#475569]">
+                              {m.nationality}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="font-mono text-[11px] text-[#64748B]">
+                          {m.joinDate ? `${uiLang === 'jp' ? '入社' : 'Vào'}: ${m.joinDate}` : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold text-rose-800">
+                  🔴 {uiLang === 'jp' ? '退職者（離職済）' : 'Đã nghỉ việc (退職者)'} ({companyTurnoverDetailModal.resignedMembers.length})
+                </h4>
+                {companyTurnoverDetailModal.resignedMembers.length === 0 ? (
+                  <p className="rounded-md border border-dashed border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px] text-[#64748B]">
+                    {uiLang === 'jp' ? '退職者の記録はありません。' : 'Chưa có ca nghỉ việc nào.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#E2E8F0] rounded-lg border border-rose-200 bg-rose-50/20">
+                    {companyTurnoverDetailModal.resignedMembers.map((m) => (
+                      <div key={m.id} className="space-y-0.5 px-3 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold text-[#0F172A]">
+                            {m.fullName}
+                            {m.nationality ? (
+                              <span className="ml-2 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#475569]">
+                                {m.nationality}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="font-mono text-[11px] text-[#64748B]">
+                            {m.joinDate ? `${m.joinDate} → ` : ''}
+                            {m.endDate || '-'}
+                          </div>
+                        </div>
+                        {m.reason ? (
+                          <div className="text-[11px] text-rose-700">
+                            {uiLang === 'jp' ? '理由: ' : 'Lý do: '}
+                            {m.reason}
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Multi-turn Gemini Chatbot Drawer (conditional mount) */}
