@@ -157,16 +157,20 @@ import {
   formatFriendlyAiError,
   formatPublicArea,
   generateDeterministicShortJobCode,
+  JITAI_LONG_INTERVIEW_DELAY_REASON,
+  JITAI_STANDARD_QUICK_REASONS,
   getDefaultEigyoFollowUpPresetForCandidate,
   getEffectiveProposedCompany,
   getEigyoProposalFollowUpDays,
   getInitialRirekishoDraftForCandidate,
   getMissingInfoForCandidate,
+  getProposedWaitingDays,
   getUrgentFollowUpReason,
   getVisaExpiryBadgeMeta,
   type CandidateNationalityAuditItem,
   type EigyoFollowUpPresetId,
   isActualProposedRecord,
+  isCandidateWaitingForEigyoFollowUp,
   isCleanProposedCompanyOption,
   isStale7DayProposal,
   mergeDuplicateCandidatesByName,
@@ -261,6 +265,7 @@ import {
   buildThreePillarSummaryLines,
   evaluateCandidateTrendsAndSupplyGap,
   evaluateCompanyTurnoverRanking,
+  evaluateDeclineAndLeadTimeAnalytics,
   getTrendVelocityBadge,
   type CompanyTurnoverItem,
 } from './utils/reportAnalyticsHelpers';
@@ -810,6 +815,8 @@ export default function App() {
     candidateName: string;
     targetStatus: string;
     reason: string;
+    waitingDays?: number | null;
+    proposedCompany?: string;
   } | null>(null);
   const [kyujinConditionModal, setKyujinConditionModal] = useState<{
     companyId: string;
@@ -835,6 +842,7 @@ export default function App() {
   const [proposedMonthFilter, setProposedMonthFilter] = useState('all');
   const [proposedStageFilter, setProposedStageFilter] = useState<ProposedGroupFilter>('in_progress');
   const [freeJinzaiOnlyFilter, setFreeJinzaiOnlyFilter] = useState(false);
+  const [eigyoWaitingOnlyFilter, setEigyoWaitingOnlyFilter] = useState(false);
   const [jitaiSubFilter, setJitaiSubFilter] = useState<JitaiSubFilter>('all');
   const [declineReasonQuery, setDeclineReasonQuery] = useState('');
 
@@ -857,6 +865,7 @@ export default function App() {
     proposedMonthFilter,
     proposedStageFilter,
     freeJinzaiOnlyFilter,
+    eigyoWaitingOnlyFilter,
     jitaiSubFilter,
     careFilter,
     declineReasonQuery,
@@ -998,6 +1007,122 @@ export default function App() {
       initialText,
       text: initialText,
     });
+  };
+
+  const handleRecordEigyoFollowUp = (person: Candidate, noteText = '営業確認・催促') => {
+    const todayIso = getJstTodayYmd();
+    const nowHm = new Date(Date.now() + 9 * 3600000).toISOString().slice(11, 16);
+    const nowIso = new Date().toISOString();
+    const company = getEffectiveProposedCompany(person) || '推薦先企業未設定';
+    const isSchool = Boolean(person._isSchool || person.channel === 'school');
+    const prevList = Array.isArray(person.eigyoFollowUps) ? person.eigyoFollowUps : [];
+    const nextCount = prevList.length + 1;
+    const newEntry = {
+      id: `ef_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: todayIso,
+      time: nowHm,
+      company,
+      note: noteText,
+    };
+    const memoLine = `[${todayIso} ${nowHm}] 📋 営業確認・催促（${nextCount}回目）: ${company}`;
+
+    let updatedCandidate: Candidate | null = null;
+    const updater = (list: Candidate[]) =>
+      list.map((p) => {
+        if (p.id !== person.id) return p;
+        const currentLogs = Array.isArray(p.eigyoFollowUps) ? p.eigyoFollowUps : [];
+        const nextRecord: Candidate = {
+          ...p,
+          eigyoFollowUps: [...currentLogs, newEntry],
+          memo: p.memo ? `${memoLine}\n${p.memo}` : memoLine,
+          updatedAt: nowIso,
+        };
+        updatedCandidate = nextRecord;
+        return nextRecord;
+      });
+
+    if (isSchool) setSchoolStudents(updater);
+    else setCandidates(updater);
+
+    setEigyoFollowUpModal((prev) => {
+      if (!prev || prev.person.id !== person.id) return prev;
+      const nextFallback: Candidate = updatedCandidate || {
+        ...prev.person,
+        eigyoFollowUps: [...(prev.person.eigyoFollowUps || []), newEntry],
+        memo: prev.person.memo ? `${memoLine}\n${prev.person.memo}` : memoLine,
+        updatedAt: nowIso,
+      };
+      return { ...prev, person: nextFallback };
+    });
+
+    requestImmediateServerSave();
+    showToast(
+      uiLang === 'jp'
+        ? `🔔 営業確認・催促（${nextCount}回目）を記録しました`
+        : `🔔 Đã ghi nhận nhắc Eigyo lần ${nextCount} (${company})!`
+    );
+  };
+
+  const handleDeleteEigyoFollowUp = (
+    person: Candidate,
+    target: { id?: string; date: string; time: string }
+  ) => {
+    const isSchool = Boolean(person._isSchool || person.channel === 'school');
+    const nowIso = new Date().toISOString();
+    let updatedCandidate: Candidate | null = null;
+
+    const filterEntries = (
+      entries: Candidate['eigyoFollowUps'] = []
+    ): NonNullable<Candidate['eigyoFollowUps']> => {
+      let removedOnce = false;
+      return entries.filter((entry) => {
+        if (removedOnce) return true;
+        if (target.id && entry.id) {
+          if (entry.id === target.id) {
+            removedOnce = true;
+            return false;
+          }
+          return true;
+        }
+        if (entry.date === target.date && entry.time === target.time) {
+          removedOnce = true;
+          return false;
+        }
+        return true;
+      });
+    };
+
+    const updater = (list: Candidate[]) =>
+      list.map((p) => {
+        if (p.id !== person.id) return p;
+        const nextRecord: Candidate = {
+          ...p,
+          eigyoFollowUps: filterEntries(p.eigyoFollowUps || []),
+          updatedAt: nowIso,
+        };
+        updatedCandidate = nextRecord;
+        return nextRecord;
+      });
+
+    if (isSchool) setSchoolStudents(updater);
+    else setCandidates(updater);
+
+    setEigyoFollowUpModal((prev) => {
+      if (!prev || prev.person.id !== person.id) return prev;
+      const nextFallback: Candidate = updatedCandidate || {
+        ...prev.person,
+        eigyoFollowUps: filterEntries(prev.person.eigyoFollowUps || []),
+        updatedAt: nowIso,
+      };
+      return { ...prev, person: nextFallback };
+    });
+
+    requestImmediateServerSave();
+    showToast(
+      uiLang === 'jp'
+        ? '🗑️ 営業催促履歴を1件削除しました'
+        : '🗑️ Đã xóa 1 dòng lịch sử nhắc Eigyo'
+    );
   };
   const [eigyoProposalModal, setEigyoProposalModal] = useState<{
     person: Candidate;
@@ -5250,6 +5375,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   );
 
   const proposedStageCounts = useMemo(() => {
+    const todayYmd = getJstTodayYmd();
     const counts = {
       all: allProposedPeople.length,
       in_progress: 0,
@@ -5257,6 +5383,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       failed: 0,
       jitai: 0,
       freeJinzai: 0,
+      eigyoWaiting: 0,
       jitaiBreakdown: {
         内定辞退: 0,
         選考中辞退: 0,
@@ -5270,6 +5397,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       counts[grp] += 1;
       if (isFreeJinzaiCandidate(p)) {
         counts.freeJinzai += 1;
+      }
+      if (isCandidateWaitingForEigyoFollowUp(p, todayYmd)) {
+        counts.eigyoWaiting += 1;
       }
       if (grp === 'jitai') {
         const st = String(p.progressStatus || '').trim();
@@ -6251,6 +6381,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         if (!isFreeJinzaiCandidate(p)) return false;
       }
 
+      if (activeTab === 'proposed' && eigyoWaitingOnlyFilter) {
+        if (!isCandidateWaitingForEigyoFollowUp(p, getJstTodayYmd())) return false;
+      }
+
       if (careFilter === 'recent7') {
         const lastTs = parseFlexibleDateToTimestamp(p.lastContactDate, 2026);
         if (!lastTs || todayStart - lastTs > 7 * 86400000) return false;
@@ -6300,6 +6434,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     proposedMonthFilter,
     proposedStageFilter,
     freeJinzaiOnlyFilter,
+    eigyoWaitingOnlyFilter,
     jitaiSubFilter,
     careFilter,
     declineReasonQuery,
@@ -6715,12 +6850,27 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       return;
     }
     if (PROPOSED_JITAI_STATUSES.includes(newStatus) || PROPOSED_FAILED_STATUSES.includes(newStatus)) {
+      const waitingDays = getProposedWaitingDays(person, getJstTodayYmd());
+      const hasNoInterview =
+        !String(person.interviewDate || '').trim() &&
+        !['1次面接予定', '2次面接予定', '結果待ち'].includes(
+          String(person.progressStatus || '').trim()
+        );
+      const autoReason =
+        !String(person.declineReason || '').trim() &&
+        waitingDays !== null &&
+        waitingDays >= 7 &&
+        hasNoInterview
+          ? JITAI_LONG_INTERVIEW_DELAY_REASON
+          : '';
       setJitaiPromptModal({
         personId: person.id,
         isSchool,
         candidateName,
         targetStatus: newStatus,
-        reason: person.declineReason || '',
+        reason: person.declineReason || autoReason,
+        waitingDays,
+        proposedCompany: getEffectiveProposedCompany(person),
       });
       return;
     }
@@ -9186,18 +9336,45 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(
               person.progressStatus || ''
             ) && (
-              <button
-                type="button"
-                onClick={() => openEigyoFollowUpModal(person)}
-                title={
-                  uiLang === 'jp'
-                    ? '営業確認メッセージ作成 / Hỏi tiến độ Eigyo'
-                    : 'Soạn tin nhắn hỏi tiến độ Eigyo'
-                }
-                className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Hỏi tiến độ Eigyo'}
-              </button>
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openEigyoFollowUpModal(person)}
+                  title={
+                    uiLang === 'jp'
+                      ? '営業確認メッセージ作成 / Hỏi tiến độ Eigyo'
+                      : 'Soạn tin nhắn hỏi tiến độ Eigyo'
+                  }
+                  className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Hỏi tiến độ Eigyo'}
+                </button>
+                {(() => {
+                  const logs = Array.isArray(person.eigyoFollowUps) ? person.eigyoFollowUps : [];
+                  const wDays = getProposedWaitingDays(person);
+                  if (logs.length >= 1) {
+                    const last = logs[logs.length - 1];
+                    const mmdd = String(last?.date || '').slice(5, 10).replace('-', '/') || '--/--';
+                    return (
+                      <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-2 py-1 font-mono text-[10px] font-bold text-indigo-800 whitespace-nowrap">
+                        🔔 営業催促: {logs.length}回（最終 {mmdd}）
+                      </span>
+                    );
+                  }
+                  if (wDays !== null && wDays > 5) {
+                    return (
+                      <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[10px] font-bold text-amber-800 whitespace-nowrap">
+                        ⚠️ 営業未催促（{wDays}日経過）
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                      営業催促: 0回
+                    </span>
+                  );
+                })()}
+              </div>
             )}
 
             <button
@@ -10814,6 +10991,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       proposedMonthFilter !== 'all' ||
                       careFilter !== 'all' ||
                       freeJinzaiOnlyFilter ||
+                      eigyoWaitingOnlyFilter ||
                       proposedStageFilter !== 'all') && (
                       <button
                         type="button"
@@ -10827,6 +11005,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           setCareFilter('all');
                           setProposedStageFilter('all');
                           setFreeJinzaiOnlyFilter(false);
+                          setEigyoWaitingOnlyFilter(false);
                           setDeclineReasonQuery('');
                         }}
                         className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A] whitespace-nowrap shrink-0 cursor-pointer"
@@ -11082,6 +11261,22 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           }`}
                         >
                           🌟 フリー人材のみ ({proposedStageCounts.freeJinzai})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEigyoWaitingOnlyFilter((prev) => !prev)}
+                          title={
+                            uiLang === 'jp'
+                              ? '推薦から5日以上経過し、まだ面接日程・選考結果が出ていない候補者を抽出'
+                              : 'Lọc nhanh hồ sơ đã đề xuất quá 5 ngày mà chưa có lịch PV hoặc kết quả mới'
+                          }
+                          className={`rounded px-3 py-1.5 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                            eigyoWaitingOnlyFilter
+                              ? 'bg-orange-600 text-white shadow-xs'
+                              : 'border border-orange-300 bg-orange-50 text-orange-900 hover:bg-orange-100'
+                          }`}
+                        >
+                          ⏳ 営業返答待ち・要催促 ({proposedStageCounts.eigyoWaiting})
                         </button>
                       </div>
 
@@ -11503,18 +11698,50 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   </span>
                                   <div className="flex items-center gap-1 shrink-0">
                                     {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st) && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openEigyoFollowUpModal(person)}
-                                        title={
-                                          uiLang === 'jp'
-                                            ? '営業確認メッセージをプレビュー・編集してコピー（Hỏi tiến độ Eigyo）'
-                                            : 'Xem trước & chỉnh sửa tin nhắn hỏi tiến độ Eigyo'
-                                        }
-                                        className="rounded border border-sky-300 bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
-                                      >
-                                        {uiLang === 'jp' ? '📋 営業確認' : '📋 Hỏi tiến độ Eigyo'}
-                                      </button>
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => openEigyoFollowUpModal(person)}
+                                          title={
+                                            uiLang === 'jp'
+                                              ? '営業確認メッセージをプレビュー・編集してコピー（Hỏi tiến độ Eigyo）'
+                                              : 'Xem trước & chỉnh sửa tin nhắn hỏi tiến độ Eigyo'
+                                          }
+                                          className="rounded border border-sky-300 bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                        >
+                                          {uiLang === 'jp' ? '📋 営業確認' : '📋 Hỏi tiến độ Eigyo'}
+                                        </button>
+                                        {(() => {
+                                          const logs = Array.isArray(person.eigyoFollowUps)
+                                            ? person.eigyoFollowUps
+                                            : [];
+                                          const wDays = getProposedWaitingDays(person);
+                                          if (logs.length >= 1) {
+                                            const last = logs[logs.length - 1];
+                                            const mmdd =
+                                              String(last?.date || '')
+                                                .slice(5, 10)
+                                                .replace('-', '/') || '--/--';
+                                            return (
+                                              <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-1 font-mono text-[10px] font-bold text-indigo-800 whitespace-nowrap">
+                                                🔔 営業催促: {logs.length}回（最終 {mmdd}）
+                                              </span>
+                                            );
+                                          }
+                                          if (wDays !== null && wDays > 5) {
+                                            return (
+                                              <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-1 font-mono text-[10px] font-bold text-amber-800 whitespace-nowrap">
+                                                ⚠️ 営業未催促（{wDays}日経過）
+                                              </span>
+                                            );
+                                          }
+                                          return (
+                                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                                              営業催促: 0回
+                                            </span>
+                                          );
+                                        })()}
+                                      </div>
                                     )}
                                     {isNaitei && (
                                       <button
@@ -12986,6 +13213,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   weeklyFollowups,
                   candidates: allPeopleCombined,
                 });
+                const declineAndLeadTime = evaluateDeclineAndLeadTimeAnalytics({
+                  candidates: allPeopleCombined,
+                  todayYmd: getJstTodayYmd(),
+                });
 
                 const handleCopyBossReport = async () => {
                   const todayStr = getJstTodayYmd();
@@ -14141,6 +14372,194 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     </div>
                       );
                     })()}
+
+                    {/* KHỐI 4: 📉 辞退理由分析 ＆ 面接調整スピード（リードタイム） */}
+                    <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)] space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-3">
+                        <div>
+                          <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-rose-700">
+                            {uiLang === 'jp'
+                              ? '第4の柱 · 辞退要因 & 面接調整リードタイム分析'
+                              : 'TRỤ CỘT 4 · LÝ DO BỎ ĐƠN & TỐC ĐỘ SẮP LỊCH PV EIGYO'}
+                          </div>
+                          <h3 className="text-sm font-bold text-[#0F172A]">
+                            📉 辞退理由分析 ＆ 面接調整スピード（リードタイム）
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+                          <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-semibold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? `辞退・離脱計: ${declineAndLeadTime.totalDeclineCases}件`
+                              : `Tổng bỏ đơn/rớt: ${declineAndLeadTime.totalDeclineCases} ca`}
+                          </span>
+                          <span className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700">
+                            {uiLang === 'jp'
+                              ? `⏳ 7日以上待ち離脱: ${declineAndLeadTime.longInterviewDelayCases}件 (${declineAndLeadTime.longInterviewDelayRatePct}%)`
+                              : `⏳ Chờ PV ≥7 ngày: ${declineAndLeadTime.longInterviewDelayCases} ca (${declineAndLeadTime.longInterviewDelayRatePct}%)`}
+                          </span>
+                          <span className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 font-bold text-sky-800">
+                            {uiLang === 'jp'
+                              ? `全体平均調整: ${declineAndLeadTime.overallAvgLeadDays}日`
+                              : `TB chờ PV: ${declineAndLeadTime.overallAvgLeadDays} ngày`}
+                          </span>
+                          <span className="rounded border border-rose-300 bg-rose-100 px-2.5 py-1 font-bold text-rose-800">
+                            {uiLang === 'jp'
+                              ? `🚨 7日超遅延企業: ${declineAndLeadTime.alertOver7DaysCompaniesCount}社`
+                              : `🚨 Cty ngâm >7 ngày: ${declineAndLeadTime.alertOver7DaysCompaniesCount}`}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+                        {/* Left: Decline reason breakdown */}
+                        <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 lg:col-span-2 space-y-2.5">
+                          <div className="text-xs font-bold text-[#0F172A]">
+                            {uiLang === 'jp'
+                              ? '辞退・選考離脱の内訳（特に7日以上の面接調整遅れ）'
+                              : 'Tỷ lệ các nhóm lý do bỏ đơn / dừng tuyển'}
+                          </div>
+                          {declineAndLeadTime.totalDeclineCases === 0 ? (
+                            <p className="text-xs text-[#64748B]">
+                              {uiLang === 'jp'
+                                ? '辞退・不合格データはまだありません。'
+                                : 'Chưa có dữ liệu bỏ đơn / trượt để phân tích.'}
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              {declineAndLeadTime.reasonStats.map((stat) => {
+                                const barColor =
+                                  stat.tone === 'rose'
+                                    ? 'bg-rose-600'
+                                    : stat.tone === 'amber'
+                                    ? 'bg-amber-500'
+                                    : stat.tone === 'sky'
+                                    ? 'bg-sky-500'
+                                    : stat.tone === 'violet'
+                                    ? 'bg-violet-500'
+                                    : 'bg-slate-400';
+                                return (
+                                  <div key={stat.key} className="space-y-1 text-xs">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span
+                                        className={
+                                          stat.key === 'interview_delay_long'
+                                            ? 'font-bold text-rose-800'
+                                            : 'font-medium text-[#334155]'
+                                        }
+                                      >
+                                        {uiLang === 'jp' ? stat.labelJa : stat.labelVi}
+                                      </span>
+                                      <span className="font-mono font-bold tabular-nums text-[#0F172A] shrink-0">
+                                        {stat.count}件 ({stat.pct}%)
+                                      </span>
+                                    </div>
+                                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                                      <div
+                                        className={`h-full rounded-full transition-all ${barColor}`}
+                                        style={{ width: `${Math.min(100, Math.max(0, stat.pct))}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Right: Company average interview lead time table */}
+                        <div className="lg:col-span-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-xs font-bold text-[#0F172A]">
+                              ⏱️ 企業別・平均面接調整日数（提出日 → 面接日 / 待機経過）
+                            </div>
+                            <span className="text-[11px] text-[#64748B]">
+                              {uiLang === 'jp'
+                                ? '※平均7日超の企業を赤色アラート表示'
+                                : '※ Cảnh báo đỏ công ty ngâm lịch PV trung bình > 7 ngày'}
+                            </span>
+                          </div>
+                          {declineAndLeadTime.companyLeadTimes.length === 0 ? (
+                            <p className="rounded-lg border border-dashed border-[#E2E8F0] p-3 text-xs text-[#64748B]">
+                              {uiLang === 'jp'
+                                ? '推薦日（proposalDate）が登録された企業データが蓄積されると表示されます。'
+                                : 'Cần dữ liệu ngày tiến cử (proposalDate) để tính tốc độ chờ PV theo doanh nghiệp.'}
+                            </p>
+                          ) : (
+                            <div className="max-h-72 overflow-auto rounded-lg border border-[#E2E8F0]">
+                              <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+                                <thead className="sticky top-0 bg-[#F8FAFC]">
+                                  <tr className="border-b border-[#E2E8F0] text-[10px] font-semibold uppercase text-[#64748B]">
+                                    <th className="px-3 py-2">{uiLang === 'jp' ? '受入企業名' : 'Doanh nghiệp'}</th>
+                                    <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '件数 (待機中)' : 'Số hồ sơ (Đang chờ)'}</th>
+                                    <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '7日超待ち' : 'Chờ ≥7 ngày'}</th>
+                                    <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '平均調整日数' : 'TB ngày chờ PV'}</th>
+                                    <th className="px-3 py-2 text-right">{uiLang === 'jp' ? '判定' : 'Cảnh báo'}</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[#E2E8F0]">
+                                  {declineAndLeadTime.companyLeadTimes.map((item) => (
+                                    <tr
+                                      key={item.companyName}
+                                      className={
+                                        item.isOver7DaysAlert
+                                          ? 'bg-rose-50/70 hover:bg-rose-50'
+                                          : 'hover:bg-[#F8FAFC]'
+                                      }
+                                    >
+                                      <td className="px-3 py-2 font-semibold text-[#0F172A]">
+                                        {item.companyName}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                        {item.sampleCount}{' '}
+                                        {item.stillWaitingCount > 0 ? (
+                                          <span className="text-[10px] text-amber-700">
+                                            ({uiLang === 'jp' ? `待機${item.stillWaitingCount}` : `chờ ${item.stillWaitingCount}`})
+                                          </span>
+                                        ) : null}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-mono font-bold text-rose-700 tabular-nums">
+                                        {item.longWait7PlusCount}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-mono font-bold tabular-nums">
+                                        <span
+                                          className={
+                                            item.isOver7DaysAlert
+                                              ? 'text-rose-700'
+                                              : item.avgLeadDays >= 5
+                                              ? 'text-amber-700'
+                                              : 'text-emerald-700'
+                                          }
+                                        >
+                                          {item.avgLeadDays}日
+                                        </span>
+                                        <span className="ml-1 text-[10px] font-normal text-[#64748B]">
+                                          (max {item.maxLeadDays}日)
+                                        </span>
+                                      </td>
+                                      <td className="px-3 py-2 text-right">
+                                        {item.isOver7DaysAlert ? (
+                                          <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 whitespace-nowrap">
+                                            🚨 平均7日超（対応遅延）
+                                          </span>
+                                        ) : item.avgLeadDays >= 5 ? (
+                                          <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
+                                            🟡 やや遅め
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
+                                            ⚡ 迅速 ({item.avgLeadDays}日)
+                                          </span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
 
                     {/* Facebook Messenger Webhook Panel */}
                     <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
@@ -17371,52 +17790,128 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           }}
           lang={uiLang}
           onNotify={(msg) => showToast(msg)}
+          onCopySuccess={() =>
+            handleRecordEigyoFollowUp(eigyoFollowUpModal.person, '確認メッセージコピー送信')
+          }
           extraHeaderRight={
-            <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[10px] font-semibold">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() =>
-                  setEigyoFollowUpModal((prev) => {
-                    if (!prev || prev.msgLang === 'jp') return prev;
-                    const nextMsg = buildEigyoFollowUpPresetMessage(
-                      prev.person,
-                      prev.activePresetId,
-                      'jp'
-                    );
-                    return { ...prev, msgLang: 'jp', initialText: nextMsg, text: nextMsg };
-                  })
+                  handleRecordEigyoFollowUp(eigyoFollowUpModal.person, '手動で催促済みに登録')
                 }
-                className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                  eigyoFollowUpModal.msgLang === 'jp'
-                    ? 'bg-[#0F172A] text-white'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
               >
-                🇯🇵 日本語
+                ✅ 営業へ催促済みにする
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setEigyoFollowUpModal((prev) => {
-                    if (!prev || prev.msgLang === 'vi') return prev;
-                    const nextMsg = buildEigyoFollowUpPresetMessage(
-                      prev.person,
-                      prev.activePresetId,
-                      'vi'
-                    );
-                    return { ...prev, msgLang: 'vi', initialText: nextMsg, text: nextMsg };
-                  })
-                }
-                className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                  eigyoFollowUpModal.msgLang === 'vi'
-                    ? 'bg-[#0F172A] text-white'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                🇻🇳 Tiếng Việt
-              </button>
+              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[10px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEigyoFollowUpModal((prev) => {
+                      if (!prev || prev.msgLang === 'jp') return prev;
+                      const nextMsg = buildEigyoFollowUpPresetMessage(
+                        prev.person,
+                        prev.activePresetId,
+                        'jp'
+                      );
+                      return { ...prev, msgLang: 'jp', initialText: nextMsg, text: nextMsg };
+                    })
+                  }
+                  className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                    eigyoFollowUpModal.msgLang === 'jp'
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  🇯🇵 日本語
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEigyoFollowUpModal((prev) => {
+                      if (!prev || prev.msgLang === 'vi') return prev;
+                      const nextMsg = buildEigyoFollowUpPresetMessage(
+                        prev.person,
+                        prev.activePresetId,
+                        'vi'
+                      );
+                      return { ...prev, msgLang: 'vi', initialText: nextMsg, text: nextMsg };
+                    })
+                  }
+                  className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                    eigyoFollowUpModal.msgLang === 'vi'
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  🇻🇳 Tiếng Việt
+                </button>
+              </div>
             </div>
           }
+          extraFooter={(() => {
+            const logs = Array.isArray(eigyoFollowUpModal.person.eigyoFollowUps)
+              ? [...eigyoFollowUpModal.person.eigyoFollowUps].reverse()
+              : [];
+            return (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-indigo-950">
+                    📜 過去の営業催促履歴 ({logs.length}回)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleRecordEigyoFollowUp(eigyoFollowUpModal.person, '営業へ催促済み記録')
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700 cursor-pointer"
+                  >
+                    ✅ 営業へ催促済みにする
+                  </button>
+                </div>
+                {logs.length === 0 ? (
+                  <p className="text-[11px] text-[#64748B]">
+                    まだ営業への催促履歴はありません。「📋 この内容をコピー」または「✅ 営業へ催促済みにする」を押すと自動で履歴が記録されます。
+                  </p>
+                ) : (
+                  <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                    {logs.map((item, idx) => (
+                      <div
+                        key={item.id || `${item.date}_${item.time}_${idx}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-3 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono text-[11px] font-bold text-indigo-800">
+                            {item.date} {item.time}
+                          </span>
+                          <span className="mx-1.5 text-[#94A3B8]">·</span>
+                          <span className="font-semibold text-[#0F172A]">{item.company}</span>
+                          {item.note ? (
+                            <span className="ml-1.5 text-[11px] text-[#475569]">（{item.note}）</span>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDeleteEigyoFollowUp(eigyoFollowUpModal.person, {
+                              id: item.id,
+                              date: item.date,
+                              time: item.time,
+                            })
+                          }
+                          title={uiLang === 'jp' ? 'この催促履歴を削除' : 'Xóa dòng nhắc nhở này'}
+                          className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 shrink-0 cursor-pointer"
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         />
       )}
 
@@ -18502,22 +18997,51 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               {jitaiPromptModal.candidateName} ({jitaiPromptModal.targetStatus}) —{' '}
               {t.jitaiModal.subtitle}
             </p>
+            {jitaiPromptModal.waitingDays !== null && jitaiPromptModal.waitingDays !== undefined && (
+              <div
+                className={`mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-semibold ${
+                  jitaiPromptModal.waitingDays >= 7
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-slate-200 bg-[#F8FAFC] text-[#475569]'
+                }`}
+              >
+                ⏱️{' '}
+                {uiLang === 'jp'
+                  ? `提案からの待機日数: ${jitaiPromptModal.waitingDays}日${
+                      jitaiPromptModal.waitingDays >= 7
+                        ? '（7日以上経過のため日程調整長期化を自動選択）'
+                        : ''
+                    }`
+                  : `Thời gian chờ từ lúc tiến cử: ${jitaiPromptModal.waitingDays} ngày${
+                      jitaiPromptModal.waitingDays >= 7
+                        ? ' (≥7 ngày chưa PV — tự động chọn sẵn lý do ngâm lịch)'
+                        : ''
+                    }`}
+              </div>
+            )}
             <div className="mt-3 flex flex-wrap gap-1.5">
-              {t.jitaiModal.quickReasons.map((quickText) => (
-                <button
-                  key={quickText}
-                  type="button"
-                  onClick={() =>
-                    setJitaiPromptModal({
-                      ...jitaiPromptModal,
-                      reason: quickText,
-                    })
-                  }
-                  className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] font-medium text-[#334155] hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
-                >
-                  {quickText}
-                </button>
-              ))}
+              {JITAI_STANDARD_QUICK_REASONS.map((quickText) => {
+                const isSelected = jitaiPromptModal.reason.trim() === quickText;
+                return (
+                  <button
+                    key={quickText}
+                    type="button"
+                    onClick={() =>
+                      setJitaiPromptModal({
+                        ...jitaiPromptModal,
+                        reason: quickText,
+                      })
+                    }
+                    className={`rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                      isSelected
+                        ? 'border-rose-500 bg-rose-100 text-rose-900'
+                        : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700'
+                    }`}
+                  >
+                    {quickText}
+                  </button>
+                );
+              })}
             </div>
             <div className="mt-3 text-xs">
               <label className="mb-1 block font-semibold text-[#0F172A]">

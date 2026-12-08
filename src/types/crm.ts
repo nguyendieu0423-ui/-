@@ -108,12 +108,21 @@ export interface Candidate {
     actionType?: 'sent' | 'proposed';
     date: string;
   }>;
+  eigyoFollowUps?: EigyoFollowUpEntry[];
   savedRirekisho?: SavedRirekishoRecord;
   naiteiAcceptedDate?: string; // YYYY-MM-DD (内定応諾日)
   replyPersonalityInsight?: CandidateReplyInsight;
   movedToWeeklyFollowupId?: string;
   lifecycleTimeline?: LifecycleTimelineEvent[];
   _isSchool?: boolean;
+}
+
+export interface EigyoFollowUpEntry {
+  id?: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:MM
+  company: string;
+  note?: string;
 }
 
 export interface LifecycleTimelineEvent {

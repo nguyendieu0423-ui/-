@@ -992,27 +992,27 @@ export interface FailureReasonTagOption {
 export const FAILURE_REASON_TAGS: FailureReasonTagOption[] = [
   {
     id: 'limited_slots',
-    label: 'Số lượng tuyển có hạn',
-    phraseVi: 'số lượng tuyển dụng đợt này có hạn',
-    phraseJp: '今回の募集枠が限られていること',
+    label: '採用枠の都合（人数制限）',
+    phraseVi: 'số lượng tuyển đợt này có hạn',
+    phraseJp: '採用枠に限りがあったこと',
   },
   {
     id: 'prioritize_experience',
-    label: 'Ưu tiên ứng viên có kinh nghiệm',
-    phraseVi: 'đợt này công ty ưu tiên ứng viên có thêm kinh nghiệm thực tế',
-    phraseJp: '今回は実務経験をお持ちの方を優先して選考したこと',
+    label: '実務経験者優先',
+    phraseVi: 'công ty ưu tiên ứng viên có kinh nghiệm thực tế',
+    phraseJp: '即戦力となる経験者優先の採用となったこと',
   },
   {
     id: 'higher_japanese',
-    label: 'Yêu cầu tiếng Nhật cao hơn',
-    phraseVi: 'vị trí đợt này công ty yêu cầu trình độ tiếng Nhật cao hơn một chút',
-    phraseJp: '今回は業務上より高い日本語レベルが求められたこと',
+    label: '日本語レベルの基準',
+    phraseVi: 'yêu cầu trình độ tiếng Nhật đợt này cao hơn một chút',
+    phraseJp: '業務上求められる日本語レベルの基準との兼ね合い',
   },
   {
     id: 'pause_nationality',
-    label: 'Tạm ngưng tuyển quốc tịch này',
-    phraseVi: 'đợt này công ty đang tạm ngưng nhận hồ sơ theo quốc tịch hiện tại',
-    phraseJp: '社内の受入体制の都合により今回は該当国籍の採用を一時見合わせていること',
+    label: '国籍枠の一時停止',
+    phraseVi: 'công ty tạm ngưng nhận thêm quốc tịch này trong đợt này',
+    phraseJp: '先方の国籍バランス・受け入れ枠の都合',
   },
 ];
 
@@ -1082,15 +1082,14 @@ export function buildFailureNoticeMessage(params: {
   // Japanese ('jp')
   const reasonClauseJp =
     activeTags.length > 0
-      ? `${activeTags.map((t) => t.phraseJp).join('、および')}により`
-      : '今回は会社の募集条件との兼ね合いにより';
+      ? `今回は${activeTags.map((t) => t.phraseJp).join('や、')}もあり、`
+      : '今回は会社の募集条件との兼ね合いにより、';
 
   if (stage === 'document') {
-    return `${displayName}さん、こんにちは。先日ご応募いただいた「${proposedCompany}」の書類選考の結果が出ましたのでご連絡いたします。慎重に選考を行いましたが、${reasonClauseJp}、残念ながら見送りとなりました。せっかくご応募いただいたのにご希望に添えず申し訳ございません。ただ、履歴書はすでに作成済みですので、引き続きご希望の「${desiredIndustry}（${desiredArea}周辺）」で条件に合う別求人を探してすぐにご紹介いたしますね。引き続き転職活動は継続されますでしょうか？`;
+    return `${displayName}さん、こんにちは。先日ご応募いただいた「${proposedCompany}」の書類選考の結果が出ましたのでご連絡いたします。慎重に選考を行いましたが、${reasonClauseJp}残念ながら見送りとなりました。せっかくご応募いただいたのにご希望に添えず申し訳ございません。ただ、履歴書はすでに作成済みですので、引き続きご希望の「${desiredIndustry}（${desiredArea}周辺）」で条件に合う別求人を探してすぐにご紹介いたしますね。引き続き転職活動は継続されますでしょうか？`;
   }
 
-  const interviewReasonInsertJp =
-    activeTags.length > 0 ? `${reasonClauseJp}、` : '';
+  const interviewReasonInsertJp = activeTags.length > 0 ? reasonClauseJp : '';
   return `${displayName}さん、こんにちは。先日は「${proposedCompany}」の面接にご参加いただきありがとうございました。企業より選考結果のご連絡があり、${interviewReasonInsertJp}誠に残念ながら今回はご縁につながらない結果となりました。お時間をいただいたにもかかわらず残念なお知らせとなり申し訳ございません。ただ、今回の面接で${displayName}さんの強みやご希望もより明確になりましたので、引き続きご希望の「${desiredIndustry}（${desiredArea}周辺）」でより合う求人をご案内できればと思っております。よろしければすぐ別の求人をお送りしましょうか？`;
 }
 

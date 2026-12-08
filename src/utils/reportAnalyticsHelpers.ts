@@ -17,7 +17,15 @@ import {
   normalizeCompanyMatchKey,
   normalizePersonNameKey,
 } from './nyukanHelpers';
-import { splitDesiredIndustriesSafely } from './crmHelpers';
+import {
+  extractDeclineReason,
+  getEffectiveProposedCompany,
+  splitDesiredIndustriesSafely,
+} from './crmHelpers';
+import {
+  PROPOSED_FAILED_STATUSES,
+  PROPOSED_JITAI_STATUSES,
+} from '../data/seedData';
 
 export type TrendVelocityTag = 'hot_surge' | 'rising' | 'steady' | 'cooling';
 
@@ -780,4 +788,320 @@ export function buildThreePillarSummaryLines(params: {
         `  - ${c.companyName}: Nghỉ ${c.resignationCount} / Đang shien ${c.activeSupportedCount} (Tỉ lệ ${c.turnoverRatePct}% · Nghỉ sớm <6T: ${c.earlyTurnoverCount})`
     ),
   ];
+}
+
+export type DeclineReasonCategoryKey =
+  | 'interview_delay_long'
+  | 'other_company_speed'
+  | 'condition_mismatch'
+  | 'no_response_personal'
+  | 'failed_screening'
+  | 'other';
+
+export interface DeclineReasonStatItem {
+  key: DeclineReasonCategoryKey;
+  labelJa: string;
+  labelVi: string;
+  count: number;
+  pct: number;
+  tone: 'rose' | 'amber' | 'sky' | 'slate' | 'violet';
+}
+
+export interface CompanyInterviewLeadTimeItem {
+  companyName: string;
+  sampleCount: number;
+  interviewedCount: number;
+  stillWaitingCount: number;
+  longWait7PlusCount: number;
+  avgLeadDays: number;
+  maxLeadDays: number;
+  isOver7DaysAlert: boolean;
+}
+
+export interface DeclineAndLeadTimeAnalytics {
+  totalDeclineCases: number;
+  longInterviewDelayCases: number;
+  longInterviewDelayRatePct: number;
+  reasonStats: DeclineReasonStatItem[];
+  overallAvgLeadDays: number;
+  totalLeadTimeSamples: number;
+  alertOver7DaysCompaniesCount: number;
+  companyLeadTimes: CompanyInterviewLeadTimeItem[];
+}
+
+function diffYmdDaysNonNegative(fromYmd: string, toYmd: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) {
+    return null;
+  }
+  const [fy, fm, fd] = fromYmd.split('-').map(Number);
+  const [ty, tm, td] = toYmd.split('-').map(Number);
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  const days = Math.floor((toUtc - fromUtc) / 86400000);
+  return days >= 0 ? days : null;
+}
+
+export function evaluateDeclineAndLeadTimeAnalytics(params: {
+  candidates: Candidate[];
+  todayYmd?: string;
+}): DeclineAndLeadTimeAnalytics {
+  const { candidates, todayYmd = getJstTodayYmd() } = params;
+
+  const reasonCounts: Record<DeclineReasonCategoryKey, number> = {
+    interview_delay_long: 0,
+    other_company_speed: 0,
+    condition_mismatch: 0,
+    no_response_personal: 0,
+    failed_screening: 0,
+    other: 0,
+  };
+
+  let totalDeclineCases = 0;
+
+  interface LeadBucket {
+    displayName: string;
+    totalDays: number;
+    sampleCount: number;
+    interviewedCount: number;
+    stillWaitingCount: number;
+    longWait7PlusCount: number;
+    maxLeadDays: number;
+  }
+
+  const leadBuckets = new Map<string, LeadBucket>();
+
+  const ensureLeadBucket = (rawCompany: string): LeadBucket | null => {
+    const normalizedDisplay = normalizeCompanyName(rawCompany);
+    if (!normalizedDisplay || normalizedDisplay.includes('フリー人材')) return null;
+    const key = normalizeCompanyMatchKey(normalizedDisplay) || normalizedDisplay.toLowerCase();
+    const existing = leadBuckets.get(key);
+    if (existing) {
+      if (normalizedDisplay.length > existing.displayName.length) {
+        existing.displayName = normalizedDisplay;
+      }
+      return existing;
+    }
+    const created: LeadBucket = {
+      displayName: normalizedDisplay,
+      totalDays: 0,
+      sampleCount: 0,
+      interviewedCount: 0,
+      stillWaitingCount: 0,
+      longWait7PlusCount: 0,
+      maxLeadDays: 0,
+    };
+    leadBuckets.set(key, created);
+    return created;
+  };
+
+  let overallTotalLeadDays = 0;
+  let totalLeadTimeSamples = 0;
+
+  for (const c of candidates) {
+    const st = String(c.progressStatus || '').trim();
+    const rawReason = (extractDeclineReason(c) || c.declineReason || '').trim();
+    const isDeclineOrFailed =
+      PROPOSED_JITAI_STATUSES.includes(st) ||
+      PROPOSED_FAILED_STATUSES.includes(st) ||
+      Boolean(rawReason);
+
+    const proposalYmd =
+      normalizeFlexibleDateToYmd(c.proposalDate) ||
+      (Array.isArray(c.proposalHistory) && c.proposalHistory.length > 0
+        ? normalizeFlexibleDateToYmd(c.proposalHistory[c.proposalHistory.length - 1]?.date)
+        : '');
+    const interviewYmd = normalizeFlexibleDateToYmd(c.interviewDate);
+
+    // 1. Decline / Failure Reason Classification
+    if (isDeclineOrFailed) {
+      totalDeclineCases += 1;
+      const endRefYmd =
+        normalizeFlexibleDateToYmd(c.lastContactDate) ||
+        normalizeFlexibleDateToYmd(c.updatedAt?.slice(0, 10)) ||
+        todayYmd;
+      const waitDaysBeforeEnd = proposalYmd
+        ? diffYmdDaysNonNegative(proposalYmd, endRefYmd)
+        : null;
+      const isGenericOrEmptyReason =
+        !rawReason ||
+        rawReason === st ||
+        ['辞退・終了', '選考中辞退', '他社内定・支援終了', '不合格'].includes(rawReason);
+
+      if (
+        /面接日程調整の長期化|営業・企業対応遅れ|日程調整.*長期|対応遅|待たせ|返答待ち|ngâm|chờ.*lịch.*lâu/i.test(
+          rawReason
+        )
+      ) {
+        reasonCounts.interview_delay_long += 1;
+      } else if (
+        isGenericOrEmptyReason &&
+        !interviewYmd &&
+        waitDaysBeforeEnd !== null &&
+        waitDaysBeforeEnd >= 7
+      ) {
+        reasonCounts.interview_delay_long += 1;
+      } else if (
+        /他社内定|他社決定|スピード負け|別案件|他社/i.test(rawReason) ||
+        st === '他社内定・支援終了'
+      ) {
+        reasonCounts.other_company_speed += 1;
+      } else if (
+        /条件|給与|給料|エリア|勤務|待遇|シフト|夜勤|距離|commute|salary/i.test(rawReason)
+      ) {
+        reasonCounts.condition_mismatch += 1;
+      } else if (
+        /連絡不通|音信不通|自己都合|家庭|帰国|個人/i.test(rawReason) ||
+        st === '辞退・終了（連絡不通）'
+      ) {
+        reasonCounts.no_response_personal += 1;
+      } else if (
+        PROPOSED_FAILED_STATUSES.includes(st) ||
+        /不合格|見送り|書類選考/i.test(rawReason)
+      ) {
+        reasonCounts.failed_screening += 1;
+      } else {
+        reasonCounts.other += 1;
+      }
+    }
+
+    // 2. Per-Company Interview Scheduling Lead Time
+    const rawComp = getEffectiveProposedCompany(c);
+    if (!rawComp || !proposalYmd) continue;
+
+    let leadDays: number | null = null;
+    let isInterviewed = false;
+    let isWaiting = false;
+
+    if (interviewYmd) {
+      leadDays = diffYmdDaysNonNegative(proposalYmd, interviewYmd);
+      if (leadDays !== null) {
+        isInterviewed = true;
+      }
+    } else if (['企業提案中', '書類選考中', '面接調整中'].includes(st)) {
+      leadDays = diffYmdDaysNonNegative(proposalYmd, todayYmd);
+      if (leadDays !== null) {
+        isWaiting = true;
+      }
+    } else if (PROPOSED_JITAI_STATUSES.includes(st) || PROPOSED_FAILED_STATUSES.includes(st)) {
+      const endRefYmd =
+        normalizeFlexibleDateToYmd(c.lastContactDate) ||
+        normalizeFlexibleDateToYmd(c.updatedAt?.slice(0, 10)) ||
+        todayYmd;
+      leadDays = diffYmdDaysNonNegative(proposalYmd, endRefYmd);
+    }
+
+    if (leadDays === null || leadDays < 0 || leadDays > 180) continue;
+
+    const bucket = ensureLeadBucket(rawComp);
+    if (!bucket) continue;
+
+    bucket.sampleCount += 1;
+    bucket.totalDays += leadDays;
+    if (isInterviewed) bucket.interviewedCount += 1;
+    if (isWaiting) bucket.stillWaitingCount += 1;
+    if (leadDays >= 7) bucket.longWait7PlusCount += 1;
+    if (leadDays > bucket.maxLeadDays) bucket.maxLeadDays = leadDays;
+
+    overallTotalLeadDays += leadDays;
+    totalLeadTimeSamples += 1;
+  }
+
+  const pct = (n: number) =>
+    totalDeclineCases > 0 ? Math.round((n / totalDeclineCases) * 100) : 0;
+
+  const reasonStats: DeclineReasonStatItem[] = [
+    {
+      key: 'interview_delay_long',
+      labelJa: '⏳ 面接日程調整の長期化（7日以上・対応遅れ）',
+      labelVi: '⏳ Chờ sắp lịch PV quá lâu (≥7 ngày / phản hồi chậm)',
+      count: reasonCounts.interview_delay_long,
+      pct: pct(reasonCounts.interview_delay_long),
+      tone: 'rose',
+    },
+    {
+      key: 'other_company_speed',
+      labelJa: '🏢 他社内定・他社決定（スピード負け）',
+      labelVi: '🏢 Đậu công ty khác / Chốt đơn khác nhanh hơn',
+      count: reasonCounts.other_company_speed,
+      pct: pct(reasonCounts.other_company_speed),
+      tone: 'amber',
+    },
+    {
+      key: 'condition_mismatch',
+      labelJa: '💴 条件・給与・エリア不一致',
+      labelVi: '💴 Không hợp điều kiện lương / khu vực / ca làm',
+      count: reasonCounts.condition_mismatch,
+      pct: pct(reasonCounts.condition_mismatch),
+      tone: 'sky',
+    },
+    {
+      key: 'no_response_personal',
+      labelJa: '📵 連絡不通・自己都合',
+      labelVi: '📵 Mất liên lạc / Lý do cá nhân & gia đình',
+      count: reasonCounts.no_response_personal,
+      pct: pct(reasonCounts.no_response_personal),
+      tone: 'slate',
+    },
+    {
+      key: 'failed_screening',
+      labelJa: '❌ 書類・面接不合格',
+      labelVi: '❌ Trượt xét duyệt hồ sơ / phỏng vấn',
+      count: reasonCounts.failed_screening,
+      pct: pct(reasonCounts.failed_screening),
+      tone: 'violet',
+    },
+    {
+      key: 'other',
+      labelJa: '📋 その他',
+      labelVi: '📋 Lý do khác',
+      count: reasonCounts.other,
+      pct: pct(reasonCounts.other),
+      tone: 'slate',
+    },
+  ];
+
+  const companyLeadTimes: CompanyInterviewLeadTimeItem[] = [];
+  leadBuckets.forEach((b) => {
+    if (b.sampleCount === 0) return;
+    const avgLeadDays = Math.round((b.totalDays / b.sampleCount) * 10) / 10;
+    companyLeadTimes.push({
+      companyName: b.displayName,
+      sampleCount: b.sampleCount,
+      interviewedCount: b.interviewedCount,
+      stillWaitingCount: b.stillWaitingCount,
+      longWait7PlusCount: b.longWait7PlusCount,
+      avgLeadDays,
+      maxLeadDays: b.maxLeadDays,
+      isOver7DaysAlert: avgLeadDays > 7,
+    });
+  });
+
+  companyLeadTimes.sort((a, b) => {
+    if (b.avgLeadDays !== a.avgLeadDays) return b.avgLeadDays - a.avgLeadDays;
+    if (b.longWait7PlusCount !== a.longWait7PlusCount) {
+      return b.longWait7PlusCount - a.longWait7PlusCount;
+    }
+    return b.sampleCount - a.sampleCount;
+  });
+
+  const longInterviewDelayCases = reasonCounts.interview_delay_long;
+  const longInterviewDelayRatePct = pct(longInterviewDelayCases);
+  const overallAvgLeadDays =
+    totalLeadTimeSamples > 0
+      ? Math.round((overallTotalLeadDays / totalLeadTimeSamples) * 10) / 10
+      : 0;
+  const alertOver7DaysCompaniesCount = companyLeadTimes.filter(
+    (item) => item.isOver7DaysAlert
+  ).length;
+
+  return {
+    totalDeclineCases,
+    longInterviewDelayCases,
+    longInterviewDelayRatePct,
+    reasonStats,
+    overallAvgLeadDays,
+    totalLeadTimeSamples,
+    alertOver7DaysCompaniesCount,
+    companyLeadTimes,
+  };
 }

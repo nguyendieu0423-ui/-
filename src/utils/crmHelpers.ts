@@ -1370,6 +1370,17 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
     declineReason: pickStr(primary.declineReason, secondary.declineReason),
     memo: mergeUniqueText(primary.memo, secondary.memo),
     proposalHistory: Array.from(mergedHistoryMap.values()),
+    eigyoFollowUps: [
+      ...(secondary.eigyoFollowUps || []),
+      ...(primary.eigyoFollowUps || []),
+    ].filter(
+      (entry, idx, arr) =>
+        arr.findIndex(
+          (o) =>
+            (entry.id && o.id && entry.id === o.id) ||
+            (o.date === entry.date && o.time === entry.time && o.company === entry.company)
+        ) === idx
+    ),
     nationalityManuallyEdited: Boolean(
       primary.nationalityManuallyEdited || secondary.nationalityManuallyEdited
     ),
@@ -1784,6 +1795,52 @@ export const getEigyoProposalFollowUpDays = (
   return diffDays > 3 ? diffDays : 0;
 };
 
+export const JITAI_LONG_INTERVIEW_DELAY_REASON =
+  '⏳ 面接日程調整の長期化（営業・企業対応遅れ）';
+
+export const JITAI_STANDARD_QUICK_REASONS = [
+  '⏳ 面接日程調整の長期化（営業・企業対応遅れ）',
+  '🏢 他社内定・他社決定（スピード負け）',
+  '💴 条件・給与・エリア不一致',
+  '📵 連絡不通・自己都合',
+] as const;
+
+export const getProposedWaitingDays = (
+  person: Partial<Candidate> = {},
+  todayIsoOverride?: string
+): number | null => {
+  const jstIso =
+    todayIsoOverride ||
+    new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  const todayTs = parseFlexibleDateToTimestamp(jstIso, 2026);
+  if (!todayTs) return null;
+
+  let refDate = String(person.proposalDate || '').trim();
+  if (!refDate && Array.isArray(person.proposalHistory) && person.proposalHistory.length > 0) {
+    const proposedEntries = person.proposalHistory.filter((h) => h.date);
+    if (proposedEntries.length > 0) {
+      refDate = String(proposedEntries[proposedEntries.length - 1].date || '').trim();
+    }
+  }
+  if (!refDate) return null;
+
+  const refTs = parseFlexibleDateToTimestamp(refDate, 2026);
+  if (!refTs) return null;
+  const diffDays = Math.floor((todayTs - refTs) / 86400000);
+  return diffDays >= 0 ? diffDays : 0;
+};
+
+export const isCandidateWaitingForEigyoFollowUp = (
+  person: Partial<Candidate> = {},
+  todayIsoOverride?: string
+): boolean => {
+  const st = String(person.progressStatus || '').trim();
+  if (!['企業提案中', '書類選考中', '面接調整中'].includes(st)) return false;
+  if (String(person.interviewDate || '').trim()) return false;
+  const waitingDays = getProposedWaitingDays(person, todayIsoOverride);
+  return waitingDays !== null && waitingDays > 5;
+};
+
 export const buildEigyoFollowUpCopyText = (
   person: Partial<Candidate> = {},
   lang: 'vi' | 'jp' = 'jp'
@@ -2151,6 +2208,18 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
     declineReason,
     memo,
     proposalHistory,
+    eigyoFollowUps: Array.isArray(raw.eigyoFollowUps)
+      ? raw.eigyoFollowUps
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+          .map((x) => ({
+            id: cleanLegacyStr(x.id) || undefined,
+            date: cleanLegacyStr(x.date),
+            time: cleanLegacyStr(x.time),
+            company: cleanLegacyStr(x.company),
+            note: cleanLegacyStr(x.note) || undefined,
+          }))
+          .filter((x) => Boolean(x.date || x.company))
+      : undefined,
     nationalityManuallyEdited: Boolean(
       raw.nationalityManuallyEdited ?? raw.nationality_manually_edited
     ),

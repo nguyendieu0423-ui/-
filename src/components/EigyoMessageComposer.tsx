@@ -33,6 +33,7 @@ interface EigyoMessageComposerProps {
   lang?: 'vi' | 'jp';
   rows?: number;
   onNotify?: (message: string, type?: 'success' | 'error' | 'info') => void;
+  onCopySuccess?: () => void;
   extraHeaderRight?: React.ReactNode;
 }
 
@@ -51,6 +52,7 @@ export const EigyoMessageComposer: React.FC<EigyoMessageComposerProps> = ({
   lang = 'vi',
   rows = 6,
   onNotify,
+  onCopySuccess,
   extraHeaderRight,
 }) => {
   const isJp = lang === 'jp';
@@ -77,6 +79,7 @@ export const EigyoMessageComposer: React.FC<EigyoMessageComposerProps> = ({
     const ok = await copyTextSafely(value);
     if (ok) {
       setJustCopied(true);
+      onCopySuccess?.();
       onNotify?.(
         isJp
           ? '📋 営業共有メッセージをコピーしました！'
@@ -316,7 +319,9 @@ interface EigyoMessagePreviewModalProps {
   metadata?: EigyoRewriteMetadata;
   lang?: 'vi' | 'jp';
   onNotify?: (message: string, type?: 'success' | 'error' | 'info') => void;
+  onCopySuccess?: () => void;
   extraHeaderRight?: React.ReactNode;
+  extraFooter?: React.ReactNode;
 }
 
 export const EigyoMessagePreviewModal: React.FC<EigyoMessagePreviewModalProps> = ({
@@ -325,6 +330,7 @@ export const EigyoMessagePreviewModal: React.FC<EigyoMessagePreviewModalProps> =
   modalTitle,
   modalSubtitle,
   extraHeaderRight,
+  extraFooter,
   ...composerProps
 }) => {
   if (!isOpen) return null;
@@ -349,12 +355,13 @@ export const EigyoMessagePreviewModal: React.FC<EigyoMessagePreviewModalProps> =
           </button>
         </div>
 
-        <div className="p-4 sm:p-5">
+        <div className="space-y-3 p-4 sm:p-5">
           <EigyoMessageComposer
             {...composerProps}
             extraHeaderRight={extraHeaderRight}
             rows={7}
           />
+          {extraFooter}
         </div>
       </div>
     </div>

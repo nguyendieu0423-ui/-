@@ -214,9 +214,7 @@ export const FailureNoticeModal: React.FC<FailureNoticeModalProps> = ({
           {/* Optional Quick Reason Chips */}
           <div>
             <div className="mb-1.5 text-[11px] font-bold text-[#475569]">
-              {uiLang === 'jp'
-                ? '理由タグ（任意・クリックで文面に自然な表現を挿入）'
-                : 'Tag lý do nhanh (tùy chọn — bấm để lồng khéo léo vào tin nhắn)'}
+              理由タグ（任意・クリックで文面に自然な表現を挿入）
             </div>
             <div className="flex flex-wrap gap-1.5">
               {FAILURE_REASON_TAGS.map((tag) => {
