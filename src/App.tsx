@@ -12,6 +12,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   Link2,
@@ -43,6 +44,7 @@ import { NyukanPaperworkModal } from './components/NyukanPaperworkModal';
 import { EigyoMessagePreviewModal } from './components/EigyoMessageComposer';
 import { EigyoProposalModal } from './components/EigyoProposalModal';
 import { FailureNoticeModal } from './components/FailureNoticeModal';
+import { CandidateExcelImportModal } from './components/CandidateExcelImportModal';
 import { MonthlyKpiPanel } from './components/MonthlyKpiPanel';
 import {
   IndustryMomComparisonChart,
@@ -284,6 +286,12 @@ import {
   type BackupRestoreMode,
   type PreparedBackupRestoreData,
 } from './utils/backupRestoreHelpers';
+import {
+  applyExcelImportRows,
+  parseExcelOrCsvFileToWorkbookPreview,
+  type ParsedExcelCandidateRow,
+  type ParsedExcelWorkbookPreview,
+} from './utils/excelCandidateImportHelpers';
 
 const MESSENGER_WEBHOOK_URL = 'https://fb-crm.ai.studio/api/webhooks/messenger';
 const FB_PAGE_LINK_STORAGE_KEY = 'tokutei_fb_page_link_v1';
@@ -1368,8 +1376,11 @@ export default function App() {
   const [pendingBackupRestore, setPendingBackupRestore] =
     useState<PreparedBackupRestoreData | null>(null);
   const [isApplyingBackupRestore, setIsApplyingBackupRestore] = useState(false);
+  const [candidateExcelPreview, setCandidateExcelPreview] =
+    useState<ParsedExcelWorkbookPreview | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const candidateExcelInputRef = useRef<HTMLInputElement | null>(null);
   const kyujinFileInputRef = useRef<HTMLInputElement | null>(null);
   const rirekishoFileInputRef = useRef<HTMLInputElement | null>(null);
   const rirekishoPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -5107,6 +5118,54 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     } finally {
       e.target.value = '';
     }
+  };
+
+  const handleCandidateExcelFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const preview = await parseExcelOrCsvFileToWorkbookPreview(file);
+      if (!preview.sheets || preview.sheets.length === 0) {
+        showToast(
+          uiLang === 'jp'
+            ? '⚠️ Excel/CSV内に読み込める求職者データが見つかりません'
+            : '⚠️ Không tìm thấy dữ liệu ứng viên hợp lệ trong file Excel/CSV'
+        );
+        return;
+      }
+      setCandidateExcelPreview(preview);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Excel読み込みエラー';
+      showToast(`⚠️ Excel読込エラー: ${msg}`);
+    }
+  };
+
+  const handleConfirmCandidateExcelImport = async (selectedRows: ParsedExcelCandidateRow[]) => {
+    if (!selectedRows || selectedRows.length === 0) return;
+    const res = applyExcelImportRows({
+      selectedRows,
+      existingCandidates: candidates,
+      existingSchoolStudents: schoolStudents,
+    });
+
+    setCandidates(res.nextCandidates);
+    setSchoolStudents(res.nextSchoolStudents);
+    void persistCandidatesWithIdbFallback(STORAGE_KEYS.CANDIDATES, res.nextCandidates);
+    void persistCandidatesWithIdbFallback(STORAGE_KEYS.SCHOOL_STUDENTS, res.nextSchoolStudents);
+    requestImmediateServerSave();
+    setCandidateExcelPreview(null);
+
+    const totalAdded = res.addedRegularCount + res.addedSchoolCount;
+    showToast(
+      uiLang === 'jp'
+        ? `✅ Excel取込完了：新規 ${totalAdded}件${
+            res.addedSchoolCount > 0 ? `（うち日本語学校 ${res.addedSchoolCount}件）` : ''
+          }・重複統合 ${res.mergedCount}件・スキップ ${res.skippedCount}件`
+        : `✅ Import Excel thành công: Mới ${totalAdded} hồ sơ${
+            res.addedSchoolCount > 0 ? ` (${res.addedSchoolCount} trường Nhật ngữ)` : ''
+          }, Gộp trùng ${res.mergedCount}, Bỏ qua ${res.skippedCount}`
+    );
   };
 
   const handleConfirmBackupRestore = async (mode: BackupRestoreMode) => {
@@ -10450,6 +10509,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         className="hidden"
       />
       <input
+        ref={candidateExcelInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        onChange={handleCandidateExcelFileSelect}
+        className="hidden"
+      />
+      <input
         ref={kyujinFileInputRef}
         type="file"
         multiple
@@ -11064,6 +11130,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       className="rounded-md border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:border-[#CBD5E1] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {t.fbChatRegister}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => candidateExcelInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+                      title={
+                        uiLang === 'jp'
+                          ? 'Googleフォーム回答等のExcel(.xlsx/.csv)からRC担当フィルタ・重複チェック付きで一括取込'
+                          : 'Import hàng loạt từ file Excel/CSV Google Form (tự lọc RC担当 & gộp trùng lặp)'
+                      }
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                      {uiLang === 'jp' ? 'Excel/CSV読込' : 'Import Excel'}
                     </button>
 
                     <button
@@ -19591,6 +19671,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           uiLang={uiLang}
           onClose={() => setFailureNoticeModal(null)}
           onCopied={() => showToast('✅ 不合格連絡文をコピーしました')}
+        />
+      )}
+
+      {/* CANDIDATE EXCEL / GOOGLE FORM IMPORT PREVIEW MODAL */}
+      {candidateExcelPreview && (
+        <CandidateExcelImportModal
+          isOpen={Boolean(candidateExcelPreview)}
+          preview={candidateExcelPreview}
+          existingPeople={allPeopleCombined}
+          uiLang={uiLang}
+          onClose={() => setCandidateExcelPreview(null)}
+          onConfirmImport={handleConfirmCandidateExcelImport}
         />
       )}
 
