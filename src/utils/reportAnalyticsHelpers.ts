@@ -18,6 +18,7 @@ import {
   normalizePersonNameKey,
 } from './nyukanHelpers';
 import {
+  extractConfirmedResidencePrefecture,
   extractDeclineReason,
   getEffectiveProposedCompany,
   splitDesiredIndustriesSafely,
@@ -1105,3 +1106,150 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
     companyLeadTimes,
   };
 }
+
+export interface ResidencePrefectureStat {
+  prefecture: string;
+  count: number;
+  pct: number;
+  isUnconfirmed?: boolean;
+}
+
+export interface DesiredPrefectureStat {
+  prefecture: string;
+  count: number;
+  pct: number;
+}
+
+export interface RegionalMigrationFlowItem {
+  fromPrefecture: string;
+  toPrefecture: string;
+  count: number;
+}
+
+export interface ResidenceAreaMarketAnalysis {
+  totalCandidates: number;
+  confirmedResidenceCount: number;
+  unconfirmedResidenceCount: number;
+  samePrefectureCount: number;
+  crossPrefectureCount: number;
+  residenceDistribution: ResidencePrefectureStat[];
+  desiredWorkplaceRanking: DesiredPrefectureStat[];
+  topMigrationFlows: RegionalMigrationFlowItem[];
+}
+
+const PREF_EXTRACT_LIST = [
+  '北海道',
+  '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県',
+  '茨城県', '栃木県', '群馬県', '埼玉県', '千葉県', '東京都', '神奈川県',
+  '新潟県', '富山県', '石川県', '福井県', '山梨県', '長野県', '岐阜県', '静岡県', '愛知県',
+  '三重県', '滋賀県', '京都府', '大阪府', '兵庫県', '奈良県', '和歌山県',
+  '鳥取県', '島根県', '岡山県', '広島県', '山口県',
+  '徳島県', '香川県', '愛媛県', '高知県',
+  '福岡県', '佐賀県', '長崎県', '熊本県', '大分県', '宮崎県', '鹿児島県', '沖縄県',
+] as const;
+
+const PREF_SHORT_EXTRACT: Array<[string, string]> = PREF_EXTRACT_LIST.map((p) => [
+  p.replace(/[都道府県]$/, ''),
+  p,
+]);
+
+function extractDesiredPrefecturesList(desiredArea?: string): string[] {
+  const s = String(desiredArea || '').trim();
+  if (!s) return [];
+  const found: string[] = [];
+  for (const [shortName, fullPref] of PREF_SHORT_EXTRACT) {
+    if (s.includes(fullPref) || s.includes(shortName)) {
+      found.push(fullPref);
+    }
+  }
+  return Array.from(new Set(found));
+}
+
+export function evaluateResidenceAreaMarketAnalysis(
+  candidates: Candidate[]
+): ResidenceAreaMarketAnalysis {
+  const totalCandidates = candidates.length;
+  const resCounts = new Map<string, number>();
+  const desCounts = new Map<string, number>();
+  const flowCounts = new Map<string, number>();
+
+  let confirmedResidenceCount = 0;
+  let unconfirmedResidenceCount = 0;
+  let samePrefectureCount = 0;
+  let crossPrefectureCount = 0;
+
+  for (const c of candidates) {
+    // STRICT RULE: confirmed current residence must be extracted ONLY from candidate.address (never desiredArea)
+    const confirmedRes = extractConfirmedResidencePrefecture(c.address);
+    if (confirmedRes) {
+      confirmedResidenceCount += 1;
+      resCounts.set(confirmedRes, (resCounts.get(confirmedRes) || 0) + 1);
+    } else {
+      unconfirmedResidenceCount += 1;
+    }
+
+    const desiredPrefs = extractDesiredPrefecturesList(c.desiredArea);
+    if (desiredPrefs.length > 0) {
+      for (const dp of desiredPrefs) {
+        desCounts.set(dp, (desCounts.get(dp) || 0) + 1);
+      }
+      if (confirmedRes) {
+        if (desiredPrefs.includes(confirmedRes)) {
+          samePrefectureCount += 1;
+        } else {
+          crossPrefectureCount += 1;
+          for (const dp of desiredPrefs) {
+            const flowKey = `${confirmedRes}→${dp}`;
+            flowCounts.set(flowKey, (flowCounts.get(flowKey) || 0) + 1);
+          }
+        }
+      }
+    }
+  }
+
+  const safeTotal = totalCandidates || 1;
+  const residenceDistribution: ResidencePrefectureStat[] = Array.from(resCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([prefecture, count]) => ({
+      prefecture,
+      count,
+      pct: Math.round((count / safeTotal) * 100),
+    }));
+
+  if (unconfirmedResidenceCount > 0) {
+    residenceDistribution.push({
+      prefecture: '❓ 現在地未確認（未記入）',
+      count: unconfirmedResidenceCount,
+      pct: Math.round((unconfirmedResidenceCount / safeTotal) * 100),
+      isUnconfirmed: true,
+    });
+  }
+
+  const desiredWorkplaceRanking: DesiredPrefectureStat[] = Array.from(desCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([prefecture, count]) => ({
+      prefecture,
+      count,
+      pct: Math.round((count / safeTotal) * 100),
+    }));
+
+  const topMigrationFlows: RegionalMigrationFlowItem[] = Array.from(flowCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([key, count]) => {
+      const [fromPrefecture, toPrefecture] = key.split('→');
+      return { fromPrefecture, toPrefecture, count };
+    });
+
+  return {
+    totalCandidates,
+    confirmedResidenceCount,
+    unconfirmedResidenceCount,
+    samePrefectureCount,
+    crossPrefectureCount,
+    residenceDistribution,
+    desiredWorkplaceRanking,
+    topMigrationFlows,
+  };
+}
+

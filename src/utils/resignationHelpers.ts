@@ -797,6 +797,14 @@ export type NyukanEigyoPresetId =
   | 'nyukan_change'
   | 'nyukan_urgent';
 
+export function abbreviateCompanyKabushiki(name = ''): string {
+  return String(name || '')
+    .replace(/\s*株式会社\s*/g, '（株）')
+    .replace(/\s*\(株\)\s*/g, '（株）')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function buildEigyoResignationShareMessage(params: {
   companyName?: string;
   peopleNames: string[];
@@ -806,17 +814,27 @@ export function buildEigyoResignationShareMessage(params: {
   extraNotes?: string;
   isUrgent?: boolean;
 }): string {
-  const comp = String(params.companyName || '').trim() || '貴社';
+  const comp = abbreviateCompanyKabushiki(String(params.companyName || '').trim()) || '貴社';
   const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
   const rawForm = String(params.formTypeLabel || '').trim();
   const isChange =
     Boolean(params.isChangeNotice) || /3-1-1|変更|1-6|就業場所/.test(rawForm);
+
+  const normResigYmd = normalizeFlexibleDateToYmd(params.resignationDate || '');
+  const deadlineYmd = normResigYmd ? addDaysToYmd(normResigYmd, 14) : '';
+  const dateLines = normResigYmd
+    ? [
+        `・${isChange ? '変更年月日' : '退職日'}：${normResigYmd}`,
+        `・入管提出期限：${deadlineYmd}（2週間以内）`,
+      ]
+    : ['・入管提出期限：退職日／変更日から2週間以内'];
 
   const urgentLines = params.isUrgent
     ? ['※提出期限が迫っておりますため、恐れ入りますがお早めにご対応いただけますと幸いです。']
     : [];
 
   const steps = [
+    ...dateLines,
     '①こちらの書類を先方へ共有',
     '②ご担当者・署名・署名日をご記入',
     '③所管の入管へ2週間以内に提出',
@@ -855,18 +873,28 @@ export function buildNyukanEigyoPresetMessage(
   params: {
     companyName?: string;
     peopleNames: string[];
+    resignationDate?: string;
     formTypeLabel?: string;
     currentText?: string;
   }
 ): string {
-  const comp = String(params.companyName || '').trim() || '貴社';
+  const comp = abbreviateCompanyKabushiki(String(params.companyName || '').trim()) || '貴社';
   const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
+  const normResigYmd = normalizeFlexibleDateToYmd(params.resignationDate || '');
+  const deadlineYmd = normResigYmd ? addDaysToYmd(normResigYmd, 14) : '';
+  const dateLines = normResigYmd
+    ? [
+        `・${presetId === 'nyukan_change' ? '変更年月日' : '退職日'}：${normResigYmd}`,
+        `・入管提出期限：${deadlineYmd}（2週間以内）`,
+      ]
+    : [];
 
   if (presetId === 'nyukan_single') {
     const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
     return [
       'お疲れ様です。',
       `${comp} ${personLabel}、退職となりますので、`,
+      ...dateLines,
       '①こちらの書類を先方へ共有',
       '②ご担当者・署名・署名日をご記入',
       '③所管の入管へ2週間以内に提出',
@@ -880,6 +908,7 @@ export function buildNyukanEigyoPresetMessage(
     return [
       'お疲れ様です。',
       `${comp} ${count}名の退職書類お願いいたします。`,
+      ...dateLines,
       '①こちらの書類を先方へ共有',
       '②ご担当者・署名・署名日をご記入',
       '③所管の入管へ2週間以内に提出',
@@ -893,6 +922,7 @@ export function buildNyukanEigyoPresetMessage(
     return [
       'お疲れ様です。',
       `${comp} ${count}名の就業場所変更書類お願いいたします。`,
+      ...dateLines,
       '①こちらの書類を先方へ共有',
       '②ご担当者・署名・署名日をご記入',
       '③所管の入管へ2週間以内に提出',
@@ -921,6 +951,7 @@ export function buildNyukanEigyoPresetMessage(
   return buildEigyoResignationShareMessage({
     companyName: params.companyName,
     peopleNames: params.peopleNames,
+    resignationDate: params.resignationDate,
     formTypeLabel: params.formTypeLabel,
     isUrgent: true,
   });

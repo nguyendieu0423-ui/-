@@ -2,6 +2,7 @@ import React from 'react';
 import type { FunnelStepStat } from '../utils/kpiEvaluationHelpers';
 import type {
   IndustryTrendItem,
+  ResidenceAreaMarketAnalysis,
   SupplyDemandGapItem,
 } from '../utils/reportAnalyticsHelpers';
 
@@ -731,3 +732,179 @@ export const SupplyDemandComparisonChart: React.FC<{
     </div>
   );
 };
+
+// ============================================================================
+// 5. 現在地 ＆ 希望エリア市場分析 (Confirmed Residence vs Desired Workplace)
+// ============================================================================
+export const ResidenceAreaMarketCard: React.FC<{
+  analysis: ResidenceAreaMarketAnalysis;
+  uiLang: 'vi' | 'jp';
+}> = ({ analysis, uiLang }) => {
+  const isJp = uiLang === 'jp';
+  const confirmedList = analysis.residenceDistribution
+    .filter((r) => !r.isUnconfirmed)
+    .slice(0, 8);
+  const unconfirmedStat = analysis.residenceDistribution.find((r) => r.isUnconfirmed);
+  const desiredTop = analysis.desiredWorkplaceRanking.slice(0, 8);
+  const maxRes = Math.max(1, ...confirmedList.map((r) => r.count), unconfirmedStat?.count || 0);
+  const maxDes = Math.max(1, ...desiredTop.map((d) => d.count));
+
+  return (
+    <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-[#0F172A]">
+            {isJp
+              ? '📍 現在地 ＆ 希望エリア市場分析（住所確認済みのみ集計）'
+              : '📍 Phân tích Thị trường Nơi ở hiện tại & Khu vực mong muốn'}
+          </h3>
+          <p className="text-[11px] text-[#64748B]">
+            {isJp
+              ? '現住所欄（address）に基づく確定居住地のみを集計。未記入は「❓ 現在地未確認（未記入）」として分離表示します。'
+              : 'Chỉ tính nơi ở xác thực từ trường địa chỉ hiện tại (address); hồ sơ thiếu địa chỉ tách riêng thành ❓ 現在地未確認（未記入）.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
+          <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">
+            {isJp
+              ? `✅ 確定住所: ${analysis.confirmedResidenceCount}名`
+              : `✅ Đã rõ địa chỉ: ${analysis.confirmedResidenceCount}`}
+          </span>
+          <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+            {isJp
+              ? `❓ 未確認: ${analysis.unconfirmedResidenceCount}名`
+              : `❓ Chưa rõ nơi ở: ${analysis.unconfirmedResidenceCount}`}
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {/* ① 現在の居住地分布 */}
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+            {isJp ? '① 現在の居住地分布（確定住所）' : '① Phân bố Nơi ở hiện tại (Đã xác thực)'}
+          </div>
+          <div className="space-y-1.5 text-[11px]">
+            {confirmedList.length === 0 && !unconfirmedStat ? (
+              <p className="text-[#64748B]">{isJp ? 'データなし' : 'Chưa có dữ liệu'}</p>
+            ) : (
+              <>
+                {confirmedList.map((item) => (
+                  <div key={item.prefecture} className="flex items-center gap-2">
+                    <span className="w-20 shrink-0 truncate font-semibold text-[#334155]">
+                      {item.prefecture}
+                    </span>
+                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-white ring-1 ring-inset ring-slate-200">
+                      <div
+                        style={{ width: `${Math.max(6, Math.round((item.count / maxRes) * 100))}%` }}
+                        className="h-full rounded-full bg-[#0284C7]"
+                      />
+                    </div>
+                    <span className="w-16 shrink-0 text-right font-mono font-bold text-[#0F172A] tabular-nums">
+                      {item.count} ({item.pct}%)
+                    </span>
+                  </div>
+                ))}
+                {unconfirmedStat && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-amber-900">
+                    <span className="font-semibold">{unconfirmedStat.prefecture}</span>
+                    <span className="font-mono font-bold tabular-nums">
+                      {unconfirmedStat.count}
+                      {isJp ? '名' : ''} ({unconfirmedStat.pct}%)
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* ② 希望勤務地ランキング */}
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+            {isJp ? '② 希望勤務地ランキング（都道府県）' : '② Xếp hạng Khu vực mong muốn làm việc'}
+          </div>
+          <div className="space-y-1.5 text-[11px]">
+            {desiredTop.length === 0 ? (
+              <p className="text-[#64748B]">{isJp ? 'データなし' : 'Chưa có dữ liệu'}</p>
+            ) : (
+              desiredTop.map((item, idx) => (
+                <div key={item.prefecture} className="flex items-center gap-2">
+                  <span className="w-5 shrink-0 font-mono text-[10px] font-bold text-[#64748B]">
+                    #{idx + 1}
+                  </span>
+                  <span className="w-16 shrink-0 truncate font-semibold text-[#334155]">
+                    {item.prefecture}
+                  </span>
+                  <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-white ring-1 ring-inset ring-slate-200">
+                    <div
+                      style={{ width: `${Math.max(6, Math.round((item.count / maxDes) * 100))}%` }}
+                      className="h-full rounded-full bg-[#16A34A]"
+                    />
+                  </div>
+                  <span className="w-16 shrink-0 text-right font-mono font-bold text-emerald-800 tabular-nums">
+                    {item.count} ({item.pct}%)
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* ③ 地域移動トレンド */}
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+          <div className="mb-2 text-xs font-bold text-[#0F172A]">
+            {isJp ? '③ 地域移動トレンド（同一県 vs 他県移動）' : '③ Xu hướng Dịch chuyển Khu vực'}
+          </div>
+          <div className="mb-2.5 grid grid-cols-2 gap-2 text-center font-mono text-[11px]">
+            <div className="rounded border border-emerald-200 bg-white px-2 py-1.5">
+              <div className="text-[10px] font-sans font-semibold text-[#475569]">
+                {isJp ? '同一都道府県希望' : 'Làm tại tỉnh đang ở'}
+              </div>
+              <div className="text-base font-bold text-emerald-700 tabular-nums">
+                {analysis.samePrefectureCount}
+                {isJp ? '名' : ''}
+              </div>
+            </div>
+            <div className="rounded border border-sky-200 bg-white px-2 py-1.5">
+              <div className="text-[10px] font-sans font-semibold text-[#475569]">
+                {isJp ? '他県へ転居希望' : 'Muốn chuyển sang tỉnh khác'}
+              </div>
+              <div className="text-base font-bold text-sky-700 tabular-nums">
+                {analysis.crossPrefectureCount}
+                {isJp ? '名' : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1 text-[11px]">
+            <div className="text-[10px] font-bold text-[#64748B]">
+              {isJp ? '主な転居希望ルート:' : 'Tuyến dịch chuyển phổ biến:'}
+            </div>
+            {analysis.topMigrationFlows.length === 0 ? (
+              <p className="text-[#64748B]">
+                {isJp ? '確定住所・希望地の組合せデータ待ち' : 'Chưa đủ cặp địa chỉ hiện tại → tỉnh mong muốn'}
+              </p>
+            ) : (
+              analysis.topMigrationFlows.slice(0, 5).map((flow) => (
+                <div
+                  key={`${flow.fromPrefecture}-${flow.toPrefecture}`}
+                  className="flex items-center justify-between rounded border border-[#E2E8F0] bg-white px-2 py-1"
+                >
+                  <span className="font-semibold text-[#334155]">
+                    {flow.fromPrefecture} → {flow.toPrefecture}
+                  </span>
+                  <span className="font-mono font-bold text-sky-700 tabular-nums">
+                    {flow.count}
+                    {isJp ? '名' : ''}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+

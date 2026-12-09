@@ -11,6 +11,7 @@ import type {
   KyujinSlot,
   MissingInfoItem,
   PtPartner,
+  ReplyQueueStatus,
   ReplyScenario,
   ResignationRecord,
   RirekishoDraft,
@@ -33,6 +34,12 @@ import {
   suggestNationalityFromName,
 } from './resignationHelpers';
 import { isInvalidDisplayName } from '../i18n/crmTranslations';
+import {
+  extractGraduationDateFromText,
+  extractSchoolNameFromText,
+  normalizeGraduationDateValue,
+  normalizeSchoolNameClean,
+} from './schoolInfoHelpers';
 import { extractPdfWithOcrFallback } from './pdfExtractor';
 
 export const copyTextSafely = async (text: string): Promise<boolean> => {
@@ -910,8 +917,18 @@ export const classifyProposedSubTab = (
   if (st === '不合格') {
     return 'failed';
   }
+  if (st === '辞退（別案件希望・継続）') {
+    return 'in_progress';
+  }
   if (
-    ['他社内定・支援終了', '辞退・終了（連絡不通）', '内定辞退', '選考中辞退', '辞退・終了'].includes(st) ||
+    [
+      '他社内定・支援終了',
+      'アカウント紛失・連絡不可',
+      '辞退・終了（連絡不通）',
+      '内定辞退',
+      '選考中辞退',
+      '辞退・終了',
+    ].includes(st) ||
     st.includes('辞退') ||
     st.includes('支援終了') ||
     Boolean(extractDeclineReason(person))
@@ -1110,7 +1127,10 @@ export const VALID_CRM_PROGRESS_STATUSES = [
   '面談調整中',
   '面談済み',
   '履歴書作成中',
+  'オーダー開拓中（希望条件マッチ待ち）',
   '保留・連絡待ち',
+  '保留・連絡待ち（資格取得後再開）',
+  '連絡不要・本人連絡待ち',
   '企業提案中',
   '書類選考中',
   '面接調整中',
@@ -1121,8 +1141,10 @@ export const VALID_CRM_PROGRESS_STATUSES = [
   '内定承諾',
   '入社手続き中',
   '入社済み',
+  '辞退（別案件希望・継続）',
   '不合格',
   '他社内定・支援終了',
+  'アカウント紛失・連絡不可',
   '辞退・終了（連絡不通）',
   '内定辞退',
   '選考中辞退',
@@ -1146,7 +1168,18 @@ export const normalizePipelineStage6 = (
       : String(person.progressStatus || '').trim();
   if (!rawSt) return '新規相談';
   if (rawSt === '新規相談') return '新規相談';
-  if (['ヒアリング中', '面談調整中', '面談済み', '履歴書作成中'].includes(rawSt)) return '面談・調整中';
+  if (
+    [
+      'ヒアリング中',
+      '面談調整中',
+      '面談済み',
+      '履歴書作成中',
+      'オーダー開拓中（希望条件マッチ待ち）',
+      '辞退（別案件希望・継続）',
+    ].includes(rawSt)
+  ) {
+    return '面談・調整中';
+  }
   if (['企業提案中', '書類選考中'].includes(rawSt)) return '企業提案中';
   if (['面接調整中', '1次面接予定', '2次面接予定', '結果待ち'].includes(rawSt)) return '面接選考中';
   if (['内定', '内定承諾', '入社手続き中', '入社済み'].includes(rawSt)) {
@@ -1155,8 +1188,11 @@ export const normalizePipelineStage6 = (
   if (
     [
       '保留・連絡待ち',
+      '保留・連絡待ち（資格取得後再開）',
+      '連絡不要・本人連絡待ち',
       '不合格',
       '他社内定・支援終了',
+      'アカウント紛失・連絡不可',
       '辞退・終了（連絡不通）',
       '内定辞退',
       '選考中辞退',
@@ -2009,12 +2045,14 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
     rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
       ? (rawInput as Record<string, unknown>)
       : {};
-  const schoolName = cleanLegacyStr(raw.schoolName ?? raw.school ?? raw.school_name);
+  const rawSchoolName = normalizeSchoolNameClean(
+    cleanLegacyStr(raw.schoolName ?? raw.school ?? raw.school_name)
+  );
   const rawChannel = cleanLegacyStr(raw.channel).toLowerCase();
   const isSchool =
     rawChannel === 'school' ||
     Boolean(raw._isSchool ?? raw.is_school) ||
-    Boolean(schoolName);
+    Boolean(rawSchoolName);
 
   const fbSenderId = cleanLegacyStr(raw.fbSenderId ?? raw.fb_sender_id);
   const fbProfileUrl = cleanLegacyStr(raw.fbProfileUrl ?? raw.fb_profile_url);
@@ -2116,6 +2154,23 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
   let declineReason = cleanLegacyStr(
     raw.declineReason ?? raw.decline_reason ?? raw.jitaiReason ?? raw.jitai_reason
   );
+  let autoDeclinedReason = cleanLegacyStr(raw.autoDeclinedReason);
+
+  // Auto-migrate legacy 新規相談 records with explicit "反応無し / 連絡取れない" notes
+  if (
+    progressStatus === '新規相談' &&
+    /(?:反応無|反応なし|連絡取れない|連絡とれない|連絡つかない|音信不通)/.test(
+      `${memo}\n${negotiationLog}`
+    )
+  ) {
+    progressStatus = '辞退・終了（連絡不通）';
+    if (!autoDeclinedReason) {
+      autoDeclinedReason = '旧メモより自動判定（反応無し・連絡取れない）';
+    }
+    if (!declineReason) {
+      declineReason = autoDeclinedReason;
+    }
+  }
 
   if (
     ['内定', '内定承諾', '入社手続き中', '入社済み'].includes(progressStatus) &&
@@ -2126,7 +2181,15 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
   }
 
   if (
-    ['他社内定・支援終了', '辞退・終了（連絡不通）', '内定辞退', '選考中辞退', '不合格', '辞退・終了'].includes(progressStatus) &&
+    [
+      '他社内定・支援終了',
+      'アカウント紛失・連絡不可',
+      '辞退・終了（連絡不通）',
+      '内定辞退',
+      '選考中辞退',
+      '不合格',
+      '辞退・終了',
+    ].includes(progressStatus) &&
     !declineReason &&
     memo
   ) {
@@ -2169,10 +2232,39 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
     kintoneId,
     ptPartnerName,
     channel,
-    schoolName,
-    graduationDate: cleanLegacyStr(raw.graduationDate ?? raw.graduation_date),
+    schoolName:
+      rawSchoolName ||
+      (isSchool
+        ? extractSchoolNameFromText(
+            [
+              memo,
+              negotiationLog,
+              cleanLegacyStr(raw.conversionGoal ?? raw.goal ?? raw.conversion_goal),
+              cleanLegacyStr(raw.previousCompany),
+              cleanLegacyStr(raw.startDate ?? raw.start_date),
+            ]
+              .filter(Boolean)
+              .join('\n')
+          )
+        : ''),
+    graduationDate:
+      normalizeGraduationDateValue(cleanLegacyStr(raw.graduationDate ?? raw.graduation_date)) ||
+      (isSchool
+        ? extractGraduationDateFromText(
+            [
+              memo,
+              negotiationLog,
+              cleanLegacyStr(raw.conversionGoal ?? raw.goal ?? raw.conversion_goal),
+              cleanLegacyStr(raw.startDate ?? raw.start_date),
+            ]
+              .filter(Boolean)
+              .join('\n')
+          )
+        : ''),
     nationality,
     gender,
+    ...(autoDeclinedReason ? { autoDeclinedReason } : {}),
+    ...(declineReason ? { declineReason } : {}),
     age,
     birthDate,
     postalCode,
@@ -2690,6 +2782,7 @@ export const isActualProposedRecord = (person: Partial<Candidate> = {}): boolean
       '入社手続き中',
       '入社済み',
       '他社内定・支援終了',
+      'アカウント紛失・連絡不可',
       '辞退・終了（連絡不通）',
       '内定辞退',
       '選考中辞退',
@@ -2764,18 +2857,22 @@ export const getUrgentFollowUpReason = (
   lang: 'vi' | 'jp' = 'vi'
 ): string => {
   const st = String(person.progressStatus || '').trim();
-  const CLOSED_STATUSES = [
+  const CLOSED_OR_PAUSED_STATUSES = [
     '内定',
     '内定承諾',
     '入社手続き中',
     '入社済み',
     '他社内定・支援終了',
+    '保留・連絡待ち',
+    '保留・連絡待ち（資格取得後再開）',
+    '連絡不要・本人連絡待ち',
+    'アカウント紛失・連絡不可',
     '辞退・終了（連絡不通）',
     '辞退・終了',
     '内定辞退',
     '選考中辞退',
   ];
-  if (CLOSED_STATUSES.includes(st)) {
+  if (CLOSED_OR_PAUSED_STATUSES.includes(st)) {
     return '';
   }
 
@@ -2784,6 +2881,20 @@ export const getUrgentFollowUpReason = (
     now.getDate()
   ).padStart(2, '0')}`;
   if (String(person.lastContactDate || '').trim() === todayIso) {
+    return '';
+  }
+
+  // Open-search candidates follow a 10-day gentle check-in cycle (no daily red alerts)
+  if (st === 'オーダー開拓中（希望条件マッチ待ち）') {
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const lastTs = parseFlexibleDateToTimestamp(person.lastContactDate, 2026);
+    if (!lastTs) return '';
+    const daysSince = Math.floor((todayStart - lastTs) / 86400000);
+    if (daysSince >= 10) {
+      return lang === 'jp'
+        ? `🔍 開拓${daysSince}日経過・近況フォロー`
+        : `🔍 Khai thác ${daysSince} ngày · Hỏi thăm tiến độ`;
+    }
     return '';
   }
 
@@ -2796,7 +2907,7 @@ export const getUrgentFollowUpReason = (
     return visaMeta.label;
   }
 
-  if (['保留・連絡待ち', '面談調整中', '面接調整中', 'ヒアリング中'].includes(st)) {
+  if (['面談調整中', '面接調整中', 'ヒアリング中'].includes(st)) {
     return lang === 'jp' ? `ステータス：${st}` : `Trạng thái: ${st}`;
   }
   const mendan = extractNormalizedMendanInfo(person);
@@ -5232,7 +5343,7 @@ export const anonymizeKyujinTextForCandidate = (
   rawText = '',
   comp?: Partial<KyujinCompany> | null,
   slot?: Partial<KyujinSlot> | null,
-  lang: 'vi' | 'jp' = 'vi',
+  lang: 'vi' | 'jp' | 'en' = 'vi',
   options?: {
     maskCompanyWith?: string;
     maskFacilityWith?: string;
@@ -5266,6 +5377,8 @@ export const anonymizeKyujinTextForCandidate = (
       ? options.maskCompanyWith
       : lang === 'jp'
       ? '当該企業'
+      : lang === 'en'
+      ? 'Partner Company'
       : 'Doanh nghiệp đối tác';
   const facilityMask =
     options?.maskFacilityWith !== undefined
@@ -5274,6 +5387,8 @@ export const anonymizeKyujinTextForCandidate = (
       ? isKaigo
         ? '当施設'
         : '当事業所'
+      : lang === 'en'
+      ? 'Hiring Facility'
       : 'Cơ sở tuyển dụng';
 
   const facilityTokens = new Set<string>();
@@ -8687,7 +8802,7 @@ const isPlaceholderExtractionVal = (val: string): boolean => {
   );
 };
 
-export const parseChatIntoUpdates = (chatText = '') => {
+export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') => {
   const text = String(chatText || '').trim();
   const todayIso = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const updates: Partial<Candidate> & { memoLine: string } = {
@@ -8872,7 +8987,9 @@ export const parseChatIntoUpdates = (chatText = '') => {
     /(?:sắp\s*(?:tới)?|chuẩn\s*bị|đang\s*ôn|dự\s*định|tháng\s*\d{1,2}(?:\/\d{4})?)\s*(?:sẽ\s*)?thi\s*(?:jlpt\s*)?(N[1-5])/i
   );
   const upcomingExamNote = upcomingExamM
-    ? `Sắp tới thi JLPT ${upcomingExamM[1].toUpperCase()}`
+    ? uiLang === 'jp'
+      ? `JLPT ${upcomingExamM[1].toUpperCase()}受験予定`
+      : `Sắp tới thi JLPT ${upcomingExamM[1].toUpperCase()}`
     : '';
 
   const nonJobReqLines = candidateLines
@@ -8954,13 +9071,14 @@ export const parseChatIntoUpdates = (chatText = '') => {
   // 7. Current Visa Status (includes slang "dhs" -> 留学)
   const isDhs = /\bdhs\b|du\s*học(?:\s*sinh)?|留学/i.test(candText);
   if (/thực\s*tập\s*sinh|tts|技能実習/i.test(candText)) {
-    updates.visaStatus = '技能実習（Thực tập sinh）';
+    updates.visaStatus = uiLang === 'jp' ? '技能実習' : '技能実習（Thực tập sinh）';
   } else if (isDhs) {
-    updates.visaStatus = '留学（Du học sinh）';
+    updates.visaStatus = uiLang === 'jp' ? '留学' : '留学（Du học sinh）';
   } else if (/gia\s*đình|phụ\s*thuộc|家族滞在/i.test(candText)) {
-    updates.visaStatus = '家族滞在（Gia đình）';
+    updates.visaStatus = uiLang === 'jp' ? '家族滞在' : '家族滞在（Gia đình）';
   } else if (/kỹ\s*sư|giáo\s*dục|nhân\s*văn|技人国|技術・人文/i.test(candText)) {
-    updates.visaStatus = '技術・人文知識・国際業務（Kỹ sư）';
+    updates.visaStatus =
+      uiLang === 'jp' ? '技術・人文知識・国際業務' : '技術・人文知識・国際業務（Kỹ sư）';
   } else if (/định\s*trú|vĩnh\s*trú|定住者|永住者/i.test(candText)) {
     updates.visaStatus = '定住者 / 永住者';
   } else {
@@ -9034,17 +9152,18 @@ export const parseChatIntoUpdates = (chatText = '') => {
 
   const expParts: string[] = [];
   if (/(?:chưa\s*(?:có\s*)?(?:kn|kinh\s*nghiệm)|chưa\s*từng\s*làm|mới\s*sang\s*chưa\s*làm|未経験)/i.test(candText)) {
-    expParts.push('Chưa có kinh nghiệm');
+    expParts.push(uiLang === 'jp' ? '未経験' : 'Chưa có kinh nghiệm');
   } else {
     const knMatch =
       candText.match(/(?:kn|kinh\s*nghiệm|経験)\s*(\d+(?:[.,]\d+)?)\s*(?:n\b|năm|年)/i) ||
       candText.match(/(\d+(?:[.,]\d+)?)\s*(?:năm|年)\s*(?:kn|kinh\s*nghiệm|経験)/i);
     if (knMatch) {
-      expParts.push(`Kinh nghiệm ${knMatch[1].replace(',', '.')} năm`);
+      const yrs = knMatch[1].replace(',', '.');
+      expParts.push(uiLang === 'jp' ? `実務経験${yrs}年` : `Kinh nghiệm ${yrs} năm`);
     }
   }
   if (/kaigo năm cuối|năm cuối/i.test(candText)) {
-    expParts.push('Đang là Kaigo năm cuối');
+    expParts.push(uiLang === 'jp' ? '介護実習最終年' : 'Đang là Kaigo năm cuối');
   }
   const facilities: string[] = [];
   if (/viện\s*de\b|デイサービス|デイ\b/i.test(candText)) facilities.push('デイサービス');
@@ -9089,14 +9208,20 @@ export const parseChatIntoUpdates = (chatText = '') => {
     updates.graduationDate = `${gYear}-${String(gMonth).padStart(2, '0')}`;
     const startMonth = (gMonth % 12) + 1;
     const startYear = gMonth === 12 ? gYear + 1 : gYear;
-    updates.startDate = `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
+    updates.startDate =
+      uiLang === 'jp'
+        ? `${startYear}年${startMonth}月以降（${gYear}年${gMonth}月卒業見込）`
+        : `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
   } else if (gradJpM) {
     const gYear = Number(gradJpM[1]);
     const gMonth = Math.min(12, Math.max(1, Number(gradJpM[2])));
     updates.graduationDate = `${gYear}-${String(gMonth).padStart(2, '0')}`;
     const startMonth = (gMonth % 12) + 1;
     const startYear = gMonth === 12 ? gYear + 1 : gYear;
-    updates.startDate = `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
+    updates.startDate =
+      uiLang === 'jp'
+        ? `${startYear}年${startMonth}月以降（${gYear}年${gMonth}月卒業見込）`
+        : `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
   } else if (/即日|làm\s*ngay|đi\s*làm\s*luôn/i.test(candText)) {
     updates.startDate = '即日可能';
   }
@@ -9120,7 +9245,10 @@ export const parseChatIntoUpdates = (chatText = '') => {
   if (goalLines.length > 0) {
     updates.conversionGoal = Array.from(new Set(goalLines)).slice(0, 3).join(' | ');
   } else if (isDhs) {
-    updates.conversionGoal = 'Du học sinh tìm đơn chuyển đổi sang visa Tokutei Ginou';
+    updates.conversionGoal =
+      uiLang === 'jp'
+        ? '留学生（特定技能への在留資格変更希望）'
+        : 'Du học sinh tìm đơn chuyển đổi sang visa Tokutei Ginou';
   }
 
   // 13. Mendan / Interview (ignore hypothetical / question / example lines!)
@@ -9179,36 +9307,66 @@ export const parseChatIntoUpdates = (chatText = '') => {
   const compM = text.match(/([^\s、。,\n]+(?:株式会社|有限会社|医療法人|社会福祉法人))/);
   if (compM) updates.proposedCompany = compM[1];
 
-  // Preserve 100% verbatim in negotiationLog, and build a concise <=4-5 bullet summary in memoLine
+  // Preserve verbatim in negotiationLog, and build a concise <=4-5 bullet summary in memoLine
+  // Strict language isolation: when uiLang === 'jp', ZERO Vietnamese words anywhere in generated labels!
   const missingLegalNote =
     !updates.name && updates.fbName
-      ? `[Chưa có họ tên khai sinh — mới ghi nhận tên FB: ${updates.fbName}]\n`
+      ? uiLang === 'jp'
+        ? `[本名未登録（FB表示名：${updates.fbName}）]\n`
+        : `[Chưa có họ tên khai sinh — mới ghi nhận tên FB: ${updates.fbName}]\n`
       : '';
-  updates.negotiationLog = `[${todayIso} Ghi chú nguyên văn]\n${missingLegalNote}${text}`;
+  updates.negotiationLog =
+    uiLang === 'jp'
+      ? `[${todayIso} 原文メモ]\n${missingLegalNote}${text}`
+      : `[${todayIso} Ghi chú nguyên văn]\n${missingLegalNote}${text}`;
 
   const summaryBullets: string[] = [];
   const labelPerson = updates.name || updates.fbName;
-  if (labelPerson) summaryBullets.push(`• Ứng viên: ${labelPerson}${updates.nationality ? ` (${updates.nationality})` : ''}`);
+  if (labelPerson) {
+    summaryBullets.push(
+      uiLang === 'jp'
+        ? `• 候補者名: ${labelPerson}${updates.nationality ? `（${updates.nationality}）` : ''}`
+        : `• Ứng viên: ${labelPerson}${updates.nationality ? ` (${updates.nationality})` : ''}`
+    );
+  }
   if (updates.desiredIndustry || updates.desiredArea) {
     summaryBullets.push(
-      `• Nguyện vọng: ${[updates.desiredIndustry, updates.desiredArea].filter(Boolean).join(' · ')}`
+      uiLang === 'jp'
+        ? `• 希望職種: ${[updates.desiredIndustry, updates.desiredArea].filter(Boolean).join(' · ')}`
+        : `• Nguyện vọng: ${[updates.desiredIndustry, updates.desiredArea].filter(Boolean).join(' · ')}`
     );
   }
   if (updates.visaStatus || updates.jlpt) {
     summaryBullets.push(
-      `• Visa / Tiếng Nhật: ${[updates.visaStatus, updates.jlpt].filter(Boolean).join(' · ')}${
-        updates.visaExpiry ? ` (Hạn ${updates.visaExpiry})` : ''
-      }`
+      uiLang === 'jp'
+        ? `• ビザ・日本語: ${[updates.visaStatus, updates.jlpt].filter(Boolean).join(' · ')}${
+            updates.visaExpiry ? `（期限 ${updates.visaExpiry}）` : ''
+          }`
+        : `• Visa / Tiếng Nhật: ${[updates.visaStatus, updates.jlpt].filter(Boolean).join(' · ')}${
+            updates.visaExpiry ? ` (Hạn ${updates.visaExpiry})` : ''
+          }`
     );
   }
   if (updates.conversionGoal) {
-    summaryBullets.push(`• Mục tiêu: ${updates.conversionGoal.slice(0, 120)}`);
+    const cleanGoal =
+      uiLang === 'jp'
+        ? updates.conversionGoal.replace(/\s+/g, ' ').slice(0, 120)
+        : updates.conversionGoal.slice(0, 120);
+    summaryBullets.push(
+      uiLang === 'jp' ? `• 希望条件・備考: ${cleanGoal}` : `• Mục tiêu: ${cleanGoal}`
+    );
   } else if (candidateLines.length > 0) {
-    summaryBullets.push(`• Ghi chú chính: ${candidateLines[0].slice(0, 120)}`);
+    summaryBullets.push(
+      uiLang === 'jp'
+        ? `• 希望条件・備考: ${candidateLines[0].slice(0, 120)}`
+        : `• Ghi chú chính: ${candidateLines[0].slice(0, 120)}`
+    );
   }
   if (updates.mendanDate || updates.interviewDate) {
     summaryBullets.push(
-      `• Lịch hẹn: ${updates.interviewDate || updates.mendanDate}`
+      uiLang === 'jp'
+        ? `• 面談・面接予定: ${updates.interviewDate || updates.mendanDate}`
+        : `• Lịch hẹn: ${updates.interviewDate || updates.mendanDate}`
     );
   }
   updates.memoLine =
@@ -9218,17 +9376,22 @@ export const parseChatIntoUpdates = (chatText = '') => {
   return updates;
 };
 
+export const SHARED_MENDAN_BOOKING_URL = 'https://calendar.app.google/rvNkHiyTWbWxD8pEA';
+
 export const buildSmartReplyMessages = (
   person: Partial<Candidate> = {},
   scenario: ReplyScenario = 'first_mendan',
-  kyujins: KyujinCompany[] = []
-) => {
+  kyujins: KyujinCompany[] = [],
+  mendanBookingUrl: string = SHARED_MENDAN_BOOKING_URL
+): { vi: string; jp: string; en: string; mm: string } => {
+  const bookingUrl = String(mendanBookingUrl || SHARED_MENDAN_BOOKING_URL).trim() || SHARED_MENDAN_BOOKING_URL;
   const validFb = !isInvalidDisplayName(person.fbName) ? String(person.fbName || '').trim() : '';
   const validLegal = !isInvalidDisplayName(person.name) ? String(person.name || '').trim() : '';
   const rawName = validFb || validLegal;
   const nameVi = rawName || 'bạn';
   const nameJp = rawName ? `${rawName}さん` : 'ご担当者様';
   const nameEn = rawName || 'there';
+  const nameMm = rawName || 'မိတ်ဆွေ';
 
   const missing = getMissingInfoForCandidate(person);
   const matches = findMatchingKyujinsForCandidate(person, kyujins);
@@ -9237,12 +9400,20 @@ export const buildSmartReplyMessages = (
   const proposedCompVi = rawComp || 'quý công ty';
   const proposedCompJp = rawComp || '企業様';
   const proposedCompEn = rawComp || 'the company';
+  const proposedCompMm = rawComp || 'ကုမ္ပဏီ';
 
   const mendanInfo = extractNormalizedMendanInfo(person);
   const rawDateText = mendanInfo.dateLabel || person.mendanDate || '';
   const dateTextVi = rawDateText || 'sắp tới';
   const dateTextJp = rawDateText || '近日中';
   const dateTextEn = rawDateText || 'soon';
+  const dateTextMm = rawDateText || 'မကြာမီ';
+
+  const desiredIndustryJp = String(person.desiredIndustry || '').trim() || 'ご希望職種（特定技能）';
+  const desiredAreaJp = String(person.desiredArea || '').trim() || 'ご希望エリア';
+  const desiredIndustryVi = String(person.desiredIndustry || '').trim() || 'ngành bạn mong muốn';
+  const desiredAreaVi = String(person.desiredArea || '').trim() || 'khu vực bạn mong muốn';
+  const proxyName = String(person.proxyContactName || '').trim();
 
   const missingVi =
     missing.length > 0
@@ -9262,15 +9433,23 @@ export const buildSmartReplyMessages = (
           .map((m) => `・${m.en}`)
           .join('\n')}`
       : '';
+  const missingMm =
+    missing.length > 0
+      ? `\nCV ဖောင်ပြင်ဆင်ရန်နှင့် အသင့်တော်ဆုံး အလုပ်အကိုင်များ ရွေးချယ်ပေးနိုင်ရန် အောက်ပါအချက်အလက်များကို ပေးပို့ပေးပါခင်ဗျာ/ရှင် -\n${missing
+          .map((m) => `・${m.en}`)
+          .join('\n')}`
+      : '';
 
   if (scenario === 'missing_info_request') {
     const listVi = missing.length > 0 ? missing.map((m) => `・${m.vi}`).join('\n') : '・SĐT / Trình độ JLPT / Hạn thẻ ngoại kiều';
     const listJp = missing.length > 0 ? missing.map((m) => `・${m.ja}`).join('\n') : '・電話番号 / 日本語レベル / 在留期限';
     const listEn = missing.length > 0 ? missing.map((m) => `・${m.en}`).join('\n') : '・Phone / JLPT / Residence card expiry';
+    const listMm = listEn;
     return {
       vi: `Chào ${nameVi}! Để mình lọc chính xác 3 đơn hàng lương tốt và hỗ trợ làm Rirekisho gửi công ty cho bạn nhanh nhất, bạn bổ sung giúp mình mấy thông tin còn thiếu sau nhé:\n${listVi}\n\nBạn nhắn ngắn gọn hoặc chụp ảnh mặt trước thẻ ngoại kiều (che số thẻ nếu muốn) gửi mình cũng được nha!`,
       jp: `${nameJp}、こんにちは！ご希望に合う求人のご提案と履歴書作成を進めるため、不足している以下の情報をお送りいただけますでしょうか。\n${listJp}\n\nメッセージまたは在留カードのお写真でお知らせいただければすぐに対応いたします！`,
       en: `Hello ${nameEn}! To match the best job openings and prepare your resume quickly, could you please share the missing details below:\n${listEn}`,
+      mm: `မင်္ဂလာပါ ${nameMm}! သင့်အတွက် အသင့်တော်ဆုံး အလုပ်အကိုင်များ ရှာဖွေပေးပြီး ကိုယ်ရေးရာဇဝင် (CV) အမြန်ဆုံး ပြင်ဆင်နိုင်ရန် လိုအပ်နေသော အောက်ပါအချက်အလက်များကို ပေးပို့ပေးပါဦးခင်ဗျာ/ရှင် -\n${listMm}\n\nမက်ဆေ့ချ်ဖြင့်ဖြစ်စေ၊ နေထိုင်ခွင့်ကတ် (Zairyu Card) အရှေ့ခြမ်းဓာတ်ပုံဖြင့်ဖြစ်စေ ပေးပို့နိုင်ပါသည်။`,
     };
   }
 
@@ -9279,6 +9458,7 @@ export const buildSmartReplyMessages = (
       vi: `Chào ${nameVi}! Buổi phỏng vấn với ${proposedCompVi} (${dateTextVi}) vừa rồi thế nào bạn ơi?\nBạn thấy không khí công ty, nội dung công việc và mức lương phía công ty chia sẻ có phù hợp với kỳ vọng của bạn không? Có điều gì băn khoăn cứ nhắn thật lòng cho mình để mình trao đổi thêm với công ty hoặc tính phương án tốt nhất cho bạn nhé!`,
       jp: `${nameJp}、お疲れ様でした！${proposedCompJp}との面接（${dateTextJp}）はいかがでしたでしょうか？\n業務内容や給与条件・職場の雰囲気など、ご感想や気になる点がございましたら遠慮なくお聞かせください。結果連絡や次のステップに向けてしっかりサポートいたします！`,
       en: `Hello ${nameEn}! How did your interview with ${proposedCompEn} (${dateTextEn}) go? Please let me know your thoughts on the role, salary, and workplace so I can support your next steps!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! ${proposedCompMm} နှင့် အင်တာဗျူး (${dateTextMm}) အဆင်ပြေခဲ့ပါသလား?\nအလုပ်အကြောင်းအရာ၊ လစာနှင့် လုပ်ငန်းခွင်အခြေအနေများအပေါ် သင့်အမြင်နှင့် စိုးရိမ်ပူပန်မှုများရှိပါက ပွင့်ပွင့်လင်းလင်း ပြောပြပေးပါနော်။ ရလဒ်စောင့်ဆိုင်းခြင်းနှင့် နောက်တစ်ဆင့်အတွက် အကောင်းဆုံး ကူညီဆောင်ရွက်ပေးပါမည်။`,
     };
   }
 
@@ -9305,28 +9485,46 @@ export const buildSmartReplyMessages = (
             .slice(0, 3)
             .map(
               ({ company, slot, score }, i) =>
-                `[Job ${i + 1} (${score}% match)] ${slot.employmentType || 'Tokutei'} / ${slot.industry} / Area: ${anonymizeKyujinTextForCandidate(
+                `[Job ${i + 1} (${score}% match)] ${slot.employmentType || 'Tokutei Ginou'} / ${slot.industry || 'Specified Skilled Worker'} / Area: ${anonymizeKyujinTextForCandidate(
                   formatPublicArea(slot.area),
                   company,
                   slot,
-                  'vi'
-                )} / Salary: ${slot.salary} / Housing: ${slot.housingSupport}`
+                  'en'
+                )} / Salary: ${slot.salary || 'Negotiable'} / Housing: ${slot.housingSupport || 'Check details'}`
             )
             .join('\n')
         : `We have great Tokutei Ginou openings in ${person.desiredIndustry || 'your field'}.`;
+
+    const jobBlockMm =
+      matches.length > 0
+        ? matches
+            .slice(0, 3)
+            .map(
+              ({ company, slot, score }, i) =>
+                `[အလုပ်နံပါတ် #${i + 1} (${score}% ကိုက်ညီ)] ${slot.industry || 'Tokutei'} | နေရာ: ${anonymizeKyujinTextForCandidate(
+                  formatPublicArea(slot.area),
+                  company,
+                  slot,
+                  'en'
+                )} | လစာ: ${slot.salary || 'ညှိနှိုင်း'} | အဆောင်: ${slot.housingSupport || 'မေးမြန်းနိုင်'}`
+            )
+            .join('\n')
+        : `${person.desiredIndustry || 'Tokutei'} နယ်ပယ်တွင် လစာကောင်းသော အလုပ်အကိုင်များ ရှိပါသည်။`;
 
     return {
       vi: `Chào ${nameVi}! Dựa theo hồ sơ của bạn, mình gửi 3 đơn phù hợp nhất hiện tại (ẩn danh tên công ty trước khi phỏng vấn):\n\n${jobBlockVi}\n${missingVi}\nNếu bạn ưng đơn số mấy, nhắn lại cho mình để mình gửi lịch phỏng vấn sớm nhất nhé!`,
       jp: `${nameJp}、こんにちは！ご希望条件に合う求人3件をご案内いたします（選考前のため企業名は非公開です）。\n\n${jobBlockJp}\n${missingJp}\n気になる求人がございましたら番号をお知らせください！`,
       en: `Hello ${nameEn}! Here are the top matching openings for your profile:\n\n${jobBlockEn}\n${missingEn}\nPlease let me know which one interests you!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! သင့်ကိုယ်ရေးအချက်အလက်နှင့် အကိုက်ညီဆုံး အလုပ်အကိုင် ၃ ခုကို ပေးပို့လိုက်ပါသည် (အင်တာဗျူးမတိုင်မီ ကုမ္ပဏီအမည်ကို လျှို့ဝှက်ထားပါသည်) -\n\n${jobBlockMm}\n${missingMm}\nစိတ်ဝင်စားသော အလုပ်နံပါတ်ရှိပါက ပြန်လည်ပြောပြပေးပါနော်!`,
     };
   }
 
   if (scenario === 'remind_interview') {
     return {
-      vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn Mendan / Phỏng vấn sắp tới:\n・Thời gian: ${dateTextVi}\n・Nội dung / Công ty: ${proposedCompVi}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn thì nhắn mình ngay nha!`,
-      jp: `${nameJp}、こんにちは！面談・面接のリマインド連絡です。\n・日時：${dateTextJp}\n・対象企業／内容：${proposedCompJp}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習やご不明点があればいつでもご連絡ください！`,
-      en: `Hello ${nameEn}! This is a friendly reminder for your upcoming Mendan / Interview:\n・Date/Time: ${dateTextEn}\n・Company / Details: ${proposedCompEn}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep!`,
+      vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn Mendan / Phỏng vấn sắp tới:\n・Thời gian: ${dateTextVi}\n・Nội dung / Công ty: ${proposedCompVi}\n・Link đặt / đổi lịch Mendan (nếu cần): ${bookingUrl}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn thì nhắn mình ngay nha!`,
+      jp: `${nameJp}、こんにちは！面談・面接のリマインド連絡です。\n・日時：${dateTextJp}\n・対象企業／内容：${proposedCompJp}\n・面談予約・日程調整URL：${bookingUrl}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習や日程変更のご希望があればいつでもご連絡ください！`,
+      en: `Hello ${nameEn}! This is a friendly reminder for your upcoming Mendan / Interview:\n・Date/Time: ${dateTextEn}\n・Company / Details: ${proposedCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် Mendan / အင်တာဗျူးအတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・ကုမ္ပဏီ / အကြောင်းအရာ: ${proposedCompMm}\n・ရက်ချိန်းယူရန် / ပြောင်းလဲရန် Link: ${bookingUrl}\n\nအချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်၍ အင်တာနက်လိုင်းနှင့် ဝတ်စားဆင်ယင်မှုကို ပြင်ဆင်ထားပေးပါနော်။ အင်တာဗျူးအတွက် ကြိုတင်လေ့ကျင့်လိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
     };
   }
 
@@ -9335,6 +9533,7 @@ export const buildSmartReplyMessages = (
       vi: `Chào ${nameVi}! Chúc mừng bạn đã nhận được Naitei (đậu công ty mới) nhé! 🎉\nCảm ơn bạn đã tin tưởng trao đổi cùng bên mình thời gian qua. Bên mình xin phép tạm khép lại hồ sơ hỗ trợ hiện tại, chúc bạn thật nhiều sức khỏe và thuận lợi ở môi trường làm việc mới! Sau này nếu có nhu cầu chuyển việc hay hỏi về thủ tục visa, bạn cứ nhắn lại cho mình bất cứ lúc nào nha.`,
       jp: `${nameJp}、他社様での内定決定おめでとうございます！🎉\nこれまでご相談いただきありがとうございました。今回のご支援は一旦終了とさせていただきますが、今後の転職やビザ手続きなどでご相談がございましたら、いつでもお気軽にご連絡ください。新天地でのご活躍を心より応援しております！`,
       en: `Hello ${nameEn}! Congratulations on your new job offer! 🎉\nThank you for connecting with us. We will close your current support file for now, and wish you every success at your new workplace. Please feel free to reach out anytime in the future!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! အခြားကုမ္ပဏီတွင် အလုပ်ရရှိသွားသည့်အတွက် ဂုဏ်ယူဝမ်းမြောက်ပါတယ်! 🎉\nယခုအချိန်အထိ ယုံကြည်စွာ ဆွေးနွေးတိုင်ပင်ပေးခဲ့သည့်အတွက် ကျေးဇူးတင်ပါသည်။ လက်ရှိအလုပ်ရှာဖွေရေး ကူညီမှုကို ခေတ္တပိတ်သိမ်းထားမည်ဖြစ်ပြီး လုပ်ငန်းခွင်အသစ်တွင် အဆင်ပြေအောင်မြင်ပါစေကြောင်း ဆုမွန်ကောင်းတောင်းအပ်ပါသည်။ နောင်တွင် အလုပ်ပြောင်းရွှေ့ရန် သို့မဟုတ် ဗီဇာကိစ္စများ မေးမြန်းလိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
     };
   }
 
@@ -9343,6 +9542,7 @@ export const buildSmartReplyMessages = (
       vi: `Chào ${nameVi}! Thời gian vừa qua bên mình có nhắn hỏi thăm tiến độ tìm việc của bạn nhưng chưa thấy bạn tiện phản hồi, nên mình xin phép tạm dừng hỗ trợ hồ sơ đợt này để tránh làm phiền bạn nhé.\nKhi nào bạn có nhu cầu tìm đơn hàng mới hoặc cần tư vấn hồ sơ chuyển visa, cứ nhắn lại cho mình bất cứ lúc nào nha! Chúc bạn luôn nhiều sức khỏe và bình an.`,
       jp: `${nameJp}、お世話になっております。先般より何度かご連絡差し上げておりましたがご返信が確認できておりませんので、お忙しいところ恐縮ですが今回のサポートは一旦終了とさせていただきます。\nまた転職や求人紹介をご希望の際は、いつでもお気軽にご連絡ください！`,
       en: `Hello ${nameEn}! Since we have not been able to reach you recently, we will close this support request for now so we do not bother you. Whenever you are ready to explore new job openings in the future, please feel free to message us anytime!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! ပြီးခဲ့သည့်ရက်ပိုင်းအတွင်း သင့်ထံသို့ ဆက်သွယ်မေးမြန်းခဲ့သော်လည်း ပြန်ကြားချက်မရရှိသေးသဖြင့် အနှောင့်အယှက်မဖြစ်စေရန် ယခုတစ်ကြိမ် အလုပ်ရှာဖွေပေးခြင်းကို ခေတ္တရပ်နားထားပါမည်။\nနောင်တွင် အလုပ်အသစ်ရှာဖွေလိုပါက သို့မဟုတ် ဗီဇာအတွက် တိုင်ပင်လိုပါက အချိန်မရွေး ပြန်လည်ဆက်သွယ်နိုင်ပါသည်ခင်ဗျာ/ရှင်။`,
     };
   }
 
@@ -9351,13 +9551,36 @@ export const buildSmartReplyMessages = (
       vi: `Chào ${nameVi}! Lâu rồi chưa thấy bạn phản hồi, không biết tình hình công việc và tìm việc Tokutei của bạn dạo này thế nào rồi?\nHiện bên mình mới về thêm nhiều đơn lương tốt và có thưởng. Nếu bạn vẫn đang tìm việc hoặc muốn tham khảo thêm đơn mới thì nhắn lại cho mình nhé!`,
       jp: `${nameJp}、こんにちは！その後お仕事探しの状況はいかがでしょうか？\n現在、賞与あり・好条件の特定技能求人も新しく入っております。まだ転職・就職をご検討中でしたら、ぜひお気軽にご返信ください！`,
       en: `Hello ${nameEn}! How has your job search been going lately?\nWe have received several new Tokutei Ginou openings with good salary and bonuses. If you are still looking, feel free to reply anytime!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! မတွေ့တာကြာပြီနော်၊ လက်ရှိအလုပ်အကိုင်နှင့် Tokutei အလုပ်ရှာဖွေရေး အခြေအနေ ဘယ်လိုရှိပါသလဲ?\nလက်ရှိတွင် ဘောနပ်စ်နှင့် လစာကောင်းသော အလုပ်အသစ်များ ထပ်မံရောက်ရှိထားပါသည်။ အလုပ်ဆက်လက်ရှာဖွေနေသေးပါက အချိန်မရွေး ပြန်ကြားပေးပါနော်!`,
     };
   }
 
+  if (scenario === 'open_search_followup') {
+    return {
+      vi: `Chào ${nameVi}! Bên mình vẫn đang tiếp tục tìm kiếm và mở thêm đơn mới ngành ${desiredIndustryVi} tại khu vực ${desiredAreaVi} đúng theo nguyện vọng của bạn nhé.\nKhông biết hiện tại bạn vẫn giữ nguyên tiêu chí tìm việc ban đầu hay có muốn mở rộng thêm khu vực/ngành nghề nào không? Nếu có thay đổi hoặc muốn xem thêm đơn gợi ý gần đây thì nhắn lại để mình cập nhật ngay cho bạn nha!`,
+      jp: `${nameJp}、お世話になっております！引き続きご希望条件（${desiredIndustryJp}／${desiredAreaJp}）に合う新規求人の開拓を進めております。\n現在のご状況はいかがでしょうか？もし希望エリアや条件の追加・変更、あるいは現在の転職ご状況に変化がございましたら、いつでもお気軽にご連絡ください！`,
+      en: `Hello ${nameEn}! We are continuing to search for new openings matching your preferences (${person.desiredIndustry || 'Tokutei Ginou'} / ${person.desiredArea || 'Preferred area'}).\nJust checking in on how things are going—please let us know if you are still looking with the same criteria or would like to expand your area/industry preferences!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! သင့်စိတ်ကြိုက်အခြေအနေ (${person.desiredIndustry || 'Tokutei'} / ${person.desiredArea || 'သတ်မှတ်နေရာ'}) နှင့် ကိုက်ညီမည့် အလုပ်အသစ်များကို ဆက်လက်ရှာဖွေပေးနေပါသည်။\nလက်ရှိအခြေအနေ ဘယ်လိုရှိပါသလဲ? နေရာ သို့မဟုတ် လုပ်ငန်းအမျိုးအစား ထပ်တိုးလိုပါက၊ ပြောင်းလဲမှုရှိပါက အချိန်မရွေး ပြောပြပေးနိုင်ပါသည်ခင်ဗျာ/ရှင်။`,
+    };
+  }
+
+  if (scenario === 'proxy_referral') {
+    const refLabelVi = proxyName ? `bạn ${proxyName}` : 'bạn';
+    const refLabelJp = proxyName ? `${proxyName}様` : 'ご担当者様';
+    return {
+      vi: `Chào ${refLabelVi}! Cảm ơn bạn đã giới thiệu và kết nối hỗ trợ tìm việc Tokutei giúp ${nameVi} nhé.\nĐể bên mình có thể trao đổi trực tiếp, kiểm tra trình độ tiếng Nhật và chọn đơn phù hợp nhất cho ${nameVi}, bạn gửi giúp mình link đặt lịch Mendan miễn phí này cho ${nameVi} (hoặc nhắn SĐT/Facebook trực tiếp của bạn ấy) để chọn giờ gọi tiện nhất nha:\n👉 Link đặt lịch Mendan (15 phút): ${bookingUrl}`,
+      jp: `${refLabelJp}、お世話になっております！${nameJp}のお仕事探しについてご相談・ご紹介いただきありがとうございます。\n直接ご本人のご希望条件や日本語レベルを伺い最適な求人をご案内できるよう、ぜひ以下の無料オンライン面談予約リンクをご本人様へご共有いただくか、ご本人のご連絡先をお知らせいただけますでしょうか。\n👉 面談予約リンク（約15分）：${bookingUrl}`,
+      en: `Hello! Thank you for reaching out on behalf of ${nameEn} regarding Tokutei Ginou job support.\nSo we can speak directly with ${nameEn} and match the best openings, please share this free 15-minute Mendan booking link directly with them (or send their direct contact info):\n👉 Mendan Booking Link: ${bookingUrl}`,
+      mm: `မင်္ဂလာပါ! ${nameMm} အတွက် Tokutei အလုပ်အကိုင်ရှာဖွေရေး မိတ်ဆက်ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nကာယကံရှင်ကိုယ်တိုင်နှင့် တိုက်ရိုက်ဆွေးနွေးပြီး အသင့်တော်ဆုံးအလုပ်များ ရှာဖွေပေးနိုင်ရန် အောက်ပါ အခမဲ့ Mendan ရက်ချိန်းယူရန် Link ကို ${nameMm} ထံသို့ မျှဝေပေးပါ (သို့မဟုတ် ဖုန်းနံပါတ်/Facebook တိုက်ရိုက် ပေးပို့ပေးပါ) ခင်ဗျာ/ရှင် -\n👉 Mendan ရက်ချိန်း Link (၁၅ မိနစ်): ${bookingUrl}`,
+    };
+  }
+
+  // Default: scenario === 'first_mendan'
   return {
-    vi: `Chào ${nameVi}! Cảm ơn bạn đã liên hệ tư vấn việc làm Tokutei Ginou.\nBên mình hỗ trợ miễn phí 100% từ khâu làm hồ sơ (CV / Rirekisho) đến luyện phỏng vấn và xin visa.\n${missingVi}\n\nHôm nay hoặc ngày mai khung giờ nào bạn tiện nghe điện thoại/gọi video Mendan khoảng 15 phút để mình tư vấn đơn phù hợp nhất cho bạn?`,
-    jp: `${nameJp}、こんにちは！特定技能のお仕事相談にお問い合わせいただきありがとうございます。\n履歴書作成から面接対策・ビザ申請まで完全無料でサポートしております。\n${missingJp}\n\n本日または明日で、15分ほどお電話・オンライン面談が可能なお時間帯はございますでしょうか？`,
-    en: `Hello ${nameEn}! Thank you for reaching out regarding Tokutei Ginou job support.\nWe provide 100% free support from resume preparation to interview coaching and visa procedures.\n${missingEn}\n\nWhat time today or tomorrow would be convenient for a quick 15-minute Mendan call?`,
+    vi: `Chào ${nameVi}! Cảm ơn bạn đã liên hệ tư vấn việc làm Tokutei Ginou.\nBên mình hỗ trợ miễn phí 100% từ khâu làm hồ sơ (CV / Rirekisho) đến luyện phỏng vấn và xin visa.\n${missingVi}\n\nBạn có thể bấm chọn trực tiếp khung giờ Mendan 15 phút tiện nhất cho bạn tại link này nhé:\n👉 Link đặt lịch Mendan: ${bookingUrl}\nHoặc nhắn lại khung giờ hôm nay/ngày mai bạn rảnh để mình gọi tư vấn đơn phù hợp nhất cho bạn nha!`,
+    jp: `${nameJp}、こんにちは！特定技能のお仕事相談にお問い合わせいただきありがとうございます。\n履歴書作成から面接対策・ビザ申請まで完全無料でサポートしております。\n${missingJp}\n\n以下のリンクより、ご都合の良い15分間のオンライン面談日時をそのままご予約いただけます：\n👉 面談予約リンク：${bookingUrl}\nもし本日または明日でご都合の良いお時間帯がございましたら、メッセージでお知らせいただいても大丈夫です！`,
+    en: `Hello ${nameEn}! Thank you for reaching out regarding Tokutei Ginou job support.\nWe provide 100% free support from resume preparation to interview coaching and visa procedures.\n${missingEn}\n\nYou can directly book a convenient 15-minute Mendan slot using this link:\n👉 Mendan Booking Link: ${bookingUrl}\nOr simply reply with your available time today or tomorrow!`,
+    mm: `မင်္ဂလာပါ ${nameMm}! Tokutei Ginou အလုပ်အကိုင်အကြံဉာဏ်အတွက် ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nCV ဖောင်ပြင်ဆင်ခြင်းမှ အင်တာဗျူးလေ့ကျင့်ပေးခြင်းနှင့် ဗီဇာလျှောက်ထားခြင်းအထိ ၁၀၀% အခမဲ့ ကူညီဆောင်ရွက်ပေးပါသည်။\n${missingMm}\n\nအောက်ပါ Link မှတစ်ဆင့် သင်အဆင်ပြေမည့် ၁၅ မိနစ် Mendan အချိန်ကို တိုက်ရိုက်ရွေးချယ် ဘွတ်ကင်တင်နိုင်ပါသည် -\n👉 Mendan ရက်ချိန်း Link: ${bookingUrl}\nသို့မဟုတ် ယနေ့/မနက်ဖြန် အဆင်ပြေမည့်အချိန်ကို မက်ဆေ့ချ်ဖြင့် ပြန်လည်ပြောပြပေးနိုင်ပါသည်!`,
   };
 };
 
@@ -9939,4 +10162,345 @@ export const isCleanProposedCompanyOption = (raw = ''): boolean => {
   }
   return true;
 };
+
+// ============================================================================
+// SECTION 1/2/4/6 SYNCHRONIZED HELPERS (PHONE SEARCH, REPLY QUEUE, RESIDENCE, FB ROTATION)
+// ============================================================================
+
+export const normalizePhoneDigits = (raw?: string | null): string =>
+  String(raw || '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/\D/g, '');
+
+export const matchesNormalizedPhoneOrQuery = (
+  fields: Array<string | undefined | null>,
+  query: string
+): boolean => {
+  const cleanQ = String(query || '').trim().toLowerCase();
+  if (!cleanQ) return true;
+  const qDigits = normalizePhoneDigits(cleanQ);
+  const textMatch = fields.some((f) => String(f || '').toLowerCase().includes(cleanQ));
+  if (textMatch) return true;
+  if (qDigits.length >= 3) {
+    return fields.some((f) => {
+      const fDigits = normalizePhoneDigits(f);
+      return Boolean(fDigits) && fDigits.includes(qDigits);
+    });
+  }
+  return false;
+};
+
+export const getEffectiveReplyQueueStatus = (person: Partial<Candidate> = {}): ReplyQueueStatus => {
+  if (
+    person.replyQueueStatus === 'replied' ||
+    person.replyQueueStatus === 'unsent' ||
+    person.replyQueueStatus === 'waiting_reply'
+  ) {
+    return person.replyQueueStatus;
+  }
+  if ((person.sendAttemptCount || 0) > 0 || Boolean(person.lastSentAt)) {
+    return 'waiting_reply';
+  }
+  return 'unsent';
+};
+
+export const getWaitingReplyDays = (
+  person: Partial<Candidate> = {},
+  todayYmd?: string
+): number => {
+  const rawRef = String(person.lastSentAt || person.lastContactDate || '').trim();
+  if (!rawRef) return 0;
+  const ts = parseFlexibleDateToTimestamp(rawRef.slice(0, 10), 2026);
+  if (!ts) return 0;
+  const baseDate = todayYmd
+    ? new Date(`${todayYmd}T00:00:00`)
+    : new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate());
+  return Math.max(0, Math.floor((baseDate.getTime() - ts) / 86400000));
+};
+
+const getCandidateActivityTimestampMs = (person: Partial<Candidate> = {}): number => {
+  const updatedMs = person.updatedAt ? Date.parse(person.updatedAt) : 0;
+  if (updatedMs && !Number.isNaN(updatedMs)) return updatedMs;
+  const lastContactTs = parseFlexibleDateToTimestamp(person.lastContactDate || '', 2026);
+  if (lastContactTs > 0) return lastContactTs;
+  const lastSentTs = parseFlexibleDateToTimestamp(
+    String(person.lastSentAt || '').slice(0, 10),
+    2026
+  );
+  if (lastSentTs > 0) return lastSentTs;
+  return 0;
+};
+
+export const compareCandidatesByReplyQueue = (
+  a: Candidate,
+  b: Candidate,
+  sortDir: 'newest' | 'oldest' = 'newest'
+): number => {
+  const rankOf = (c: Candidate): number => {
+    const st = getEffectiveReplyQueueStatus(c);
+    if (st === 'replied') return 0; // Top 1: 🔥 返信あり（要対応）
+    if (st === 'unsent') return 1; // Top 2: 🆕 未送信・未連絡
+    return 2; // Bottom: 📤 送信済（返信待ち）
+  };
+  const rA = rankOf(a);
+  const rB = rankOf(b);
+  if (rA !== rB) return rA - rB;
+
+  const tsA = getCandidateActivityTimestampMs(a);
+  const tsB = getCandidateActivityTimestampMs(b);
+  if (tsA !== tsB) {
+    return sortDir === 'oldest' ? tsA - tsB : tsB - tsA;
+  }
+  return String(a.id || '').localeCompare(String(b.id || ''));
+};
+
+export const shouldAutoResurfacePausedCandidate = (
+  person: Partial<Candidate> = {},
+  todayYmd?: string
+): boolean => {
+  const st = String(person.progressStatus || '').trim();
+  if (st !== '保留・連絡待ち（資格取得後再開）') return false;
+  const rem = String(person.resumeReminderDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rem)) return false;
+  const today =
+    todayYmd ||
+    new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return rem <= today;
+};
+
+/**
+ * Extract confirmed current prefecture STRICTLY from `address` ONLY.
+ * NEVER infer or guess from `desiredArea`, memo, or anything else.
+ * Returns empty string if `address` has no confirmed prefecture.
+ */
+export const extractConfirmedResidencePrefecture = (address?: string): string => {
+  const clean = String(address || '').trim();
+  if (!clean) return '';
+  if (/^(?:未定|不明|未確認|未記入|未入力|なし|無|n\/a|-+|—+)$/i.test(clean)) {
+    return '';
+  }
+  for (const pref of PREFECTURE_PATTERNS) {
+    if (pref.rx.test(clean)) {
+      return pref.shortLabel;
+    }
+  }
+  return '';
+};
+
+export const resolveCandidateNativePitchLang = (
+  nationality?: string
+): 'vi' | 'mm' | 'id' | 'jp' => {
+  const nat = normalizeCandidateNationality(nationality);
+  if (nat === 'ベトナム') return 'vi';
+  if (nat === 'ミャンマー') return 'mm';
+  if (nat === 'インドネシア') return 'id';
+  return 'jp';
+};
+
+export const buildSingleJobCandidatePitch = (
+  person: Partial<Candidate> = {},
+  comp: KyujinCompany,
+  slot: KyujinSlot
+): { lang: 'vi' | 'mm' | 'id' | 'jp'; text: string } => {
+  const lang = resolveCandidateNativePitchLang(person.nationality);
+  const displayName =
+    (!isInvalidDisplayName(person.fbName) && String(person.fbName || '').trim()) ||
+    (!isInvalidDisplayName(person.name) && String(person.name || '').trim()) ||
+    '';
+
+  const jobCode = formatAnonymousJobCodeBadge(comp, slot);
+  const industry = slot.industry || comp.industry || '特定技能';
+  const rawArea = formatPublicArea(slot.area || '') || slot.area || '日本国内';
+  const publicAreaJp =
+    anonymizeKyujinTextForCandidate(rawArea, comp, slot, 'jp')
+      .replace(/(?:当施設|当事業所|当該企業)/g, '')
+      .replace(/^[（(\s、・/:：]+|[）)\s、・/:：]+$/g, '')
+      .trim() || '日本国内';
+  const salary = String(slot.salary || '').trim() || '要相談';
+  const netSalary = String(slot.estimatedNetSalary || '').trim();
+  const housing = String(slot.housingSupport || '').trim() || '要確認';
+  const minJlpt = String(slot.minJlpt || '').trim() || '応相談';
+
+  if (lang === 'vi') {
+    const body = buildAnonymousJobPostText(comp, slot, 'vi');
+    const greet = displayName
+      ? `Chào ${displayName} nhé! Bên mình vừa lọc được 1 đơn mới rất khớp với điều kiện của bạn (ẩn danh tên công ty trước phỏng vấn):`
+      : `Chào bạn nhé! Bên mình vừa lọc được 1 đơn mới rất khớp với điều kiện của bạn (ẩn danh tên công ty trước phỏng vấn):`;
+    return {
+      lang,
+      text: `${greet}\n\n${body}\n\nNếu bạn thấy phù hợp, nhắn lại để mình sắp xếp giữ suất phỏng vấn sớm nhất nhé!`,
+    };
+  }
+
+  if (lang === 'mm') {
+    const greetMm = displayName ? `မင်္ဂလာပါ ${displayName}!` : 'မင်္ဂလာပါ!';
+    return {
+      lang,
+      text: `${greetMm} သင့်အခြေအနေနှင့် ကိုက်ညီသော အလုပ်အကိုင်အသစ်တစ်ခုကို မိတ်ဆက်ပေးလိုပါသည် (အင်တာဗျူးမတိုင်မီ ကုမ္ပဏီအမည်ကို လျှို့ဝှက်ထားပါသည်) -\n\n・အလုပ်ကုဒ်: ${jobCode}\n・လုပ်ငန်းအမျိုးအစား: ${industry}\n・နေရာ: ${publicAreaJp}\n・လစာ: ${salary}${netSalary ? ` (ခန့်မှန်းလက်တင်: ${netSalary})` : ''}\n・ဂျပန်စာလိုအပ်ချက်: ${minJlpt}\n・အဆောင်: ${housing}\n\nစိတ်ဝင်စားပါက အင်တာဗျူးစီစဉ်ပေးနိုင်ရန် ပြန်လည်ဆက်သွယ်ပေးပါနော်!`,
+    };
+  }
+
+  if (lang === 'id') {
+    const greetId = displayName ? `Halo ${displayName}!` : 'Halo!';
+    return {
+      lang,
+      text: `${greetId} Kami punya rekomendasi lowongan Tokutei Ginou terbaru yang cocok dengan profil Anda (nama perusahaan dirahasiakan sebelum interview):\n\n・Kode Lowongan: ${jobCode}\n・Bidang: ${industry}\n・Lokasi: ${publicAreaJp}\n・Gaji: ${salary}${netSalary ? ` (Estimasi bersih: ${netSalary})` : ''}\n・Level Bahasa Jepang: ${minJlpt}\n・Asrama / Tempat tinggal: ${housing}\n\nJika berminat, silakan balas pesan ini agar kami segera jadwalkan interview untuk Anda!`,
+    };
+  }
+
+  // 'jp'
+  const bodyJp = buildAnonymousJobPostText(comp, slot, 'jp');
+  const greetJp = displayName
+    ? `${displayName}さん、こんにちは！ご希望条件に合う新しい非公開求人がございますのでご案内いたします。`
+    : 'こんにちは！ご希望条件に合う新しい非公開求人がございますのでご案内いたします。';
+  return {
+    lang: 'jp',
+    text: `${greetJp}\n\n${bodyJp}`,
+  };
+};
+
+export interface KyujinFbRotationItem {
+  company: KyujinCompany;
+  slot: KyujinSlot;
+  status: 'never' | 'due_7d' | 'recent_ok';
+  daysSinceLastPost: number | null;
+  postCount: number;
+  lastPostedDate: string;
+  isRecommendedToday: boolean;
+}
+
+export const evaluateKyujinFbPostingRotation = (
+  kyujins: KyujinCompany[] = [],
+  todayYmd?: string
+): {
+  todayYmd: string;
+  todayWeekdayJa: string;
+  items: KyujinFbRotationItem[];
+  recommendedToday: KyujinFbRotationItem[];
+  unpostedCount: number;
+  dueCount: number;
+} => {
+  const today =
+    todayYmd ||
+    new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const [yy, mm, dd] = today.split('-').map(Number);
+  const dt = new Date(Date.UTC(yy || 2026, (mm || 1) - 1, dd || 1));
+  const dow = dt.getUTCDay();
+  const weekdayJa = ['日', '月', '火', '水', '木', '金', '土'][dow] || '月';
+
+  const activeSlots: Array<{ company: KyujinCompany; slot: KyujinSlot }> = [];
+  kyujins.forEach((company) => {
+    const compClosed = /終了|停止|停止中|クローズ/.test(String(company.recruitmentStatus || ''));
+    if (compClosed) return;
+    (company.areaBreakdown || []).forEach((slot) => {
+      const slotClosed = /終了|停止|停止中|クローズ/.test(String(slot.recruitmentStatus || ''));
+      if (!slotClosed) {
+        activeSlots.push({ company, slot });
+      }
+    });
+  });
+
+  const allItems: KyujinFbRotationItem[] = activeSlots.map(({ company, slot }) => {
+    const dates = Array.isArray(slot.fbPostedDates)
+      ? slot.fbPostedDates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort()
+      : [];
+    const lastPostedDate =
+      (slot.lastFbPostedDate && /^\d{4}-\d{2}-\d{2}$/.test(slot.lastFbPostedDate)
+        ? slot.lastFbPostedDate
+        : '') ||
+      dates[dates.length - 1] ||
+      '';
+    const postCount =
+      typeof slot.fbPostCount === 'number' && slot.fbPostCount >= dates.length
+        ? slot.fbPostCount
+        : dates.length;
+
+    let daysSinceLastPost: number | null = null;
+    if (lastPostedDate) {
+      const [ly, lm, ld] = lastPostedDate.split('-').map(Number);
+      const lastDt = new Date(Date.UTC(ly, lm - 1, ld));
+      daysSinceLastPost = Math.max(0, Math.floor((dt.getTime() - lastDt.getTime()) / 86400000));
+    }
+
+    const status: KyujinFbRotationItem['status'] =
+      !lastPostedDate || postCount === 0
+        ? 'never'
+        : daysSinceLastPost !== null && daysSinceLastPost >= 7
+        ? 'due_7d'
+        : 'recent_ok';
+
+    return {
+      company,
+      slot,
+      status,
+      daysSinceLastPost,
+      postCount,
+      lastPostedDate,
+      isRecommendedToday: false,
+    };
+  });
+
+  // Sort eligible pool: never posted first, then oldest posted (>=7 days)
+  const eligible = allItems
+    .filter((it) => it.status === 'never' || it.status === 'due_7d')
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'never' ? -1 : 1;
+      const dA = a.daysSinceLastPost ?? 9999;
+      const dB = b.daysSinceLastPost ?? 9999;
+      if (dA !== dB) return dB - dA;
+      return `${a.company.id}_${a.slot.slotId}`.localeCompare(`${b.company.id}_${b.slot.slotId}`);
+    });
+
+  // Evenly distribute across 7 days (minimum 3/day up to Math.ceil(totalActive/7) or max 8)
+  const targetDailyCount = Math.min(
+    Math.max(3, Math.ceil(Math.max(activeSlots.length, 1) / 7)),
+    8
+  );
+  // Rotate starting offset softly over eligible due items while always prioritizing never-posted first
+  const neverList = eligible.filter((e) => e.status === 'never');
+  const dueList = eligible.filter((e) => e.status === 'due_7d');
+  const pickedIds = new Set<string>();
+  const recommendedToday: KyujinFbRotationItem[] = [];
+
+  const pushPick = (item: KyujinFbRotationItem) => {
+    const key = `${item.company.id}::${item.slot.slotId}`;
+    if (pickedIds.has(key) || recommendedToday.length >= targetDailyCount) return;
+    pickedIds.add(key);
+    item.isRecommendedToday = true;
+    recommendedToday.push(item);
+  };
+
+  // Pick unposted evenly (rotate by day of week when pool is large, otherwise first items)
+  if (neverList.length > targetDailyCount) {
+    const sliceIdx = (dow * 2) % neverList.length;
+    for (let i = 0; i < neverList.length && recommendedToday.length < targetDailyCount; i++) {
+      pushPick(neverList[(sliceIdx + i) % neverList.length]);
+    }
+  } else {
+    neverList.forEach(pushPick);
+  }
+  dueList.forEach(pushPick);
+
+  return {
+    todayYmd: today,
+    todayWeekdayJa: weekdayJa,
+    items: allItems,
+    recommendedToday,
+    unpostedCount: allItems.filter((i) => i.status === 'never').length,
+    dueCount: eligible.length,
+  };
+};
+
+export const buildFbJobRecruitPostCopy = (
+  comp: KyujinCompany,
+  slot: KyujinSlot,
+  lang: 'vi' | 'jp' = 'vi'
+): string => {
+  const body = buildAnonymousJobPostText(comp, slot, lang);
+  if (lang === 'jp') {
+    return `${body}\n\n📩 ご応募・オンライン面談（無料）のご予約はこちら：\n👉 ${SHARED_MENDAN_BOOKING_URL}`;
+  }
+  return `${body}\n\n📩 Đăng ký ứng tuyển & đặt lịch tư vấn miễn phí (15 phút) tại đây:\n👉 ${SHARED_MENDAN_BOOKING_URL}\n(Hỗ trợ hoàn thiện hồ sơ CV / Rirekisho & xin visa trọn gói 0đ phí!)`;
+};
+
 

@@ -33,7 +33,12 @@ export type ReplyScenario =
   | 'missing_info_request'
   | 'post_interview_followup'
   | 'other_company_accepted'
-  | 'no_response_close';
+  | 'no_response_close'
+  | 'open_search_followup'
+  | 'proxy_referral';
+
+export type ContactChannelType = 'self' | 'friend_free' | 'third_party_paid';
+export type ReplyQueueStatus = 'replied' | 'unsent' | 'waiting_reply';
 
 export type CandidateViewMode = 'list' | 'card';
 
@@ -114,6 +119,15 @@ export interface Candidate {
   replyPersonalityInsight?: CandidateReplyInsight;
   movedToWeeklyFollowupId?: string;
   lifecycleTimeline?: LifecycleTimelineEvent[];
+  contactChannelType?: ContactChannelType;
+  proxyContactName?: string;
+  referralFeeNote?: string;
+  replyQueueStatus?: ReplyQueueStatus;
+  sendAttemptCount?: number;
+  lastSentAt?: string;
+  resumeReminderDate?: string;
+  autoDeclinedReason?: string;
+  accountLostNote?: string;
   _isSchool?: boolean;
 }
 
@@ -236,6 +250,9 @@ export interface KyujinSlot {
   overseasRecruitOk?: string;
   salaryManuallyEdited?: boolean;
   manualProtectedFields?: string[];
+  fbPostedDates?: string[];
+  fbPostCount?: number;
+  lastFbPostedDate?: string;
 }
 
 export interface KyujinCompany {

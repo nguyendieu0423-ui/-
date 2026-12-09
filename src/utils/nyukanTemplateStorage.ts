@@ -18,6 +18,7 @@ import {
   stripPlaceholderExampleValue,
 } from './nyukanHelpers';
 import {
+  abbreviateCompanyKabushiki,
   formatDateSeireki,
   sanitizeResidenceCardNumber,
   toSeirekiParts,
@@ -84,11 +85,14 @@ export interface NyukanPersonData {
   visaExpiry?: string; // YYYY-MM-DD
   industry: string; // 特定産業分野
   jobCategory: string; // 業務区分
+  resignationDate?: string; // 対象者ごとの退職日（YYYY-MM-DD）
+  supportEndDate?: string; // 対象者ごとの支援終了日（YYYY-MM-DD）
+  reasonCode?: string; // 対象者ごとの退職事由コード
 }
 
 export interface Nyukan312FormData {
   person: NyukanPersonData;
-  batchPeople?: NyukanPersonData[]; // When exporting 3-1号別紙 for multiple leavers
+  batchPeople?: NyukanPersonData[]; // When exporting 3-1号別紙 or batch ZIP for multiple leavers
   terminationDate: string; // YYYY-MM-DD (雇用契約終了年月日)
   supportEndDate?: string; // YYYY-MM-DD (支援委託契約終了日)
   submissionMethod?: string; // 電子申請 / 窓口・郵送
@@ -102,6 +106,7 @@ export interface Nyukan312FormData {
 
 export interface Nyukan34FormData {
   person: NyukanPersonData;
+  batchPeople?: NyukanPersonData[];
   occurrenceDate: string; // YYYY-MM-DD (受入れ困難事由発生年月日)
   reasonCode: string;
   reasonDetailNote: string; // 受入れが困難となった理由
@@ -127,6 +132,7 @@ export interface Nyukan16BesshiFormData {
   bilingualLang: NyukanBilingualLang;
   companyName: string;
   workplaces: WorkplaceLocationEntry[];
+  eventDate?: string;
   submissionDate?: string;
   signatureImageDataUrl?: string;
 }
@@ -1337,7 +1343,98 @@ function computeLabelBasedPatchesWithPlan(
   return { patches, hideRows1BasedBySheet, besshiMetaBySheet };
 }
 
-function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: number, value: string): string {
+function extractStyleIndexFromCellTag(xml: string, cellRef: string): string {
+  const existingCellRx = new RegExp(
+    `<c\\b([^>]*?\\br="${cellRef}"(?:[^>/]|/(?!>))*)(?:/>|>(?:(?!</c>)[\\s\\S])*</c>)`
+  );
+  const m = xml.match(existingCellRx);
+  if (!m) return '0';
+  const sMatch = (m[1] || '').match(/\bs="([^"]*)"/);
+  return sMatch ? sMatch[1] : '0';
+}
+
+function createCenteredShrinkToFitStyleXml(
+  stylesXml: string,
+  sourceStyleIndices: Iterable<string>
+): { updatedStylesXml: string; styleMap: Map<string, string> } {
+  const styleMap = new Map<string, string>();
+  const uniqueSources = Array.from(new Set(sourceStyleIndices)).filter((s) => /^\d+$/.test(s));
+  if (uniqueSources.length === 0) {
+    return { updatedStylesXml: stylesXml, styleMap };
+  }
+
+  const cellXfsRx = /(<cellXfs\b[^>]*\bcount="(\d+)"[^>]*>)([\s\S]*?)(<\/cellXfs>)/;
+  const cellXfsMatch = stylesXml.match(cellXfsRx);
+  if (!cellXfsMatch) {
+    return { updatedStylesXml: stylesXml, styleMap };
+  }
+
+  const openTag = cellXfsMatch[1];
+  const origCount = Number.parseInt(cellXfsMatch[2], 10);
+  const inner = cellXfsMatch[3];
+  const closeTag = cellXfsMatch[4];
+
+  const xfItems: string[] = [];
+  const xfRx = /<xf\b(?:[^>/]|\/(?!>))*(?:\/>|>[\s\S]*?<\/xf>)/g;
+  let xm: RegExpExecArray | null;
+  while ((xm = xfRx.exec(inner)) !== null) {
+    xfItems.push(xm[0]);
+  }
+  if (xfItems.length === 0) {
+    return { updatedStylesXml: stylesXml, styleMap };
+  }
+
+  const appendedXfs: string[] = [];
+  let nextIdx = Number.isFinite(origCount) ? Math.max(origCount, xfItems.length) : xfItems.length;
+
+  for (const srcIdxStr of uniqueSources) {
+    const srcIdx = Number.parseInt(srcIdxStr, 10);
+    const baseXf = xfItems[srcIdx] || xfItems[0];
+    if (!baseXf) continue;
+
+    let clonedXf = baseXf;
+    if (clonedXf.endsWith('/>')) {
+      const attrs = clonedXf.slice(3, -2);
+      const cleanAttrs = attrs.replace(/\s*\bapplyAlignment="[^"]*"/g, '');
+      clonedXf = `<xf${cleanAttrs} applyAlignment="1"><alignment horizontal="center" vertical="center" shrinkToFit="1"/></xf>`;
+    } else {
+      const openEnd = clonedXf.indexOf('>');
+      const openAttrs = clonedXf.slice(3, openEnd).replace(/\s*\bapplyAlignment="[^"]*"/g, '');
+      let xfBody = clonedXf.slice(openEnd + 1, -'</xf>'.length);
+      if (/<alignment\b[^>]*\/>/.test(xfBody)) {
+        xfBody = xfBody.replace(
+          /<alignment\b[^>]*\/>/,
+          '<alignment horizontal="center" vertical="center" shrinkToFit="1"/>'
+        );
+      } else if (/<alignment\b[^>]*>[\s\S]*?<\/alignment>/.test(xfBody)) {
+        xfBody = xfBody.replace(
+          /<alignment\b[^>]*>[\s\S]*?<\/alignment>/,
+          '<alignment horizontal="center" vertical="center" shrinkToFit="1"/>'
+        );
+      } else {
+        xfBody = `${xfBody}<alignment horizontal="center" vertical="center" shrinkToFit="1"/>`;
+      }
+      clonedXf = `<xf${openAttrs} applyAlignment="1">${xfBody}</xf>`;
+    }
+
+    styleMap.set(srcIdxStr, String(nextIdx));
+    appendedXfs.push(clonedXf);
+    nextIdx += 1;
+  }
+
+  const updatedOpenTag = openTag.replace(/\bcount="\d+"/, `count="${nextIdx}"`);
+  const updatedCellXfs = `${updatedOpenTag}${inner}${appendedXfs.join('')}${closeTag}`;
+  const updatedStylesXml = stylesXml.replace(cellXfsRx, updatedCellXfs);
+  return { updatedStylesXml, styleMap };
+}
+
+function patchCellInWorksheetXml(
+  xml: string,
+  cellRef: string,
+  rowNumber1Based: number,
+  value: string,
+  styleOverrideMap?: Map<string, string>
+): string {
   const safeVal = escapeXmlText(value);
   const inlineCellTag = (styleAttr: string) =>
     `<c r="${cellRef}"${styleAttr} t="inlineStr"><is><t xml:space="preserve">${safeVal}</t></is></c>`;
@@ -1349,10 +1446,15 @@ function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: 
   const existingMatch = xml.match(existingCellRx);
   if (existingMatch) {
     const openTagAttrs = existingMatch[1] || '';
-    const styleMatch = openTagAttrs.match(/\bs="[^"]*"/);
-    const styleAttr = styleMatch ? ` ${styleMatch[0]}` : '';
+    const styleMatch = openTagAttrs.match(/\bs="([^"]*)"/);
+    const origStyle = styleMatch ? styleMatch[1] : '0';
+    const mappedStyle = styleOverrideMap?.get(origStyle) || (styleMatch ? styleMatch[1] : '');
+    const styleAttr = mappedStyle ? ` s="${mappedStyle}"` : '';
     return xml.replace(existingCellRx, inlineCellTag(styleAttr));
   }
+
+  const defaultStyle = styleOverrideMap?.get('0');
+  const fallbackStyleAttr = defaultStyle ? ` s="${defaultStyle}"` : '';
 
   // Insert inside existing <row r="N"...>...</row>
   const rowRx = new RegExp(`(<row\\b[^>]*\\br="${rowNumber1Based}"[^>]*>)([\\s\\S]*?)(</row>)`);
@@ -1360,7 +1462,7 @@ function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: 
   if (rowMatch) {
     const targetColIdx = lettersToColIndex(cellRef.replace(/\d+$/, ''));
     const inner = rowMatch[2];
-    const newCell = inlineCellTag('');
+    const newCell = inlineCellTag(fallbackStyleAttr);
     // Insert at sorted column position
     const cellRegex = /<c\b[^>]*?\br="([A-Z]+)\d+"(?:[^>/]|\/(?!>))*(?:\/>|>(?:(?!<\/c>)[\s\S])*<\/c>)/g;
     let insertPos = inner.length;
@@ -1379,7 +1481,7 @@ function patchCellInWorksheetXml(xml: string, cellRef: string, rowNumber1Based: 
   const sheetDataEnd = '</sheetData>';
   const idx = xml.indexOf(sheetDataEnd);
   if (idx >= 0) {
-    const newRow = `<row r="${rowNumber1Based}">${inlineCellTag('')}</row>`;
+    const newRow = `<row r="${rowNumber1Based}">${inlineCellTag(fallbackStyleAttr)}</row>`;
     return xml.slice(0, idx) + newRow + xml.slice(idx);
   }
   return xml;
@@ -1559,14 +1661,39 @@ export async function applyPatchesToOfficialExcelTemplate(
     }
   }
 
+  // Load original worksheet XMLs so we can preserve and clone cell styles with center + shrinkToFit
+  const sheetXmlCache = new Map<string, string>();
+  const usedStyleIndices = new Set<string>(['0']);
+  for (const [sheetPath, sheetPatches] of patchesByPath.entries()) {
+    const sf = zip.file(sheetPath);
+    if (!sf) continue;
+    const xml = await sf.async('string');
+    sheetXmlCache.set(sheetPath, xml);
+    for (const p of sheetPatches) {
+      const cellRef = `${colIndexToLetters(p.c)}${p.r + 1}`;
+      usedStyleIndices.add(extractStyleIndexFromCellTag(xml, cellRef));
+    }
+  }
+
+  let styleOverrideMap: Map<string, string> | undefined;
+  const stylesFile = zip.file('xl/styles.xml');
+  if (stylesFile && patches.length > 0) {
+    const origStylesXml = await stylesFile.async('string');
+    const styleResult = createCenteredShrinkToFitStyleXml(origStylesXml, usedStyleIndices);
+    if (styleResult.styleMap.size > 0) {
+      styleOverrideMap = styleResult.styleMap;
+      zip.file('xl/styles.xml', styleResult.updatedStylesXml);
+    }
+  }
+
   for (const sheetPath of targetSheetPaths) {
     const sheetFile = zip.file(sheetPath);
     if (!sheetFile) continue;
-    let xml = await sheetFile.async('string');
+    let xml = sheetXmlCache.get(sheetPath) ?? (await sheetFile.async('string'));
     const sheetPatches = patchesByPath.get(sheetPath) || [];
     for (const p of sheetPatches) {
       const cellRef = `${colIndexToLetters(p.c)}${p.r + 1}`;
-      xml = patchCellInWorksheetXml(xml, cellRef, p.r + 1, p.value);
+      xml = patchCellInWorksheetXml(xml, cellRef, p.r + 1, p.value, styleOverrideMap);
     }
     const rowsToHide = hideRowsByPath.get(sheetPath) || [];
     for (const row1Based of rowsToHide) {
@@ -1585,9 +1712,48 @@ export async function applyPatchesToOfficialExcelTemplate(
   return await zip.generateAsync({ type: 'uint8array' });
 }
 
+function sanitizeFileNameToken(raw: string, fallback: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[\\/:*?"<>|\s]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
+export function buildNyukanExportFileName(
+  formLabel: string,
+  companyName: string | undefined,
+  personName: string | undefined,
+  eventDate?: string
+): string {
+  const formPart = sanitizeFileNameToken(formLabel, '届出書');
+  const abbrComp = abbreviateCompanyKabushiki(companyName || '');
+  const parts: string[] = [formPart];
+  if (abbrComp) parts.push(sanitizeFileNameToken(abbrComp, '企業'));
+  if (personName) parts.push(sanitizeFileNameToken(personName, '対象者'));
+  const cleanDate = String(eventDate || '').trim();
+  if (cleanDate) parts.push(sanitizeFileNameToken(cleanDate, ''));
+  return `${parts.filter(Boolean).join('_')}.xlsx`;
+}
+
 export function triggerUint8ArrayExcelDownload(bytes: Uint8Array, fileName: string): void {
   const blob = new Blob([bytes.buffer as ArrayBuffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function triggerUint8ArrayZipDownload(bytes: Uint8Array, fileName: string): void {
+  const blob = new Blob([bytes.buffer as ArrayBuffer], {
+    type: 'application/zip',
   });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1925,7 +2091,7 @@ export async function buildBuiltin16BesshiOoxmlBytes(form: Nyukan16BesshiFormDat
           cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         } else {
           cell.font = { name: 'Yu Gothic', size: 9.5 };
-          cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', shrinkToFit: true };
         }
       }
     } else if (rIdx === 3) {
@@ -1948,9 +2114,9 @@ export async function buildBuiltin16BesshiOoxmlBytes(form: Nyukan16BesshiFormDat
         cell.border = fullBorder;
         cell.font = { name: 'Yu Gothic', size: 9 };
         cell.alignment = {
-          horizontal: c === 1 || c === 6 ? 'center' : 'left',
+          horizontal: 'center',
           vertical: 'middle',
-          wrapText: true,
+          shrinkToFit: true,
         };
       }
     } else if (rIdx === dataEndIdx + 1) {
@@ -2000,66 +2166,261 @@ export async function buildBuiltin16BesshiOoxmlBytes(form: Nyukan16BesshiFormDat
   return new Uint8Array(buffer as ArrayBuffer);
 }
 
-export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<string> {
-  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
-  const safeName = (isBatch ? `${form.company.companyName || 'Company'}_${form.batchPeople!.length}名` : form.person.fullName || 'Candidate')
-    .replace(/[\\/:*?"<>|\s]+/g, '_');
-  const fileName = `参考様式第3-1-2号_${safeName}.xlsx`;
+async function buildExcelJsBufferFromAoaSheet(
+  sheets: Array<{
+    name: string;
+    rows: unknown[][];
+    colWidths: number[];
+    dataColIndices?: number[];
+  }>
+): Promise<Uint8Array> {
+  const wb = new ExcelJS.Workbook();
+  const thinBorder: Partial<ExcelJS.Border> = { style: 'thin', color: { argb: 'FFCBD5E1' } };
+  const fullBorder: Partial<ExcelJS.Borders> = {
+    top: thinBorder,
+    left: thinBorder,
+    bottom: thinBorder,
+    right: thinBorder,
+  };
+
+  for (const s of sheets) {
+    const ws = wb.addWorksheet(s.name, {
+      pageSetup: {
+        paperSize: 9,
+        orientation: 'portrait',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 1,
+        horizontalCentered: true,
+      },
+    });
+    ws.columns = s.colWidths.map((w) => ({ width: w }));
+    s.rows.forEach((rowVals, rIdx) => {
+      const row = ws.getRow(rIdx + 1);
+      const isSectionHeader =
+        rowVals.length > 0 &&
+        /^[①②③④⑤ｃc]\s/.test(String(rowVals[0] || '').trim());
+      const isTableHeaderRow =
+        s.name.includes('別紙') &&
+        rowVals.some((v) => String(v || '') === '氏名（ローマ字）');
+      const isEmptySpacer = rowVals.every((v) => String(v ?? '').trim() === '');
+
+      rowVals.forEach((val, cIdx) => {
+        const cell = row.getCell(cIdx + 1);
+        cell.value = val as ExcelJS.CellValue;
+        if (isEmptySpacer) return;
+        cell.border = fullBorder;
+
+        if (rIdx === 0 || isSectionHeader || isTableHeaderRow) {
+          cell.font = { name: 'Yu Gothic', size: rIdx === 0 ? 11 : 9.5, bold: true };
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: isTableHeaderRow ? 'FFE2E8F0' : 'FFF1F5F9' },
+          };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', shrinkToFit: true };
+        } else if (
+          !s.name.includes('別紙') &&
+          (cIdx === 0 || cIdx === 2) &&
+          rIdx >= 4 &&
+          rIdx < s.rows.length - 1
+        ) {
+          cell.font = { name: 'Yu Gothic', size: 9.5, bold: true };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', shrinkToFit: true };
+        } else {
+          cell.font = { name: 'Yu Gothic', size: 9.5 };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', shrinkToFit: true };
+        }
+      });
+      if (!isEmptySpacer) row.height = rIdx === 0 ? 24 : 20;
+    });
+  }
+
+  const buffer = await wb.xlsx.writeBuffer();
+  return new Uint8Array(buffer as ArrayBuffer);
+}
+
+async function generate312SinglePersonBytes(
+  form: Nyukan312FormData,
+  personOverride?: NyukanPersonData
+): Promise<Uint8Array> {
+  const effectivePerson = personOverride || form.person;
+  const effectiveTerminationDate = effectivePerson.resignationDate || form.terminationDate;
+  const effectiveSupportEndDate =
+    effectivePerson.supportEndDate || form.supportEndDate || effectiveTerminationDate;
+  const effectiveReasonCode = effectivePerson.reasonCode || form.reasonCode;
+  const effectiveReasonCategory =
+    effectivePerson.reasonCode && /^02/.test(effectivePerson.reasonCode)
+      ? 'employer'
+      : form.reasonCategory;
 
   const customTpl = await getOfficialNyukanTemplateBuffer('3-1-2');
   if (customTpl) {
     const patches = computeLabelBasedPatches(customTpl, '3-1-2', {
-      person: form.person,
-      terminationDate: form.terminationDate,
-      supportEndDate: form.supportEndDate,
+      person: effectivePerson,
+      terminationDate: effectiveTerminationDate,
+      supportEndDate: effectiveSupportEndDate,
       submissionDate: form.submissionDate,
-      reasonCode: form.reasonCode,
-      reasonCategory: form.reasonCategory,
+      reasonCode: effectiveReasonCode,
+      reasonCategory: effectiveReasonCategory,
       reasonDetailNote: form.reasonDetailNote,
       company: form.company,
       supportOrg: form.supportOrg,
     });
-    const outBytes = await applyPatchesToOfficialExcelTemplate(customTpl, patches);
-    triggerUint8ArrayExcelDownload(outBytes, fileName);
+    return await applyPatchesToOfficialExcelTemplate(customTpl, patches);
+  }
 
-    if (isBatch && form.batchPeople) {
-      const besshiTpl = await getOfficialNyukanTemplateBuffer('3-1-besshi');
-      if (besshiTpl) {
-        const besshiPatches = computeLabelBasedPatches(besshiTpl, '3-1-besshi', {
-          batchPeople: form.batchPeople,
-          terminationDate: form.terminationDate,
-          reasonCode: form.reasonCode,
-          reasonCategory: form.reasonCategory,
-          company: form.company,
-          supportOrg: form.supportOrg,
-        });
-        const besshiBytes = await applyPatchesToOfficialExcelTemplate(besshiTpl, besshiPatches);
-        triggerUint8ArrayExcelDownload(besshiBytes, `参考様式第3-1号別紙_${safeName}.xlsx`);
-      } else {
-        const wbB = XLSX.utils.book_new();
-        const wsB = XLSX.utils.aoa_to_sheet([
-          ['参考様式第３－１号（別紙）', '届出対象となる特定技能外国人の一覧'],
-          ['No.', '氏名（ローマ字）', '性別', '生年月日', '国籍・地域', '在留カード番号', '特定産業分野', '業務区分'],
-          ...form.batchPeople.map((p, idx) => [
-            idx + 1,
-            p.fullName,
-            p.gender,
-            formatJpDateFields(p.birthDate),
-            p.nationality,
-            sanitizeResidenceCardNumber(p.residenceCardNumber),
-            p.industry,
-            p.jobCategory,
-          ]),
-        ]);
-        XLSX.utils.book_append_sheet(wbB, wsB, '参考様式第3-1号別紙');
-        XLSX.writeFile(wbB, `参考様式第3-1号別紙_${safeName}.xlsx`);
+  const wbSheetJs = buildBuiltin312Workbook({
+    ...form,
+    person: effectivePerson,
+    batchPeople: undefined,
+    terminationDate: effectiveTerminationDate,
+    supportEndDate: effectiveSupportEndDate,
+    reasonCode: effectiveReasonCode,
+    reasonCategory: effectiveReasonCategory,
+  });
+  const ws = wbSheetJs.Sheets['参考様式第3-1-2号'];
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+  return await buildExcelJsBufferFromAoaSheet([
+    { name: '参考様式第3-1-2号', rows, colWidths: [24, 36, 22, 36] },
+  ]);
+}
+
+async function generate31BesshiBytes(form: Nyukan312FormData): Promise<Uint8Array | null> {
+  if (!form.batchPeople || form.batchPeople.length <= 1) return null;
+  const besshiTpl = await getOfficialNyukanTemplateBuffer('3-1-besshi');
+  if (besshiTpl) {
+    const besshiPatches = computeLabelBasedPatches(besshiTpl, '3-1-besshi', {
+      batchPeople: form.batchPeople,
+      terminationDate: form.terminationDate,
+      reasonCode: form.reasonCode,
+      reasonCategory: form.reasonCategory,
+      company: form.company,
+      supportOrg: form.supportOrg,
+    });
+    return await applyPatchesToOfficialExcelTemplate(besshiTpl, besshiPatches);
+  }
+  const besshiRows: unknown[][] = [
+    ['参考様式第３－１号（別紙）', '届出対象となる特定技能外国人の一覧', '', '', '', '', '', ''],
+    ['No.', '氏名（ローマ字）', '性別', '生年月日', '国籍・地域', '在留カード番号', '特定産業分野', '業務区分'],
+    ...form.batchPeople.map((p, idx) => [
+      idx + 1,
+      p.fullName,
+      p.gender,
+      formatJpDateFields(p.birthDate),
+      p.nationality,
+      sanitizeResidenceCardNumber(p.residenceCardNumber),
+      p.industry,
+      p.jobCategory,
+    ]),
+  ];
+  return await buildExcelJsBufferFromAoaSheet([
+    {
+      name: '参考様式第3-1号別紙',
+      rows: besshiRows,
+      colWidths: [6, 28, 8, 18, 14, 18, 18, 22],
+    },
+  ]);
+}
+
+async function generate34SinglePersonBytes(
+  form: Nyukan34FormData,
+  personOverride?: NyukanPersonData
+): Promise<Uint8Array> {
+  const effectivePerson = personOverride || form.person;
+  const effectiveOccDate = effectivePerson.resignationDate || form.occurrenceDate;
+  const effectiveReasonCode = effectivePerson.reasonCode || form.reasonCode;
+  const effectiveCategory = /^0[2-5]/.test(effectiveReasonCode || '') ? 'employer' : 'foreigner';
+
+  const customTpl = await getOfficialNyukanTemplateBuffer('3-4');
+  if (customTpl) {
+    const patches = computeLabelBasedPatches(customTpl, '3-4', {
+      person: effectivePerson,
+      occurrenceDate: effectiveOccDate,
+      submissionDate: form.submissionDate,
+      reasonCode: effectiveReasonCode,
+      reasonCategory: effectiveCategory,
+      reasonDetailNote: form.reasonDetailNote,
+      transferSupportMeasures: form.transferSupportMeasures,
+      company: form.company,
+      supportOrg: form.supportOrg,
+    });
+    return await applyPatchesToOfficialExcelTemplate(customTpl, patches);
+  }
+
+  const wbSheetJs = buildBuiltin34Workbook({
+    ...form,
+    person: effectivePerson,
+    occurrenceDate: effectiveOccDate,
+    reasonCode: effectiveReasonCode,
+  });
+  const ws = wbSheetJs.Sheets['参考様式第3-4号'];
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+  return await buildExcelJsBufferFromAoaSheet([
+    { name: '参考様式第3-4号', rows, colWidths: [26, 42, 22, 36] },
+  ]);
+}
+
+export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<string> {
+  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
+  if (isBatch && form.batchPeople) {
+    const distinctDates = new Set(
+      form.batchPeople.map((p) => (p.resignationDate || form.terminationDate || '').trim()).filter(Boolean)
+    );
+    // If batch leavers have differing resignation dates, export individual Excel per person inside a ZIP archive
+    if (distinctDates.size > 1) {
+      const zip = new JSZip();
+      for (const p of form.batchPeople) {
+        const bytes = await generate312SinglePersonBytes(form, p);
+        const fName = buildNyukanExportFileName(
+          '参考様式第3-1-2号',
+          form.company.companyName,
+          p.fullName,
+          p.resignationDate || form.terminationDate
+        );
+        zip.file(fName, bytes);
       }
+      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+      const abbrComp = sanitizeFileNameToken(
+        abbreviateCompanyKabushiki(form.company.companyName || ''),
+        'Company'
+      );
+      const zipName = `参考様式第3-1-2号_${abbrComp}_${form.batchPeople.length}名_一括.zip`;
+      triggerUint8ArrayZipDownload(zipBytes, zipName);
+      return zipName;
+    }
+
+    const fileName = buildNyukanExportFileName(
+      '参考様式第3-1-2号',
+      form.company.companyName,
+      `${form.batchPeople.length}名`,
+      form.terminationDate
+    );
+    const bytes = await generate312SinglePersonBytes(form);
+    triggerUint8ArrayExcelDownload(bytes, fileName);
+
+    const besshiBytes = await generate31BesshiBytes(form);
+    if (besshiBytes) {
+      const besshiName = buildNyukanExportFileName(
+        '参考様式第3-1号別紙',
+        form.company.companyName,
+        `${form.batchPeople.length}名`,
+        form.terminationDate
+      );
+      triggerUint8ArrayExcelDownload(besshiBytes, besshiName);
     }
     return fileName;
   }
 
-  const wb = buildBuiltin312Workbook(form);
-  XLSX.writeFile(wb, fileName);
+  const fileName = buildNyukanExportFileName(
+    '参考様式第3-1-2号',
+    form.company.companyName,
+    form.person.fullName,
+    form.terminationDate || form.person.resignationDate
+  );
+  const bytes = await generate312SinglePersonBytes(form);
+  triggerUint8ArrayExcelDownload(bytes, fileName);
   return fileName;
 }
 
@@ -2107,29 +2468,42 @@ export function buildBuiltin34Workbook(form: Nyukan34FormData): XLSX.WorkBook {
 }
 
 export async function exportNyukan34Excel(form: Nyukan34FormData): Promise<string> {
-  const safeName = (form.person.fullName || 'Candidate').replace(/[\\/:*?"<>|\s]+/g, '_');
-  const fileName = `参考様式第3-4号_${safeName}.xlsx`;
-
-  const customTpl = await getOfficialNyukanTemplateBuffer('3-4');
-  if (customTpl) {
-    const patches = computeLabelBasedPatches(customTpl, '3-4', {
-      person: form.person,
-      occurrenceDate: form.occurrenceDate,
-      submissionDate: form.submissionDate,
-      reasonCode: form.reasonCode,
-      reasonCategory: /^0[2-5]/.test(form.reasonCode || '') ? 'employer' : 'foreigner',
-      reasonDetailNote: form.reasonDetailNote,
-      transferSupportMeasures: form.transferSupportMeasures,
-      company: form.company,
-      supportOrg: form.supportOrg,
-    });
-    const outBytes = await applyPatchesToOfficialExcelTemplate(customTpl, patches);
-    triggerUint8ArrayExcelDownload(outBytes, fileName);
-    return fileName;
+  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
+  if (isBatch && form.batchPeople) {
+    const distinctDates = new Set(
+      form.batchPeople.map((p) => (p.resignationDate || form.occurrenceDate || '').trim()).filter(Boolean)
+    );
+    if (distinctDates.size > 1) {
+      const zip = new JSZip();
+      for (const p of form.batchPeople) {
+        const bytes = await generate34SinglePersonBytes(form, p);
+        const fName = buildNyukanExportFileName(
+          '参考様式第3-4号',
+          form.company.companyName,
+          p.fullName,
+          p.resignationDate || form.occurrenceDate
+        );
+        zip.file(fName, bytes);
+      }
+      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+      const abbrComp = sanitizeFileNameToken(
+        abbreviateCompanyKabushiki(form.company.companyName || ''),
+        'Company'
+      );
+      const zipName = `参考様式第3-4号_${abbrComp}_${form.batchPeople.length}名_一括.zip`;
+      triggerUint8ArrayZipDownload(zipBytes, zipName);
+      return zipName;
+    }
   }
 
-  const wb = buildBuiltin34Workbook(form);
-  XLSX.writeFile(wb, fileName);
+  const fileName = buildNyukanExportFileName(
+    '参考様式第3-4号',
+    form.company.companyName,
+    form.person.fullName,
+    form.occurrenceDate || form.person.resignationDate
+  );
+  const bytes = await generate34SinglePersonBytes(form);
+  triggerUint8ArrayExcelDownload(bytes, fileName);
   return fileName;
 }
 
@@ -2137,14 +2511,58 @@ export async function exportNyukan312And34Bundle(
   form312: Nyukan312FormData,
   form34: Nyukan34FormData
 ): Promise<string[]> {
+  const people = form312.batchPeople && form312.batchPeople.length > 1 ? form312.batchPeople : null;
+  if (people) {
+    const distinctDates = new Set(
+      people.map((p) => (p.resignationDate || form312.terminationDate || '').trim()).filter(Boolean)
+    );
+    if (distinctDates.size > 1) {
+      const zip = new JSZip();
+      const fileNames: string[] = [];
+      for (const p of people) {
+        const bytes312 = await generate312SinglePersonBytes(form312, p);
+        const f312 = buildNyukanExportFileName(
+          '参考様式第3-1-2号',
+          form312.company.companyName,
+          p.fullName,
+          p.resignationDate || form312.terminationDate
+        );
+        zip.file(f312, bytes312);
+        fileNames.push(f312);
+
+        const bytes34 = await generate34SinglePersonBytes(form34, p);
+        const f34 = buildNyukanExportFileName(
+          '参考様式第3-4号',
+          form34.company.companyName,
+          p.fullName,
+          p.resignationDate || form34.occurrenceDate
+        );
+        zip.file(f34, bytes34);
+        fileNames.push(f34);
+      }
+      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+      const abbrComp = sanitizeFileNameToken(
+        abbreviateCompanyKabushiki(form312.company.companyName || ''),
+        'Company'
+      );
+      const zipName = `参考様式第3-1-2号_第3-4号_${abbrComp}_${people.length}名_一括.zip`;
+      triggerUint8ArrayZipDownload(zipBytes, zipName);
+      return [zipName];
+    }
+  }
+
   const f1 = await exportNyukan312Excel(form312);
   const f2 = await exportNyukan34Excel(form34);
   return [f1, f2];
 }
 
 export async function exportNyukan311Excel(form: Nyukan311FormData): Promise<string> {
-  const safeName = (form.person.fullName || 'Candidate').replace(/[\\/:*?"<>|\s]+/g, '_');
-  const fileName = `参考様式第3-1-1号_${safeName}.xlsx`;
+  const fileName = buildNyukanExportFileName(
+    '参考様式第3-1-1号',
+    form.company.companyName,
+    form.person.fullName,
+    form.changeDate
+  );
 
   const customTpl = await getOfficialNyukanTemplateBuffer('3-1-1');
   if (customTpl) {
@@ -2161,7 +2579,12 @@ export async function exportNyukan311Excel(form: Nyukan311FormData): Promise<str
   }
 
   const wb = buildBuiltin311Workbook(form);
-  XLSX.writeFile(wb, fileName);
+  const ws = wb.Sheets['参考様式第3-1-1号'];
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+  const outBytes = await buildExcelJsBufferFromAoaSheet([
+    { name: '参考様式第3-1-1号', rows, colWidths: [24, 36, 20, 36] },
+  ]);
+  triggerUint8ArrayExcelDownload(outBytes, fileName);
   return fileName;
 }
 
@@ -2423,8 +2846,12 @@ export async function extractUnified16BesshiPreviewModel(
 }
 
 export async function exportNyukan16BesshiExcel(form: Nyukan16BesshiFormData): Promise<string> {
-  const safeName = (form.personName || form.companyName || 'Workplace').replace(/[\\/:*?"<>|\s]+/g, '_');
-  const fileName = `参考様式第1-6号別紙_${safeName}.xlsx`;
+  const fileName = buildNyukanExportFileName(
+    '参考様式第1-6号別紙',
+    form.companyName,
+    form.personName,
+    form.eventDate
+  );
   const fitToHeight = form.workplaces.length > 26 ? 0 : 1;
 
   const customTpl = await getOfficialNyukanTemplateBuffer('1-6-besshi');

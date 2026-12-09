@@ -191,6 +191,11 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
     visaPeriod: '',
     industry,
     jobCategory: stripPlaceholderExampleValue(resig?.jobCategory) || mapIndustryToDefaultJobCategory(industry),
+    resignationDate: resig?.resignationDate || undefined,
+    supportEndDate: resig?.supportEndDate || resig?.resignationDate || undefined,
+    reasonCode: resig?.resignationReasonCode
+      ? resolveCanonicalNyukanReason(resig.resignationReasonCode)
+      : undefined,
   };
 }
 
@@ -217,6 +222,7 @@ function buildPersonDataFromContractChange(
     visaPeriod: stripPlaceholderExampleValue(cc.visaPeriod) || '',
     industry,
     jobCategory: stripPlaceholderExampleValue(cc.jobCategory) || mapIndustryToDefaultJobCategory(industry),
+    resignationDate: cc.changeDate || undefined,
   };
 }
 
@@ -1189,6 +1195,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       const effectiveSupport = getEffectiveSupportOrg();
       const file = await exportNyukan34Excel({
         person,
+        batchPeople: batchPeople.length > 1 ? batchPeople : undefined,
         occurrenceDate: occurrenceDate34 || terminationDate || getJstTodayYmd(),
         reasonCode,
         reasonDetailNote: reason34Detail || reasonDetailNote,
@@ -1233,6 +1240,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         },
         {
           person,
+          batchPeople: batchPeople.length > 1 ? batchPeople : undefined,
           occurrenceDate: occurrenceDate34 || terminationDate || getJstTodayYmd(),
           reasonCode,
           reasonDetailNote: reason34Detail || reasonDetailNote,
@@ -1492,6 +1500,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         bilingualLang,
         companyName: companyFields.companyName || '',
         workplaces,
+        eventDate: changeDate || undefined,
         signatureImageDataUrl: signatureDataUrl || undefined,
       });
       await finalizePostExportActions('参考様式第1-6号別紙（就業場所一覧）', changeDate);
@@ -3584,6 +3593,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   const nextMsg = buildNyukanEigyoPresetMessage(typedId, {
                     companyName: companyFields.companyName,
                     peopleNames: targetNamesList,
+                    resignationDate: terminationDate,
                     formTypeLabel: '参考様式第3-1-2号',
                     currentText: eigyoShareText,
                   });

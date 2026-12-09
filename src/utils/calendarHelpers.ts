@@ -125,7 +125,10 @@ export function parseScheduleDateTimeJst(
   };
 }
 
-export function extractFacebookInfoForCalendar(person: Candidate): string {
+export function extractFacebookInfoForCalendar(
+  person: Candidate,
+  uiLang: 'vi' | 'jp' = 'vi'
+): string {
   if (isValidSafeFacebookUrl(person.fbProfileUrl)) {
     return person.fbProfileUrl!.trim();
   }
@@ -135,11 +138,12 @@ export function extractFacebookInfoForCalendar(person: Candidate): string {
   if (person.fbSenderId) {
     return `${person.fbName || 'Messenger'} (Sender ID: ${person.fbSenderId})`;
   }
-  return person.fbName || 'Chưa cập nhật';
+  return person.fbName || (uiLang === 'jp' ? '未登録' : 'Chưa cập nhật');
 }
 
 export function buildCandidateCalendarEventDraft(
-  person: Candidate
+  person: Candidate,
+  uiLang: 'vi' | 'jp' = 'vi'
 ): CalendarEventDraft | null {
   const proposedComp = getEffectiveProposedCompany(person);
   const interviewParsed = parseScheduleDateTimeJst(person.interviewDate);
@@ -149,6 +153,8 @@ export function buildCandidateCalendarEventDraft(
     parseScheduleDateTimeJst(normalizedMendan.dateLabel);
 
   const isCompanyInterviewStatus = /面接/.test(String(person.progressStatus || ''));
+  const isJp = uiLang === 'jp';
+  const fallbackName = person.name || (isJp ? '候補者' : 'Ứng viên');
 
   let appointmentType: 'interview' | 'mendan' = 'mendan';
   let parsedSchedule: ParsedScheduleJst | null = null;
@@ -157,48 +163,70 @@ export function buildCandidateCalendarEventDraft(
   if (interviewParsed) {
     appointmentType = 'interview';
     parsedSchedule = interviewParsed;
-    eventTitle = `[Phỏng vấn] ${person.name || 'Ứng viên'} - ${
-      proposedComp || person.desiredIndustry || 'Doanh nghiệp'
-    }`;
+    eventTitle = isJp
+      ? `[企業面接] ${fallbackName} - ${proposedComp || person.desiredIndustry || '受入企業'}`
+      : `[Phỏng vấn] ${fallbackName} - ${proposedComp || person.desiredIndustry || 'Doanh nghiệp'}`;
   } else if (mendanParsed && isCompanyInterviewStatus && proposedComp) {
     appointmentType = 'interview';
     parsedSchedule = mendanParsed;
-    eventTitle = `[Phỏng vấn] ${person.name || 'Ứng viên'} - ${proposedComp}`;
+    eventTitle = isJp
+      ? `[企業面接] ${fallbackName} - ${proposedComp}`
+      : `[Phỏng vấn] ${fallbackName} - ${proposedComp}`;
   } else if (mendanParsed) {
     appointmentType = 'mendan';
     parsedSchedule = mendanParsed;
-    eventTitle = `[Mendan] ${person.name || 'Ứng viên'} - ${
-      person.desiredIndustry || 'Chưa rõ ngành'
-    }`;
+    eventTitle = isJp
+      ? `[初回面談] ${fallbackName} - ${person.desiredIndustry || '分野未定'}`
+      : `[Mendan] ${fallbackName} - ${person.desiredIndustry || 'Chưa rõ ngành'}`;
   } else {
     return null;
   }
 
-  const fbDisplay = extractFacebookInfoForCalendar(person);
-  const descriptionLines = [
-    `Ứng viên: ${person.name || 'Chưa rõ'}`,
-    person.fbName ? `Tên Facebook: ${person.fbName}` : '',
-    `Loại lịch hẹn: ${
-      appointmentType === 'interview' ? 'Phỏng vấn công ty (面接)' : 'Mendan sơ vấn'
-    }`,
-    `Trình độ JLPT: ${person.jlpt || 'Chưa rõ'}`,
-    `Số điện thoại: ${person.phone || 'Chưa cập nhật'}`,
-    `Facebook: ${fbDisplay}`,
-    `Ngành / Khu vực: ${person.desiredIndustry || '-'} / ${person.desiredArea || '-'}`,
-    proposedComp ? `Doanh nghiệp đề xuất: ${proposedComp}` : '',
-    `Trạng thái CRM: ${person.progressStatus || '-'}`,
-    '',
-    'Ghi chú:',
-    person.memo ? person.memo.trim() : 'Không có ghi chú',
-  ].filter((line, idx, arr) => {
-    if (line !== '') return true;
-    return idx > 0 && arr[idx - 1] !== '';
-  });
+  const fbDisplay = extractFacebookInfoForCalendar(person, uiLang);
+  const descriptionLines = isJp
+    ? [
+        `候補者氏名: ${person.name || '未確認'}`,
+        person.fbName ? `Facebook名: ${person.fbName}` : '',
+        `予定区分: ${
+          appointmentType === 'interview' ? '企業面接（一次・最終）' : '初回面談（ヒアリング）'
+        }`,
+        `日本語レベル (JLPT): ${person.jlpt || '未確認'}`,
+        `電話番号: ${person.phone || '未登録'}`,
+        `Facebook: ${fbDisplay}`,
+        `希望業種・エリア: ${person.desiredIndustry || '-'} / ${person.desiredArea || '-'}`,
+        proposedComp ? `推薦先企業: ${proposedComp}` : '',
+        `進捗ステータス: ${person.progressStatus || '-'}`,
+        '',
+        '補足メモ:',
+        person.memo ? person.memo.trim() : 'メモなし',
+      ].filter((line, idx, arr) => {
+        if (line !== '') return true;
+        return idx > 0 && arr[idx - 1] !== '';
+      })
+    : [
+        `Ứng viên: ${person.name || 'Chưa rõ'}`,
+        person.fbName ? `Tên Facebook: ${person.fbName}` : '',
+        `Loại lịch hẹn: ${
+          appointmentType === 'interview' ? 'Phỏng vấn công ty (面接)' : 'Mendan sơ vấn'
+        }`,
+        `Trình độ JLPT: ${person.jlpt || 'Chưa rõ'}`,
+        `Số điện thoại: ${person.phone || 'Chưa cập nhật'}`,
+        `Facebook: ${fbDisplay}`,
+        `Ngành / Khu vực: ${person.desiredIndustry || '-'} / ${person.desiredArea || '-'}`,
+        proposedComp ? `Doanh nghiệp đề xuất: ${proposedComp}` : '',
+        `Trạng thái CRM: ${person.progressStatus || '-'}`,
+        '',
+        'Ghi chú:',
+        person.memo ? person.memo.trim() : 'Không có ghi chú',
+      ].filter((line, idx, arr) => {
+        if (line !== '') return true;
+        return idx > 0 && arr[idx - 1] !== '';
+      });
 
   return {
     candidateId: person.id,
     entityType: 'candidate',
-    candidateName: person.name || 'Ứng viên',
+    candidateName: fallbackName,
     eventTitle,
     description: descriptionLines.join('\n'),
     dateIso: parsedSchedule.dateIso,
@@ -212,13 +240,15 @@ export function buildCandidateCalendarEventDraft(
 }
 
 export function buildResignationCalendarEventDraft(
-  record: ResignationRecord
+  record: ResignationRecord,
+  uiLang: 'vi' | 'jp' = 'vi'
 ): CalendarEventDraft | null {
   if (record.paperworkStatus === 'Hoàn tất') {
     return null;
   }
 
   const normalized = normalizeAndAutoComputeResignationDates(record);
+  const isJp = uiLang === 'jp';
 
   // Priority order: 1. Hạn giấy tờ (提出期限 = Ngày nghỉ việc - 3 ngày) -> 2. Ngày nghỉ việc (退職日)
   const parsedDeadline = parseScheduleDateTimeJst(normalized.paperworkDeadline, 9);
@@ -229,38 +259,68 @@ export function buildResignationCalendarEventDraft(
   }
 
   const resigDateDisplay =
-    parsedResignation?.dateIso || normalized.resignationDate || 'Chưa rõ';
+    parsedResignation?.dateIso || normalized.resignationDate || (isJp ? '未確定' : 'Chưa rõ');
   const dateSourceLabel = parsedDeadline
-    ? 'Hạn nộp giấy tờ (提出期限 — trước ngày nghỉ việc 3 ngày)'
+    ? isJp
+      ? '書類提出期限（退職日の3日前）'
+      : 'Hạn nộp giấy tờ (提出期限 — trước ngày nghỉ việc 3 ngày)'
+    : isJp
+    ? '退職予定日（退職日）'
     : 'Ngày nghỉ việc (退職日)';
 
-  const eventTitle = `[Hạn nộp giấy tờ nghỉ việc] ${
-    normalized.fullName || 'Ứng viên'
-  } - Nghỉ việc ngày ${resigDateDisplay}`;
+  const eventTitle = isJp
+    ? `[退職書類提出期限] ${normalized.fullName || '対象者'} - 退職日 ${resigDateDisplay}`
+    : `[Hạn nộp giấy tờ nghỉ việc] ${
+        normalized.fullName || 'Ứng viên'
+      } - Nghỉ việc ngày ${resigDateDisplay}`;
 
-  const descriptionLines = [
-    `Họ tên: ${normalized.fullName || 'Chưa rõ'}`,
-    `Quốc tịch: ${normalized.nationality || 'Chưa cập nhật'}`,
-    `Trình độ tiếng Nhật: ${normalized.jlpt || 'Chưa cập nhật'}`,
-    `Công ty cũ: ${normalized.previousCompany || 'Chưa cập nhật'}`,
-    `Ngày nghỉ việc (退職日): ${resigDateDisplay}`,
-    `Hạn nộp giấy tờ (提出期限 - 退職証明書・源泉徴収票): ${
-      parsedDeadline?.dateIso || normalized.paperworkDeadline || 'Chưa đặt hạn'
-    }`,
-    `Mốc lịch đang theo dõi: ${dateSourceLabel}`,
-    `Trạng thái giấy tờ: ${normalized.paperworkStatus || 'Chưa làm'}`,
-    normalized.phone ? `SĐT / Liên hệ: ${normalized.phone}` : '',
-    normalized.fbName ? `Tên Facebook: ${normalized.fbName}` : '',
-    normalized.newJobNeed ? `Nhu cầu chuyển việc mới: ${normalized.newJobNeed}` : '',
-    '',
-    'Ghi chú bàn giao:',
-    normalized.handoverNotes ? normalized.handoverNotes.trim() : 'Không có ghi chú bàn giao',
-    '',
-    '⏰ Nhắc nhở khuyến nghị: trước 1 ngày (24h) và trước 2 giờ.',
-  ].filter((line, idx, arr) => {
-    if (line !== '') return true;
-    return idx > 0 && arr[idx - 1] !== '';
-  });
+  const descriptionLines = isJp
+    ? [
+        `氏名: ${normalized.fullName || '未確認'}`,
+        `国籍: ${normalized.nationality || '未登録'}`,
+        `日本語レベル: ${normalized.jlpt || '未登録'}`,
+        `退職先企業: ${normalized.previousCompany || '未登録'}`,
+        `退職日: ${resigDateDisplay}`,
+        `書類提出期限 (退職証明書・源泉徴収票): ${
+          parsedDeadline?.dateIso || normalized.paperworkDeadline || '未設定'
+        }`,
+        `対象スケジュール基準: ${dateSourceLabel}`,
+        `書類ステータス: ${normalized.paperworkStatus || '未着手'}`,
+        normalized.phone ? `電話番号: ${normalized.phone}` : '',
+        normalized.fbName ? `Facebook名: ${normalized.fbName}` : '',
+        normalized.newJobNeed ? `転職希望・条件: ${normalized.newJobNeed}` : '',
+        '',
+        '引継ぎメモ:',
+        normalized.handoverNotes ? normalized.handoverNotes.trim() : '引継ぎメモなし',
+        '',
+        '⏰ リマインド推奨：前日（24時間前）および2時間前',
+      ].filter((line, idx, arr) => {
+        if (line !== '') return true;
+        return idx > 0 && arr[idx - 1] !== '';
+      })
+    : [
+        `Họ tên: ${normalized.fullName || 'Chưa rõ'}`,
+        `Quốc tịch: ${normalized.nationality || 'Chưa cập nhật'}`,
+        `Trình độ tiếng Nhật: ${normalized.jlpt || 'Chưa cập nhật'}`,
+        `Công ty cũ: ${normalized.previousCompany || 'Chưa cập nhật'}`,
+        `Ngày nghỉ việc (退職日): ${resigDateDisplay}`,
+        `Hạn nộp giấy tờ (提出期限 - 退職証明書・源泉徴収票): ${
+          parsedDeadline?.dateIso || normalized.paperworkDeadline || 'Chưa đặt hạn'
+        }`,
+        `Mốc lịch đang theo dõi: ${dateSourceLabel}`,
+        `Trạng thái giấy tờ: ${normalized.paperworkStatus || 'Chưa làm'}`,
+        normalized.phone ? `SĐT / Liên hệ: ${normalized.phone}` : '',
+        normalized.fbName ? `Tên Facebook: ${normalized.fbName}` : '',
+        normalized.newJobNeed ? `Nhu cầu chuyển việc mới: ${normalized.newJobNeed}` : '',
+        '',
+        'Ghi chú bàn giao:',
+        normalized.handoverNotes ? normalized.handoverNotes.trim() : 'Không có ghi chú bàn giao',
+        '',
+        '⏰ Nhắc nhở khuyến nghị: trước 1 ngày (24h) và trước 2 giờ.',
+      ].filter((line, idx, arr) => {
+        if (line !== '') return true;
+        return idx > 0 && arr[idx - 1] !== '';
+      });
 
   return {
     candidateId: normalized.id,

@@ -264,10 +264,11 @@ export function buildContractChangeEigyoMessage(params: {
   procedureType?: ContractChangeProcedureType;
   mode?: ContractChangeEigyoPresetId;
 }): string {
-  const comp =
+  const rawComp =
     String(params.companyName || '')
       .replace(/^\[?\s*\d+\s*\]?\s*/, '')
       .trim() || '受入企業';
+  const comp = rawComp.replace(/\s*株式会社\s*/g, '（株）').replace(/\s*\(株\)\s*/g, '（株）').trim();
   const cleanNames = params.peopleNames.map((n) => n.trim()).filter(Boolean);
   const count = cleanNames.length || 1;
   const targetLabel =

@@ -235,6 +235,7 @@ export function toUppercaseUnaccentedName(raw = ''): string {
 export function stripMissingLegalNameNote(raw = ''): string {
   return String(raw || '')
     .replace(/\[Chưa có họ tên khai sinh[^\]]*\]\s*\n?/gi, '')
+    .replace(/\[本名未登録[^\]]*\]\s*\n?/gi, '')
     .replace(/\[未確認[・\s]*Facebook名[^\]]*\]\s*\n?/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -531,6 +532,10 @@ const CLOSED_CANDIDATE_STATUSES = new Set([
   '不合格',
   '辞退・終了',
   '辞退・終了（連絡不通）',
+  'アカウント紛失・連絡不可',
+  '連絡不要・本人連絡待ち',
+  '保留・連絡待ち',
+  '保留・連絡待ち（資格取得後再開）',
   '内定辞退',
 ]);
 

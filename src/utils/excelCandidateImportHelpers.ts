@@ -6,6 +6,10 @@ import {
 } from './crmHelpers';
 import { isInvalidDisplayName } from '../i18n/crmTranslations';
 import { normalizeResignationNationality } from './resignationHelpers';
+import {
+  normalizeGraduationDateValue,
+  normalizeSchoolNameClean,
+} from './schoolInfoHelpers';
 
 export interface ParsedExcelCandidateRow {
   rowKey: string;
@@ -623,7 +627,9 @@ export function parseWorkbookMatrixToSheetPreview(
     }
 
     const birthDate = normalizeExcelFlexibleDateToYmd(rawBirthVal);
-    const graduationDate = normalizeExcelFlexibleDateToYmd(rawGradVal);
+    const graduationDate = normalizeGraduationDateValue(
+      normalizeExcelFlexibleDateToYmd(rawGradVal)
+    );
     const visaExpiry = normalizeExcelFlexibleDateToYmd(rawVisaExpiryVal);
     const timestampYmd = normalizeExcelFlexibleDateToYmd(rawTimestampVal);
     const lastContactDate = /^\d{4}-\d{2}-\d{2}$/.test(timestampYmd) ? timestampYmd : todayYmd;
@@ -634,7 +640,7 @@ export function parseWorkbookMatrixToSheetPreview(
     const phone = normalizeExcelPhone(fieldBucket.phone);
     const age = fieldBucket.age || (birthDate ? computeAgeFromYmd(birthDate) : '');
 
-    const schoolName = fieldBucket.schoolName || '';
+    const schoolName = normalizeSchoolNameClean(fieldBucket.schoolName || '');
     const explicitChannel = mapExplicitExcelChannel(fieldBucket.channel || '');
     const resolvedChannel: ChannelType =
       explicitChannel || (hasSchoolColumn || schoolName ? 'school' : 'other');

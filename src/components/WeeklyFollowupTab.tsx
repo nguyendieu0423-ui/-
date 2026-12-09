@@ -72,6 +72,7 @@ import {
   copyTextSafely,
   extractResidenceCardAndDesignationViaServer,
   formatFriendlyAiError,
+  matchesNormalizedPhoneOrQuery,
 } from '../utils/crmHelpers';
 import {
   applyScannedResidenceCardToWeeklyRecord,
@@ -187,6 +188,53 @@ function readStoredMendanBookingUrl(): string {
   return DEFAULT_WEEKLY_MENDAN_BOOKING_URL;
 }
 
+type WeeklyViewMode = 'list' | 'card' | 'company';
+
+function SafeMendanDateInput({
+  value,
+  onCommit,
+  ariaLabel,
+  className,
+}: {
+  value: string;
+  onCommit: (nextYmd: string) => void;
+  ariaLabel: string;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const isValidFullYmd = (v: string) =>
+    /^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v);
+
+  return (
+    <input
+      type="date"
+      aria-label={ariaLabel}
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (!next) {
+          onCommit('');
+        } else if (isValidFullYmd(next)) {
+          onCommit(next);
+        }
+      }}
+      onBlur={() => {
+        if (draft !== value) {
+          if (!draft) onCommit('');
+          else if (isValidFullYmd(draft)) onCommit(draft);
+          else setDraft(value);
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
 export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   lang = 'vi',
   records,
@@ -254,6 +302,8 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const [procedureFilter, setProcedureFilter] = useState<'all' | WeeklyVisaProcedureType>('all');
   const [companyFilter, setCompanyFilter] = useState<'all' | string>('all');
   const [mendanFilter, setMendanFilter] = useState<'all' | 'due_soon'>('all');
+  const [viewMode, setViewMode] = useState<WeeklyViewMode>('list');
+  const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   // Per-card message composer, reply draft, mendan draft, and history toggle state
@@ -522,25 +572,25 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
         }
       }
       if (debouncedSearch) {
-        const hay = [
-          record.managementCode,
-          record.fullName,
-          record.companyName,
-          record.workplaceName,
-          record.nationality,
-          record.residenceCardNumber,
-          record.fbName,
-          record.phone,
-          record.memo,
-          record.lastMendanNote,
-          record.birthDate,
-          record.birthYear ? String(record.birthYear) : '',
-          record.joinDate,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(debouncedSearch)) return false;
+        const matched = matchesNormalizedPhoneOrQuery(
+          [
+            record.managementCode,
+            record.fullName,
+            record.companyName,
+            record.workplaceName,
+            record.nationality,
+            record.residenceCardNumber,
+            record.fbName,
+            record.phone,
+            record.memo,
+            record.lastMendanNote,
+            record.birthDate,
+            record.birthYear ? String(record.birthYear) : '',
+            record.joinDate,
+          ],
+          debouncedSearch
+        );
+        if (!matched) return false;
       }
       return true;
     });
@@ -1202,6 +1252,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   };
 
   const handleChangeLastMendanDate = (rec: WeeklyFollowupRecord, newDateYmd: string) => {
+    if (
+      newDateYmd &&
+      !/^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(newDateYmd)
+    ) {
+      return;
+    }
     const method = mendanMethodDrafts[rec.id] || rec.lastMendanMethod || 'オンライン';
     const note = (mendanNoteDrafts[rec.id] || '').trim();
     const updated = updatePeriodicLastMendanDate(rec, newDateYmd, method, note, todayYmd);
@@ -1229,6 +1285,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   };
 
   const handleChangeNextMendanDate = (rec: WeeklyFollowupRecord, newNextYmd: string) => {
+    if (
+      newNextYmd &&
+      !/^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(newNextYmd)
+    ) {
+      return;
+    }
     const updated = updatePeriodicNextMendanDate(rec, newNextYmd);
     onSaveSingleRecord(updated, false);
     onNotify(
@@ -1939,9 +2001,42 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
             })}
           </div>
         )}
+        {/* VIEW MODE SWITCHER BAR */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#F1F5F9] pt-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-[#475569] whitespace-nowrap shrink-0">
+              {isJp ? '🖥️ 表示切替:' : '🖥️ Chế độ hiển thị:'}
+            </span>
+            {(
+              [
+                { key: 'list', label: isJp ? '📋 リスト表示' : '📋 Danh sách gọn' },
+                { key: 'card', label: isJp ? '🗂️ カード表示' : '🗂️ Dạng thẻ chi tiết' },
+                { key: 'company', label: isJp ? '🏢 企業別表示' : '🏢 Theo công ty' },
+              ] as const
+            ).map((vm) => (
+              <button
+                key={vm.key}
+                type="button"
+                onClick={() => setViewMode(vm.key)}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  viewMode === vm.key
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                {vm.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-[#64748B] tabular-nums">
+            {isJp
+              ? `表示中: ${visibleItems.length} / ${filteredAndSorted.length}名`
+              : `Đang hiển thị: ${visibleItems.length} / ${filteredAndSorted.length} người`}
+          </span>
+        </div>
       </div>
 
-      {/* CARDS LIST */}
+      {/* CARDS / COMPACT LIST / COMPANY VIEW */}
       {filteredAndSorted.length === 0 ? (
         <div className="rounded-lg border border-dashed border-[#CBD5E1] bg-white p-10 text-center">
           <MessageCircle className="mx-auto h-8 w-8 text-[#94A3B8]" />
@@ -1960,9 +2055,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               : 'Hãy dùng nút "Đồng bộ Google Sheet / Dán", "Nhập Excel / CSV" hoặc "Thêm người theo dõi" ở trên.'}
           </p>
         </div>
-      ) : (
-        <div className="space-y-3">
-          {visibleItems.map(({ record, schedule, mendanInfo }) => {
+      ) : (() => {
+        const renderSingleCard = ({
+          record,
+          schedule,
+          mendanInfo,
+        }: (typeof visibleItems)[number]) => {
             const linkedCand = matchWeeklyRecordToCandidate(record, candidates);
             const visaAlert = assessVisaExpiryForResignation(
               record.visaExpiry || linkedCand?.visaExpiry
@@ -2006,7 +2104,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
               (isExcludedOrSelfSupport ? 'good' : record.reactionStatus);
             const replyInputValue =
               replyDrafts[record.id] !== undefined
-                ? replyDrafts[recKey(record.id)]
+                ? replyDrafts[record.id]
                 : record.memo || '';
 
             const scheduleBadgeClass =
@@ -2768,13 +2866,22 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                           <span className="font-sans text-[11px] font-semibold text-[#334155]">
                             {isJp ? '前回面談日:' : 'Lần trước:'}
                           </span>
-                          <input
-                            type="date"
-                            aria-label={isJp ? '前回面談日' : 'Ngày Mendan gần nhất'}
+                          <SafeMendanDateInput
+                            ariaLabel={isJp ? '前回面談日' : 'Ngày Mendan gần nhất'}
                             value={record.lastMendanDate || ''}
-                            onChange={(e) => handleChangeLastMendanDate(record, e.target.value)}
+                            onCommit={(val) => handleChangeLastMendanDate(record, val)}
                             className="rounded border border-transparent bg-transparent px-1 py-0.5 font-mono text-[11px] font-bold text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none cursor-pointer"
                           />
+                          {record.lastMendanDate && (
+                            <button
+                              type="button"
+                              onClick={() => handleChangeLastMendanDate(record, '')}
+                              title={isJp ? '前回面談日をクリア' : 'Xóa ngày Mendan gần nhất'}
+                              className="rounded px-1 text-[10px] text-slate-400 hover:bg-slate-200 hover:text-slate-700 cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          )}
                         </label>
                         {record.lastMendanMethod && (
                           <span className="text-[10px] text-[#64748B]">
@@ -2792,11 +2899,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                               ? '次回予定日:'
                               : 'Lần tiếp theo:'}
                           </span>
-                          <input
-                            type="date"
-                            aria-label={isJp ? '次回予定日' : 'Ngày Mendan tiếp theo'}
+                          <SafeMendanDateInput
+                            ariaLabel={isJp ? '次回予定日' : 'Ngày Mendan tiếp theo'}
                             value={record.nextMendanDate || mendanInfo.nextMendanDate || ''}
-                            onChange={(e) => handleChangeNextMendanDate(record, e.target.value)}
+                            onCommit={(val) => handleChangeNextMendanDate(record, val)}
                             className="rounded border border-transparent bg-transparent px-1 py-0.5 font-mono text-[11px] font-bold text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none cursor-pointer"
                           />
                         </label>
@@ -3314,23 +3420,343 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                 )}
               </div>
             );
-          })}
+        };
 
-          {visibleCount < filteredAndSorted.length && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                className="rounded-md border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
+        const detailEntry = detailRecordId
+          ? filteredAndSorted.find((item) => item.record.id === detailRecordId) ||
+            (() => {
+              const foundRec = normalizedRecords.find((r) => r.id === detailRecordId);
+              if (!foundRec) return null;
+              const linkedCand = matchWeeklyRecordToCandidate(foundRec, candidates);
+              return {
+                record: foundRec,
+                schedule: computeWeeklyFollowupScheduleStatus(foundRec, todayYmd),
+                visaInfo: resolveWeeklyVisaRenewalStage(foundRec, linkedCand, todayYmd),
+                mendanInfo: assessWeeklyMendanSchedule(foundRec, todayYmd),
+              };
+            })()
+          : null;
+
+        const companyGroups =
+          viewMode === 'company'
+            ? (() => {
+                const map = new Map<string, typeof visibleItems>();
+                visibleItems.forEach((item) => {
+                  const key =
+                    String(item.record.companyName || '').trim() ||
+                    (isJp ? '企業未設定' : 'Chưa rõ công ty');
+                  const arr = map.get(key) || [];
+                  arr.push(item);
+                  map.set(key, arr);
+                });
+                return Array.from(map.entries());
+              })()
+            : [];
+
+        return (
+          <>
+            {viewMode === 'list' ? (
+              <div className="overflow-x-auto rounded-lg border border-[#E2E8F0] bg-white shadow-sm">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-bold text-[#475569]">
+                      <th className="px-3 py-2.5 whitespace-nowrap">
+                        {isJp ? '氏名・国籍' : 'Họ tên · Quốc tịch'}
+                      </th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">
+                        {isJp ? '受入企業・連絡曜日' : 'Công ty · Lịch tuần'}
+                      </th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">
+                        {isJp ? '今週フォロー状態' : 'Trạng thái tuần này'}
+                      </th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">
+                        {isJp ? '在留期限・次回定期面談日' : 'Hạn Visa · Mendan tới'}
+                      </th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">
+                        {isJp ? '最新メモ・操作' : 'Ghi chú · Thao tác'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {visibleItems.map((item) => {
+                      const { record, schedule, mendanInfo } = item;
+                      const linkedCand = matchWeeklyRecordToCandidate(record, candidates);
+                      const visaAlert = assessVisaExpiryForResignation(
+                        record.visaExpiry || linkedCand?.visaExpiry
+                      );
+                      const residenceBadge = resolveWeeklyResidenceStatusBadge(
+                        record.visaStatus || linkedCand?.visaStatus
+                      );
+                      const isExcludedOrSelfSupport =
+                        record.reactionStatus === 'resigning_excluded' ||
+                        record.reactionStatus === 'self_support_switched';
+                      const latestReplyText =
+                        record.historyLogs?.[0]?.replySummary || record.memo || '';
+                      const scheduleBadgeClass =
+                        schedule.tone === 'rose'
+                          ? 'border-rose-200 bg-rose-50 text-rose-700'
+                          : schedule.tone === 'amber'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : schedule.tone === 'emerald'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : schedule.tone === 'indigo'
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                          : 'border-slate-300 bg-slate-100 text-slate-600';
+
+                      return (
+                        <tr
+                          key={record.id}
+                          onClick={() => setDetailRecordId(record.id)}
+                          className={`cursor-pointer transition-colors hover:bg-emerald-50/40 ${
+                            record.reactionStatus === 'resigning_excluded'
+                              ? 'bg-slate-50/70 opacity-75'
+                              : schedule.tone === 'rose'
+                              ? 'bg-rose-50/20'
+                              : ''
+                          }`}
+                        >
+                          <td className="px-3 py-2 align-middle">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {record.managementCode && (
+                                <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1 py-0.5 font-mono text-[10px] font-semibold text-[#475569]">
+                                  {record.managementCode}
+                                </span>
+                              )}
+                              <span className="font-bold text-[#0F172A] whitespace-nowrap">
+                                {record.fullName}
+                              </span>
+                              {record.nationality && (
+                                <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-[#334155] whitespace-nowrap">
+                                  {record.nationality}
+                                </span>
+                              )}
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${residenceBadge.badgeClass}`}
+                              >
+                                {isJp ? residenceBadge.labelJa : residenceBadge.labelVi}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-2 align-middle">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-[#0F172A]">
+                                {record.companyName || '—'}
+                              </span>
+                              {record.workplaceName && (
+                                <span className="text-[11px] text-[#64748B]">
+                                  ({record.workplaceName})
+                                </span>
+                              )}
+                              <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 whitespace-nowrap">
+                                {record.weekdaySchedule}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td
+                            className="px-3 py-2 align-middle"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {isExcludedOrSelfSupport ? (
+                              <span
+                                className={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${scheduleBadgeClass}`}
+                              >
+                                {isJp ? schedule.badgeJa : schedule.badgeVi}
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <select
+                                  aria-label={isJp ? '週次連絡ステータス' : 'Trạng thái tuần'}
+                                  value={
+                                    schedule.kind === 'waiting_reply' ||
+                                    schedule.kind === 'reply_confirmed'
+                                      ? schedule.kind
+                                      : 'not_contacted'
+                                  }
+                                  onChange={(e) =>
+                                    handleChangeWeeklyContactState(
+                                      record,
+                                      e.target.value as WeeklyFollowupContactState
+                                    )
+                                  }
+                                  className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold cursor-pointer ${scheduleBadgeClass}`}
+                                >
+                                  <option value="not_contacted">
+                                    {schedule.kind === 'not_contacted'
+                                      ? isJp
+                                        ? schedule.badgeJa
+                                        : schedule.badgeVi
+                                      : isJp
+                                      ? '未連絡'
+                                      : 'Chưa nhắn'}
+                                  </option>
+                                  <option value="waiting_reply">
+                                    {schedule.kind === 'waiting_reply'
+                                      ? isJp
+                                        ? schedule.badgeJa
+                                        : schedule.badgeVi
+                                      : isJp
+                                      ? '送信済・返信待ち'
+                                      : 'Đã gửi · Chờ trả lời'}
+                                  </option>
+                                  <option value="reply_confirmed">
+                                    {schedule.kind === 'reply_confirmed'
+                                      ? isJp
+                                        ? schedule.badgeJa
+                                        : schedule.badgeVi
+                                      : isJp
+                                      ? '返信確認済'
+                                      : 'Đã phản hồi'}
+                                  </option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyAndMarkCompleted(record, linkedCand)
+                                  }
+                                  title={
+                                    isJp
+                                      ? 'メッセージをコピーして今週連絡済みにする'
+                                      : 'Copy tin nhắn & đánh dấu đã nhắn tuần này'
+                                  }
+                                  className="rounded border border-emerald-600 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                                >
+                                  📋 {isJp ? 'コピー完了' : 'Copy&Xong'}
+                                </button>
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="px-3 py-2 align-middle font-mono text-[11px] tabular-nums">
+                            <div className="flex flex-col gap-0.5">
+                              <span
+                                className={
+                                  visaAlert.status === 'critical' ||
+                                  visaAlert.status === 'expired' ||
+                                  visaAlert.status === 'warning'
+                                    ? 'font-bold text-rose-700'
+                                    : 'text-[#334155]'
+                                }
+                              >
+                                🪪 {record.visaExpiry || linkedCand?.visaExpiry || '—'}
+                              </span>
+                              <span
+                                className={
+                                  mendanInfo.tone === 'rose'
+                                    ? 'font-bold text-rose-700'
+                                    : mendanInfo.tone === 'amber'
+                                    ? 'font-semibold text-amber-700'
+                                    : 'text-[#475569]'
+                                }
+                              >
+                                🗓️{' '}
+                                {record.nextMendanDate ||
+                                  mendanInfo.nextMendanDate ||
+                                  (isJp ? '未設定' : 'Chưa có')}
+                                {record.lastMendanDate ? ` (前回 ${record.lastMendanDate})` : ''}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td
+                            className="px-3 py-2 align-middle"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="max-w-[200px] truncate text-[11px] text-[#475569]">
+                                {latestReplyText || '—'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDetailRecordId(record.id)}
+                                className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Eye className="h-3 w-3 text-emerald-600" />
+                                {isJp ? '詳細・メッセージ' : 'Chi tiết & Tin nhắn'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : viewMode === 'company' ? (
+              <div className="space-y-4">
+                {companyGroups.map(([compName, groupItems]) => (
+                  <div
+                    key={compName}
+                    className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+                      <h4 className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
+                        <Building2 className="h-4 w-4 text-[#16A34A]" />
+                        {compName}
+                      </h4>
+                      <span className="rounded bg-white border border-[#E2E8F0] px-2 py-0.5 text-[11px] font-bold text-[#334155] tabular-nums">
+                        {groupItems.length}
+                        {isJp ? '名' : ' người'}
+                      </span>
+                    </div>
+                    <div className="space-y-3">
+                      {groupItems.map((item) => renderSingleCard(item))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {visibleItems.map((item) => renderSingleCard(item))}
+              </div>
+            )}
+
+            {visibleCount < filteredAndSorted.length && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                  className="rounded-md border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  {isJp
+                    ? `もっと見る（残り ${filteredAndSorted.length - visibleCount}件）`
+                    : `Xem thêm (còn ${filteredAndSorted.length - visibleCount} người)`}
+                </button>
+              </div>
+            )}
+
+            {detailEntry && (
+              <div
+                className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/55 p-4 sm:p-6"
+                onClick={() => setDetailRecordId(null)}
               >
-                {isJp
-                  ? `もっと見る（残り ${filteredAndSorted.length - visibleCount}件）`
-                  : `Xem thêm (còn ${filteredAndSorted.length - visibleCount} người)`}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                <div
+                  className="relative w-full max-w-4xl rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 shadow-2xl my-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="mb-3 flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+                    <h3 className="text-sm font-bold text-[#0F172A]">
+                      {isJp
+                        ? `👤 ${detailEntry.record.fullName} — 詳細・定期面談・メッセージ送信`
+                        : `👤 ${detailEntry.record.fullName} — Chi tiết & Nhắn tin tuần`}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setDetailRecordId(null)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#334155] hover:bg-slate-100 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {isJp ? '閉じる' : 'Đóng'}
+                    </button>
+                  </div>
+                  {renderSingleCard(detailEntry)}
+                </div>
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {/* MULTI-SHEET EXCEL PICKER MODAL */}
       {sheetPickerModal && (

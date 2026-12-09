@@ -93,6 +93,7 @@ import {
   copyTextSafely,
   extractResidenceCardAndDesignationViaServer,
   formatFriendlyAiError,
+  matchesNormalizedPhoneOrQuery,
 } from '../utils/crmHelpers';
 import { isValidGoogleCalendarUrl } from '../utils/calendarHelpers';
 import { calculateTenureMonthsBetweenYmd } from '../utils/weeklyFollowupHelpers';
@@ -649,22 +650,23 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           return false;
         }
         if (!q) return true;
-        return [
-          r.fullName,
-          r.previousCompany,
-          normalizedNat,
-          r.handoverNotes,
-          r.newJobNeed,
-          r.fbName,
-          r.phone,
-          r.industry,
-          r.residenceCardNumber,
-          r.managementCode,
-          r.jobCategory,
-          r.resignationReasonCode,
-        ]
-          .filter(Boolean)
-          .some((v) => String(v).toLowerCase().includes(q));
+        return matchesNormalizedPhoneOrQuery(
+          [
+            r.fullName,
+            r.previousCompany,
+            normalizedNat,
+            r.handoverNotes,
+            r.newJobNeed,
+            r.fbName,
+            r.phone,
+            r.industry,
+            r.residenceCardNumber,
+            r.managementCode,
+            r.jobCategory,
+            r.resignationReasonCode,
+          ],
+          q
+        );
       })
       .sort((a, b) => {
         const rank = (r: ResignationRecord) => {

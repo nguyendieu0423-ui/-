@@ -1063,12 +1063,20 @@ export function updatePeriodicLastMendanDate(
 
   const nextMendanDate = addMonthsToYmd(cleanDate, 3);
   const cleanNote = note.trim();
+  const prevLastDate = normalizeFlexibleDateToYmd(record.lastMendanDate) || '';
   const prevHistory = Array.isArray(record.mendanHistory) ? [...record.mendanHistory] : [];
-  const existingSameDateIdx = prevHistory.findIndex((h) => h.date === cleanDate);
 
+  // Replace previous lastMendanDate entry when user edits the date (prevents stale higher dates from snapping back!)
+  let workingHistory = prevHistory.filter(
+    (h) => !(prevLastDate && prevLastDate !== cleanDate && h.date === prevLastDate)
+  );
+  // Also drop any phantom future/stale entry newer than cleanDate if user intentionally edited lastMendanDate earlier
+  workingHistory = workingHistory.filter((h) => h.date <= cleanDate);
+
+  const existingSameDateIdx = workingHistory.findIndex((h) => h.date === cleanDate);
   let nextHistory: WeeklyMendanLogEntry[];
   if (existingSameDateIdx >= 0) {
-    nextHistory = prevHistory.map((h, idx) =>
+    nextHistory = workingHistory.map((h, idx) =>
       idx === existingSameDateIdx
         ? { ...h, method, note: cleanNote || h.note }
         : h
@@ -1080,7 +1088,7 @@ export function updatePeriodicLastMendanDate(
       method,
       note: cleanNote || undefined,
     };
-    nextHistory = [newEntry, ...prevHistory];
+    nextHistory = [newEntry, ...workingHistory];
   }
   nextHistory.sort((a, b) => b.date.localeCompare(a.date));
 
@@ -1106,9 +1114,9 @@ export function updatePeriodicLastMendanDate(
       ? prevTimeline.map((ev, idx) => (idx === existingTlIdx ? nextTlEntry : ev))
       : [...prevTimeline, nextTlEntry];
 
-  const latestDate = nextHistory[0]?.date || cleanDate;
-  const computedNext =
-    latestDate === cleanDate ? nextMendanDate : addMonthsToYmd(latestDate, 3);
+  // Authoritatively use the user-entered cleanDate & +3 months nextMendanDate
+  const latestDate = cleanDate;
+  const computedNext = nextMendanDate;
 
   // If the recorded Mendan date is within the current 7-day cycle, auto-defer weekly follow-up +7 days
   const daysSinceMendan = diffDaysYmd(latestDate, todayYmd);
