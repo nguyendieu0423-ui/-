@@ -889,15 +889,33 @@ export const getMissingInfoForCandidate = (person: Partial<Candidate> = {}): Mis
   return missing;
 };
 
+const EMPTY_PROPOSED_COMPANY_RX = /^(?:-|—|ー|－|なし|無|未設定|未定|不明|n\/a|none|null)$/i;
+
 export const getEffectiveProposedCompany = (person: Partial<Candidate> = {}): string => {
   const direct = String(person.proposedCompany || '').trim();
-  if (direct) return direct;
+  if (direct && !EMPTY_PROPOSED_COMPANY_RX.test(direct)) return direct;
   const memo = String(person.memo || '');
   const m = memo.match(
     /([^\s、。,.\n（）()]+(?:株式会社|有限会社|医療法人|社会福祉法人|協同組合|施設|グループ|店)[^\s、。,.\n（）()]*)\s*(?:へ提案|に提案|へ推薦|に推薦|提案中|面接)/
   );
-  if (m && m[1]) return m[1].trim();
+  if (m && m[1] && !EMPTY_PROPOSED_COMPANY_RX.test(m[1].trim())) return m[1].trim();
   return '';
+};
+
+export const hasSpecificProposedCompany = (person: Partial<Candidate> = {}): boolean => {
+  const direct = String(person.proposedCompany || '').trim();
+  if (direct && !EMPTY_PROPOSED_COMPANY_RX.test(direct)) return true;
+  const naitei = String(person.naiteiCompany || '').trim();
+  if (naitei && !EMPTY_PROPOSED_COMPANY_RX.test(naitei)) return true;
+  const eff = getEffectiveProposedCompany(person);
+  if (eff && !EMPTY_PROPOSED_COMPANY_RX.test(eff)) return true;
+  const histProposed = Array.isArray(person.proposalHistory)
+    ? person.proposalHistory.some((h) => {
+        const c = String(h?.companyName || '').trim();
+        return Boolean(c) && !EMPTY_PROPOSED_COMPANY_RX.test(c) && h?.actionType !== 'sent';
+      })
+    : false;
+  return histProposed;
 };
 
 export const cleanLegacyStr = (val: unknown): string => {
@@ -911,6 +929,9 @@ export const classifyProposedSubTab = (
   person: Partial<Candidate> = {}
 ): 'in_progress' | 'naitei' | 'failed' | 'jitai' => {
   const st = cleanLegacyStr(person.progressStatus);
+  if (st === '相談終了・未推薦（相談段階見送り）') {
+    return 'in_progress';
+  }
   if (['内定', '内定承諾', '入社手続き中', '入社済み'].includes(st)) {
     return 'naitei';
   }
@@ -1131,6 +1152,7 @@ export const VALID_CRM_PROGRESS_STATUSES = [
   '保留・連絡待ち',
   '保留・連絡待ち（資格取得後再開）',
   '連絡不要・本人連絡待ち',
+  '相談終了・未推薦（相談段階見送り）',
   '企業提案中',
   '書類選考中',
   '面接調整中',
@@ -1738,7 +1760,25 @@ export const cleanupAndReclassifyCandidates = (
     });
   });
 
-  // 3. Re-check regularMerged after merges in case a merged record changed channel
+  // 3. Re-check regularMerged after merges & ensure un-proposed decline records stay in 相談終了・未推薦
+  const UNPROPOSED_MISCLASSIFIED_DECLINES = new Set([
+    '選考中辞退',
+    '辞退・終了（連絡不通）',
+    '辞退・終了',
+    '内定辞退',
+  ]);
+  const normalizePreProposalStop = (cand: Candidate): Candidate => {
+    const st = String(cand.progressStatus || '').trim();
+    if (UNPROPOSED_MISCLASSIFIED_DECLINES.has(st) && !hasSpecificProposedCompany(cand)) {
+      return {
+        ...cand,
+        progressStatus: '相談終了・未推薦（相談段階見送り）',
+      };
+    }
+    return cand;
+  };
+
+  const normalizedSchoolMerged = schoolMerged.map(normalizePreProposalStop);
   const finalRegular = regularMerged.map((cand) => {
     const prevChannel = String(cand.channel || 'personal').trim().toLowerCase() || 'personal';
     const nextChannel = classifyLegacyNonSchoolChannel(cand);
@@ -1748,14 +1788,14 @@ export const cleanupAndReclassifyCandidates = (
       else if (nextChannel === 'line') movedToLine += 1;
       else if (nextChannel === 'pt') movedToPt += 1;
     }
-    return {
+    return normalizePreProposalStop({
       ...cand,
       channel: nextChannel,
       _isSchool: false,
-    };
+    });
   });
 
-  const finalTotal = finalRegular.length + schoolMerged.length;
+  const finalTotal = finalRegular.length + normalizedSchoolMerged.length;
   const changedCount =
     movedToOther +
     movedToCompany +
@@ -1767,7 +1807,7 @@ export const cleanupAndReclassifyCandidates = (
 
   return {
     candidates: finalRegular,
-    schoolStudents: schoolMerged,
+    schoolStudents: normalizedSchoolMerged,
     movedToOther,
     movedToCompany,
     movedToLine,
@@ -2156,6 +2196,16 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
   );
   let autoDeclinedReason = cleanLegacyStr(raw.autoDeclinedReason);
 
+  const proposalHistoryCheck = Array.isArray(raw.proposalHistory)
+    ? (raw.proposalHistory as Candidate['proposalHistory'])
+    : undefined;
+  const hasProposedComp = hasSpecificProposedCompany({
+    proposedCompany,
+    naiteiCompany,
+    memo,
+    proposalHistory: proposalHistoryCheck,
+  });
+
   // Auto-migrate legacy 新規相談 records with explicit "反応無し / 連絡取れない" notes
   if (
     progressStatus === '新規相談' &&
@@ -2163,13 +2213,23 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
       `${memo}\n${negotiationLog}`
     )
   ) {
-    progressStatus = '辞退・終了（連絡不通）';
+    progressStatus = hasProposedComp
+      ? '辞退・終了（連絡不通）'
+      : '相談終了・未推薦（相談段階見送り）';
     if (!autoDeclinedReason) {
       autoDeclinedReason = '旧メモより自動判定（反応無し・連絡取れない）';
     }
     if (!declineReason) {
       declineReason = autoDeclinedReason;
     }
+  }
+
+  // Separate pre-proposal consultation stops from post-proposal declines
+  if (
+    ['選考中辞退', '辞退・終了（連絡不通）', '辞退・終了', '内定辞退'].includes(progressStatus) &&
+    !hasProposedComp
+  ) {
+    progressStatus = '相談終了・未推薦（相談段階見送り）';
   }
 
   if (
@@ -2769,6 +2829,12 @@ export const parseBackupCsvToCandidates = (csvText: string): Candidate[] => {
 
 export const isActualProposedRecord = (person: Partial<Candidate> = {}): boolean => {
   const st = cleanLegacyStr(person.progressStatus);
+  if (st === '相談終了・未推薦（相談段階見送り）') {
+    return false;
+  }
+  if (!hasSpecificProposedCompany(person)) {
+    return false;
+  }
   if (
     [
       '企業提案中',
@@ -10494,13 +10560,87 @@ export const evaluateKyujinFbPostingRotation = (
 export const buildFbJobRecruitPostCopy = (
   comp: KyujinCompany,
   slot: KyujinSlot,
-  lang: 'vi' | 'jp' = 'vi'
+  lang: 'vi' | 'jp' | 'en' | 'mm' = 'vi'
 ): string => {
-  const body = buildAnonymousJobPostText(comp, slot, lang);
   if (lang === 'jp') {
+    const body = buildAnonymousJobPostText(comp, slot, 'jp');
     return `${body}\n\n📩 ご応募・オンライン面談（無料）のご予約はこちら：\n👉 ${SHARED_MENDAN_BOOKING_URL}`;
   }
+
+  const jobCode = formatAnonymousJobCodeBadge(comp, slot);
+  const industry = slot.industry || comp.industry || 'Tokutei Ginou';
+  const rawArea = formatPublicArea(slot.area || '') || slot.area || 'Japan';
+  const cleanArea =
+    anonymizeKyujinTextForCandidate(rawArea, comp, slot, 'en')
+      .replace(/(?:当施設|当事業所|当該企業|Cơ sở tuyển dụng|Doanh nghiệp đối tác)/g, '')
+      .replace(/^[（(\s、・/:：]+|[）)\s、・/:：]+$/g, '')
+      .trim() || 'Japan';
+  const salary = String(slot.salary || '').trim() || 'Negotiable';
+  const netSalary = String(slot.estimatedNetSalary || '').trim();
+  const bonus =
+    slot.bonus === '賞与あり'
+      ? slot.bonusDetail
+        ? `Yes (${slot.bonusDetail})`
+        : 'Yes'
+      : slot.bonus === '賞与なし'
+      ? 'No'
+      : 'Ask for details';
+  const minJlpt = String(slot.minJlpt || '').trim() || 'N4 / Conversational';
+  const holidays = String(slot.holidays || '').trim() || 'Shift / Negotiable';
+  const housing = String(slot.housingSupport || '').trim() || 'Dorm / Housing support available';
+  const jobDescEn =
+    anonymizeKyujinTextForCandidate(
+      sanitizeJobDescriptionForCandidate(slot.jobDescription || ''),
+      comp,
+      slot,
+      'en'
+    ) || 'Details shared during consultation';
+
+  if (lang === 'en') {
+    return [
+      `📢 [JOB OPENING ${jobCode} | ${industry}]`,
+      `📍 Location: ${cleanArea}`,
+      `💼 Job Details: ${jobDescEn}`,
+      `🗣️ Japanese Level: ${minJlpt}`,
+      `💰 Salary: ${salary}${netSalary ? ` (Est. take-home: ${netSalary})` : ''}`,
+      `🎁 Bonus: ${bonus}`,
+      `⏰ Holidays: ${holidays}`,
+      `🏠 Housing: ${housing}`,
+      '',
+      '✅ 100% Free Support: Resume (Rirekisho) creation, interview coaching & visa renewal/change!',
+      '📩 Apply & book your free 15-min consultation slot here:',
+      `👉 ${SHARED_MENDAN_BOOKING_URL}`,
+    ].join('\n');
+  }
+
+  if (lang === 'mm') {
+    const bonusMm =
+      slot.bonus === '賞与あり'
+        ? slot.bonusDetail
+          ? `ရှိပါသည် (${slot.bonusDetail})`
+          : 'ရှိပါသည်'
+        : slot.bonus === '賞与なし'
+        ? 'မရှိပါ'
+        : 'မေးမြန်းနိုင်ပါသည်';
+    return [
+      `📢 [အလုပ်နံပါတ် ${jobCode} | ${industry} (Tokutei Ginou)]`,
+      `📍 တည်နေရာ - ${cleanArea}`,
+      `💼 အလုပ်အကြောင်းအရာ - ${jobDescEn}`,
+      `🗣️ ဂျပန်စာအဆင့် - ${minJlpt}`,
+      `💰 လစာ - ${salary}${netSalary ? ` (အသားတင်ခန့်မှန်း - ${netSalary})` : ''}`,
+      `🎁 ဘောနပ်စ် - ${bonusMm}`,
+      `⏰ ပိတ်ရက် - ${holidays}`,
+      `🏠 အဆောင် / ထောက်ပံ့မှု - ${housing}`,
+      '',
+      '✅ ၁၀၀% အခမဲ့ ကူညီဆောင်ရွက်ပေးမှု - CV (Rirekisho) ပြင်ဆင်ခြင်း၊ အင်တာဗျူးလေ့ကျင့်ပေးခြင်းနှင့် ဗီဇာလျှောက်ထားခြင်း!',
+      '📩 လျှောက်ထားရန်နှင့် ၁၅ မိနစ် အခမဲ့ Mendan ရက်ချိန်းယူရန်:',
+      `👉 ${SHARED_MENDAN_BOOKING_URL}`,
+    ].join('\n');
+  }
+
+  const body = buildAnonymousJobPostText(comp, slot, 'vi');
   return `${body}\n\n📩 Đăng ký ứng tuyển & đặt lịch tư vấn miễn phí (15 phút) tại đây:\n👉 ${SHARED_MENDAN_BOOKING_URL}\n(Hỗ trợ hoàn thiện hồ sơ CV / Rirekisho & xin visa trọn gói 0đ phí!)`;
 };
+
 
 

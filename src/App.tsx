@@ -214,6 +214,7 @@ import {
   buildSingleJobCandidatePitch,
   evaluateKyujinFbPostingRotation,
   buildFbJobRecruitPostCopy,
+  hasSpecificProposedCompany,
 } from './utils/crmHelpers';
 import {
   attachRirekishoFromLocalStore,
@@ -898,6 +899,7 @@ export default function App() {
     | 'open_search'
     | 'paused_exam'
     | 'self_waiting'
+    | 'consultation_closed'
     | 'other_accepted'
     | 'account_lost'
     | 'no_response'
@@ -907,6 +909,12 @@ export default function App() {
   const [candidateSortDir, setCandidateSortDir] = useState<'queue' | 'newest' | 'oldest'>('queue');
   const [residenceFilter, setResidenceFilter] = useState<string>('all');
   const [kyujinFbFilter, setKyujinFbFilter] = useState<'all' | 'never_posted' | 'not_this_week'>('all');
+  const [fbPostPreviewModal, setFbPostPreviewModal] = useState<{
+    company: KyujinCompany;
+    slot: KyujinSlot;
+    lang: 'vi' | 'jp' | 'en' | 'mm';
+    text: string;
+  } | null>(null);
   const [examReminderPrompt, setExamReminderPrompt] = useState<{
     personId: string;
     isSchool: boolean;
@@ -5603,7 +5611,21 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   }, [allProposedPeople]);
 
   const declinedPeopleCount = useMemo(
-    () => allPeopleCombined.filter((p) => Boolean(extractDeclineReason(p))).length,
+    () =>
+      allPeopleCombined.filter((p) => {
+        const st = String(p.progressStatus || '').trim();
+        if (st === '相談終了・未推薦（相談段階見送り）') return false;
+        if (!hasSpecificProposedCompany(p)) return false;
+        return PROPOSED_JITAI_STATUSES.includes(st) || Boolean(extractDeclineReason(p));
+      }).length,
+    [allPeopleCombined]
+  );
+
+  const consultationClosedCount = useMemo(
+    () =>
+      allPeopleCombined.filter(
+        (p) => String(p.progressStatus || '').trim() === '相談終了・未推薦（相談段階見送り）'
+      ).length,
     [allPeopleCombined]
   );
 
@@ -6568,6 +6590,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         if (triageStatusFilter === 'self_waiting' && st !== '連絡不要・本人連絡待ち') {
           return false;
         }
+        if (
+          triageStatusFilter === 'consultation_closed' &&
+          st !== '相談終了・未推薦（相談段階見送り）'
+        ) {
+          return false;
+        }
         if (triageStatusFilter === 'other_accepted' && st !== '他社内定・支援終了') {
           return false;
         }
@@ -6579,8 +6607,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         }
         if (
           triageStatusFilter === 'declined_all' &&
-          !PROPOSED_JITAI_STATUSES.includes(st) &&
-          !extractDeclineReason(p)
+          (!hasSpecificProposedCompany(p) ||
+            st === '相談終了・未推薦（相談段階見送り）' ||
+            (!PROPOSED_JITAI_STATUSES.includes(st) && !extractDeclineReason(p)))
         ) {
           return false;
         }
@@ -6695,8 +6724,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       } else if (careFilter === 'urgent') {
         if (!getUrgentFollowUpReason(p, uiLang)) return false;
       } else if (careFilter === 'declined') {
+        if (!hasSpecificProposedCompany(p) || st === '相談終了・未推薦（相談段階見送り）') {
+          return false;
+        }
         const reason = extractDeclineReason(p);
-        if (!reason) return false;
+        if (!reason && !PROPOSED_JITAI_STATUSES.includes(st)) return false;
         const rq = declineReasonQuery.trim().toLowerCase();
         if (rq && !`${reason} ${p.memo || ''} ${p.name || ''}`.toLowerCase().includes(rq)) {
           return false;
@@ -7195,6 +7227,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         ? `📢 FB投稿済として記録しました (${todayYmd})`
         : `📢 Đã ghi nhận đăng bài FB hôm nay (${todayYmd})`
     );
+  };
+
+  const openFbPostPreviewModal = (
+    company: KyujinCompany,
+    slot: KyujinSlot,
+    initialLang?: 'vi' | 'jp' | 'en' | 'mm'
+  ) => {
+    const lang: 'vi' | 'jp' | 'en' | 'mm' = initialLang || (uiLang === 'jp' ? 'jp' : 'vi');
+    setFbPostPreviewModal({
+      company,
+      slot,
+      lang,
+      text: buildFbJobRecruitPostCopy(company, slot, lang),
+    });
   };
 
   const handleApplyQuickReplyToCandidate = (
@@ -9943,7 +9989,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <button
                     type="button"
                     onClick={() => {
-                      handleQuickStatusChange(person.id, isSchool, '辞退・終了（連絡不通）');
+                      const targetNoRespStatus = hasSpecificProposedCompany(person)
+                        ? '辞退・終了（連絡不通）'
+                        : '相談終了・未推薦（相談段階見送り）';
+                      handleQuickStatusChange(person.id, isSchool, targetNoRespStatus);
                       setReplyModal({ person, scenario: 'no_response_close' });
                     }}
                     className="rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
@@ -10222,8 +10271,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           const queueStatus = getEffectiveReplyQueueStatus(person);
           const sentCount = person.sendAttemptCount || 0;
           const waitingDays = queueStatus === 'waiting_reply' ? getWaitingReplyDays(person, todayIso) : 0;
+          const hasProposed = hasSpecificProposedCompany(person);
           const isProspection10Days = (() => {
-            if (person.progressStatus !== '条件オーダーあり（開拓中）') return false;
+            if (person.progressStatus !== 'オーダー開拓中（希望条件マッチ待ち）') return false;
             const refStr = String(person.lastContactDate || person.updatedAt || '').slice(0, 10);
             const refTs = parseFlexibleDateToTimestamp(refStr, now.getFullYear());
             const todayTs = parseFlexibleDateToTimestamp(todayIso, now.getFullYear());
@@ -10297,7 +10347,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     <button
                       type="button"
                       onClick={() =>
-                        handleOneClickTriageStatus(person, isSchool, '辞退・終了（連絡不通）')
+                        handleOneClickTriageStatus(
+                          person,
+                          isSchool,
+                          hasProposed
+                            ? '辞退・終了（連絡不通）'
+                            : '相談終了・未推薦（相談段階見送り）'
+                        )
                       }
                       className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
                     >
@@ -10306,7 +10362,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     <button
                       type="button"
                       onClick={() =>
-                        handleOneClickTriageStatus(person, isSchool, 'アカウント紛失（連絡不可）')
+                        handleOneClickTriageStatus(person, isSchool, 'アカウント紛失・連絡不可')
                       }
                       className="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-800 hover:bg-slate-200 cursor-pointer"
                     >
@@ -10334,7 +10390,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleOneClickTriageStatus(person, isSchool, '他社で決定済み')}
+                  onClick={() =>
+                    handleOneClickTriageStatus(person, isSchool, '他社内定・支援終了')
+                  }
                   className="rounded border border-amber-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-50 cursor-pointer"
                 >
                   🎉 {uiLang === 'jp' ? '他社決定' : 'Đã chốt bên khác'}
@@ -10342,7 +10400,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <button
                   type="button"
                   onClick={() =>
-                    handleOneClickTriageStatus(person, isSchool, '条件オーダーあり（開拓中）')
+                    handleOneClickTriageStatus(
+                      person,
+                      isSchool,
+                      'オーダー開拓中（希望条件マッチ待ち）'
+                    )
                   }
                   className="rounded border border-teal-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-teal-800 hover:bg-teal-50 cursor-pointer"
                 >
@@ -10351,7 +10413,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <button
                   type="button"
                   onClick={() =>
-                    handleOneClickTriageStatus(person, isSchool, '本人連絡待ち（保留）')
+                    handleOneClickTriageStatus(person, isSchool, '連絡不要・本人連絡待ち')
                   }
                   className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
@@ -10360,19 +10422,37 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <button
                   type="button"
                   onClick={() =>
-                    handleOneClickTriageStatus(person, isSchool, 'アカウント紛失（連絡不可）')
+                    handleOneClickTriageStatus(person, isSchool, 'アカウント紛失・連絡不可')
                   }
                   className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
                   🔒 {uiLang === 'jp' ? 'アカウント紛失' : 'Mất FB'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleOneClickTriageStatus(person, isSchool, '辞退・別案件')}
-                  className="rounded border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                >
-                  🔄 {uiLang === 'jp' ? '辞退・別案件へ' : 'Từ chối/Đổi job'}
-                </button>
+                {!hasProposed ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOneClickTriageStatus(
+                        person,
+                        isSchool,
+                        '相談終了・未推薦（相談段階見送り）'
+                      )
+                    }
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    🗂️ {uiLang === 'jp' ? '相談終了（未推薦）' : 'Dừng tư vấn (Chưa GT)'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOneClickTriageStatus(person, isSchool, '辞退（別案件希望・継続）')
+                    }
+                    className="rounded border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    🔄 {uiLang === 'jp' ? '辞退・別案件へ' : 'Từ chối/Đổi job'}
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -12248,10 +12328,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         { id: 'open_search', label: '🔍 オーダー開拓中' },
                         { id: 'paused_exam', label: '⏸️ 保留・試験待ち' },
                         { id: 'self_waiting', label: '💤 本人連絡待ち' },
+                        {
+                          id: 'consultation_closed',
+                          label: `🗂️ 相談終了（未推薦） (${consultationClosedCount})`,
+                        },
                         { id: 'other_accepted', label: '🎉 他社決定' },
                         { id: 'account_lost', label: '🔒 アカウント紛失' },
                         { id: 'no_response', label: '📵 連絡不通' },
-                        { id: 'declined_all', label: '辞退者' },
+                        { id: 'declined_all', label: `辞退者 (${declinedPeopleCount})` },
                         { id: 'show_all', label: 'すべて表示' },
                       ] as const
                     ).map((tp) => (
@@ -13448,6 +13532,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => openFbPostPreviewModal(rec.company, rec.slot)}
+                              className="rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                            >
+                              👁️ 投稿文プレビュー
+                            </button>
+                            <button
+                              type="button"
                               onClick={async () => {
                                 const txt = buildFbJobRecruitPostCopy(
                                   rec.company,
@@ -13736,6 +13827,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         </span>
                                       );
                                     })()}
+                                    <button
+                                      type="button"
+                                      onClick={() => openFbPostPreviewModal(comp, sl)}
+                                      className="rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                    >
+                                      👁️ 投稿文プレビュー
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => handleMarkKyujinFbPosted(comp.id, sl.slotId)}
@@ -19679,6 +19777,148 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5B: FB RECRUIT POST PREVIEW & DIRECT EDIT MODAL */}
+      {fbPostPreviewModal && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white text-[#0F172A] shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  👁️{' '}
+                  {uiLang === 'jp'
+                    ? 'FB募集投稿文プレビュー・直接編集'
+                    : 'Xem trước & Chỉnh sửa bài đăng FB'}
+                </h3>
+                <div className="mt-0.5 text-[11px] text-[#475569]">
+                  {formatAnonymousJobCodeBadge(fbPostPreviewModal.company, fbPostPreviewModal.slot)} ·{' '}
+                  {fbPostPreviewModal.company.companyName} ·{' '}
+                  {formatPublicArea(fbPostPreviewModal.slot.area) || fbPostPreviewModal.slot.area || '全国'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFbPostPreviewModal(null)}
+                className="rounded-lg bg-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-300 cursor-pointer"
+              >
+                {t.close}
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'vi', label: '🇻🇳 Tiếng Việt' },
+                      { id: 'jp', label: '🇯🇵 Tiếng Nhật' },
+                      { id: 'en', label: '🇬🇧 Tiếng Anh' },
+                      { id: 'mm', label: '🇲🇲 Tiếng Myanmar' },
+                    ] as const
+                  ).map((langOpt) => (
+                    <button
+                      key={langOpt.id}
+                      type="button"
+                      onClick={() =>
+                        setFbPostPreviewModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                lang: langOpt.id,
+                                text: buildFbJobRecruitPostCopy(
+                                  prev.company,
+                                  prev.slot,
+                                  langOpt.id
+                                ),
+                              }
+                            : null
+                        )
+                      }
+                      className={`rounded-md border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                        fbPostPreviewModal.lang === langOpt.id
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-indigo-300 hover:bg-indigo-50'
+                      }`}
+                    >
+                      {langOpt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFbPostPreviewModal((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            text: buildFbJobRecruitPostCopy(prev.company, prev.slot, prev.lang),
+                          }
+                        : null
+                    )
+                  }
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  🔄 {uiLang === 'jp' ? 'テンプレートに戻す' : 'Khôi phục mẫu gốc'}
+                </button>
+              </div>
+
+              <textarea
+                rows={15}
+                value={fbPostPreviewModal.text}
+                onChange={(e) =>
+                  setFbPostPreviewModal((prev) =>
+                    prev ? { ...prev, text: e.target.value } : null
+                  )
+                }
+                className="w-full rounded-lg border border-[#CBD5E1] bg-white p-3 font-sans text-xs leading-relaxed text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setFbPostPreviewModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
+              >
+                {t.close}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafely(fbPostPreviewModal.text);
+                  showToast(
+                    ok
+                      ? uiLang === 'jp'
+                        ? '📋 投稿文をコピーしました'
+                        : '📋 Đã sao chép nội dung bài đăng FB'
+                      : t.toasts.copyFailed
+                  );
+                }}
+                className="rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 cursor-pointer"
+              >
+                📋 {uiLang === 'jp' ? 'コピーのみ' : 'Chỉ sao chép'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafely(fbPostPreviewModal.text);
+                  handleMarkKyujinFbPosted(
+                    fbPostPreviewModal.company.id,
+                    fbPostPreviewModal.slot.slotId
+                  );
+                  setFbPostPreviewModal(null);
+                  if (!ok) {
+                    showToast(t.toasts.copyFailed);
+                  }
+                }}
+                className="rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
+              >
+                📋 コピーして投稿済みにする
+              </button>
+            </div>
           </div>
         </div>
       )}
