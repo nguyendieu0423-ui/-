@@ -13408,10 +13408,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
                     <table className="w-full table-fixed border-collapse text-left text-xs">
                       <colgroup>
+                        <col className="w-[27%]" />
                         <col className="w-[24%]" />
-                        <col className="w-[24%]" />
-                        <col className="w-[22%]" />
-                        <col className="w-[30%]" />
+                        <col className="w-[20%]" />
+                        <col className="w-[29%]" />
                       </colgroup>
                       <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold tracking-wider text-[#64748B]">
                         <tr>
@@ -13520,24 +13520,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     isDimmed ? 'opacity-65 hover:opacity-100' : ''
                                   }`}
                                 >
-                                  {/* Col 1 (24%): 候補者 */}
+                                  {/* Col 1 (27%): 候補者 */}
                                   <td className="px-3 py-2 align-middle">
-                                    <div className="flex min-w-0 items-center gap-1.5">
-                                      {person.kintoneId && (
-                                        <span className="shrink-0 font-mono text-[10px] font-medium text-[#64748B] tabular-nums">
-                                          {person.kintoneId}
-                                        </span>
-                                      )}
-                                      <button
-                                        type="button"
-                                        title={displayName}
-                                        onClick={() => setDrawerCandidateId(person.id)}
-                                        className="min-w-0 truncate text-left text-[13px] font-bold text-[#0F172A] hover:text-[#16A34A] hover:underline cursor-pointer"
-                                      >
-                                        {displayName}
-                                      </button>
-                                    </div>
-                                    <div className="mt-1 flex min-w-0 items-center gap-1 truncate text-[11px] text-[#64748B] tabular-nums">
+                                    {person.kintoneId && (
+                                      <div className="font-mono text-[11px] font-medium leading-tight text-[#64748B] tabular-nums">
+                                        {person.kintoneId}
+                                      </div>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setDrawerCandidateId(person.id)}
+                                      className={`${
+                                        person.kintoneId ? 'mt-0.5' : ''
+                                      } block w-full text-left text-[13px] font-bold leading-[1.35] text-[#0F172A] whitespace-normal break-words hover:text-[#16A34A] hover:underline cursor-pointer`}
+                                    >
+                                      {displayName}
+                                    </button>
+                                    <div className="mt-1 flex min-w-0 items-center gap-1 text-[11px] leading-tight text-[#64748B] tabular-nums">
                                       <span className="truncate">
                                         {[
                                           person.nationality || '',
@@ -13564,16 +13563,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                                   {/* Col 2 (24%): 推薦先・希望 */}
                                   <td className="px-3 py-2 align-middle">
-                                    <div className="min-w-0 truncate text-[12px] font-bold">
+                                    <div className="text-[12px] font-bold leading-[1.35] whitespace-normal break-words">
                                       {isFreeJinzai ? (
-                                        <span className="whitespace-nowrap text-amber-800">
+                                        <span className="text-amber-800 whitespace-normal break-words">
                                           🌟 フリー人材
                                         </span>
                                       ) : (
-                                        <span
-                                          title={naiteiOrProposed || '-'}
-                                          className="text-[#0F172A] break-normal"
-                                        >
+                                        <span className="text-[#0F172A] whitespace-normal break-words">
                                           🏢 {naiteiOrProposed || '-'}
                                         </span>
                                       )}
@@ -13660,10 +13656,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
                     <table className="w-full table-fixed border-collapse text-left text-xs">
                       <colgroup>
+                        <col className="w-[27%]" />
                         <col className="w-[24%]" />
-                        <col className="w-[24%]" />
-                        <col className="w-[22%]" />
-                        <col className="w-[30%]" />
+                        <col className="w-[20%]" />
+                        <col className="w-[29%]" />
                       </colgroup>
                       <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold tracking-wider text-[#64748B]">
                         <tr>
@@ -13733,24 +13729,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                 isDimmed ? 'opacity-65 hover:opacity-100' : ''
                               }`}
                             >
-                              {/* Col 1 (24%): 候補者 */}
+                              {/* Col 1 (27%): 候補者 */}
                               <td className="px-3 py-2 align-middle">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  {person.kintoneId && (
-                                    <span className="shrink-0 font-mono text-[10px] font-medium text-[#64748B] tabular-nums">
-                                      {person.kintoneId}
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    title={displayName}
-                                    onClick={() => setDrawerCandidateId(person.id)}
-                                    className="min-w-0 truncate text-left text-[13px] font-bold text-[#0F172A] hover:text-[#16A34A] hover:underline cursor-pointer"
-                                  >
-                                    {displayName}
-                                  </button>
-                                </div>
-                                <div className="mt-1 flex min-w-0 items-center gap-1 truncate text-[11px] text-[#64748B] tabular-nums">
+                                {person.kintoneId && (
+                                  <div className="font-mono text-[11px] font-medium leading-tight text-[#64748B] tabular-nums">
+                                    {person.kintoneId}
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setDrawerCandidateId(person.id)}
+                                  className={`${
+                                    person.kintoneId ? 'mt-0.5' : ''
+                                  } block w-full text-left text-[13px] font-bold leading-[1.35] text-[#0F172A] whitespace-normal break-words hover:text-[#16A34A] hover:underline cursor-pointer`}
+                                >
+                                  {displayName}
+                                </button>
+                                <div className="mt-1 flex min-w-0 items-center gap-1 text-[11px] leading-tight text-[#64748B] tabular-nums">
                                   <span className="truncate">
                                     {[
                                       person.nationality || '',
@@ -13775,23 +13770,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                               {/* Col 2 (24%): 推薦先・希望 */}
                               <td className="px-3 py-2 align-middle">
-                                <div className="min-w-0 truncate text-[12px] font-bold">
+                                <div className="text-[12px] font-bold leading-[1.35] whitespace-normal break-words">
                                   {isFreeJinzai ? (
-                                    <span className="whitespace-nowrap text-amber-800">
+                                    <span className="text-amber-800 whitespace-normal break-words">
                                       🌟 フリー人材
                                     </span>
                                   ) : naiteiOrProposed ? (
-                                    <span
-                                      title={naiteiOrProposed}
-                                      className="text-[#0F172A] break-normal"
-                                    >
+                                    <span className="text-[#0F172A] whitespace-normal break-words">
                                       🏢 {naiteiOrProposed}
                                     </span>
                                   ) : (
-                                    <span
-                                      title={person.desiredIndustry || t.cardLabels.unset}
-                                      className="text-[#0F172A] break-normal"
-                                    >
+                                    <span className="text-[#0F172A] whitespace-normal break-words">
                                       {person.desiredIndustry || t.cardLabels.unset}
                                     </span>
                                   )}
