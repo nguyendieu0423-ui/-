@@ -7041,6 +7041,43 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     return map;
   }, [visibleCandidates, kyujins, uiLang]);
 
+  const getCompactTableStatusSelectClass = (status: string): string => {
+    const st = String(status || '').trim();
+    if (PROPOSED_NAITEI_STATUSES.includes(st)) {
+      return 'border-emerald-300 bg-emerald-50 text-emerald-800';
+    }
+    if (
+      [
+        '書類選考中',
+        '面接調整中',
+        '1次面接予定',
+        '2次面接予定',
+        '最終面接予定',
+        '結果待ち',
+        '面談調整中',
+      ].includes(st)
+    ) {
+      return 'border-amber-300 bg-amber-50 text-amber-800';
+    }
+    if (
+      PROPOSED_FAILED_STATUSES.includes(st) ||
+      PROPOSED_JITAI_STATUSES.includes(st) ||
+      /不合格|辞退|見送り|提案不可|保留/.test(st)
+    ) {
+      return 'border-slate-200 bg-slate-100 text-slate-600';
+    }
+    return 'border-sky-300 bg-sky-50 text-sky-800';
+  };
+
+  const isTableRowDimmedStatus = (status: string): boolean => {
+    const st = String(status || '').trim();
+    return (
+      PROPOSED_FAILED_STATUSES.includes(st) ||
+      PROPOSED_JITAI_STATUSES.includes(st) ||
+      /不合格|辞退/.test(st)
+    );
+  };
+
   const kyujinStats = useMemo(() => {
     let totalSlots = 0;
     let openSlots = 0;
@@ -10842,6 +10879,34 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               📨 営業提案
             </button>
 
+            <button
+              type="button"
+              onClick={() =>
+                setQuickJobMatchPopup({
+                  personId: person.id,
+                  isSchool,
+                })
+              }
+              title={
+                uiLang === 'jp'
+                  ? '希望分野・エリア・日本語レベル・ビザに合致する公開求人を検索'
+                  : 'Xem danh sách đơn tuyển dụng khớp ngành, khu vực, JLPT & visa'
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              🎯{' '}
+              {(() => {
+                const matchCount = visibleJobMatchMap.get(person.id)?.matches?.length;
+                return matchCount !== undefined
+                  ? uiLang === 'jp'
+                    ? `合致求人 ${matchCount}件`
+                    : `Đơn phù hợp (${matchCount})`
+                  : uiLang === 'jp'
+                  ? '合致求人を確認'
+                  : 'Tìm đơn phù hợp';
+              })()}
+            </button>
+
             {person.progressStatus !== POST_MENDAN_UNPROPOSABLE_STATUS && (
               <button
                 type="button"
@@ -13340,21 +13405,27 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     {t.noCandidateMatch}
                   </div>
                 ) : candidateViewMode === 'list' && activeTab === 'proposed' ? (
-                  <div className="overflow-x-auto rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-                    <table className="w-full min-w-[920px] border-collapse text-left text-xs">
-                      <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                    <table className="w-full table-fixed border-collapse text-left text-xs">
+                      <colgroup>
+                        <col className="w-[24%]" />
+                        <col className="w-[24%]" />
+                        <col className="w-[22%]" />
+                        <col className="w-[30%]" />
+                      </colgroup>
+                      <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold tracking-wider text-[#64748B]">
                         <tr>
-                          <th className="w-[22%] px-3.5 py-2.5">
+                          <th className="px-3 py-2.5">
                             {uiLang === 'jp' ? '候補者' : 'Ứng viên'}
                           </th>
-                          <th className="w-[24%] px-3 py-2.5">
-                            {uiLang === 'jp' ? '推薦内容・提案日' : 'Nội dung tiến cử · Ngày gửi'}
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? '推薦先・希望' : 'Nơi tiến cử · Nguyện vọng'}
                           </th>
-                          <th className="w-[24%] px-3 py-2.5">
-                            {uiLang === 'jp' ? '選考状況・営業催促' : 'Tiến độ · Nhắc Eigyo'}
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? 'ステータス・日程' : 'Trạng thái · Lịch trình'}
                           </th>
-                          <th className="w-[30%] px-3.5 py-2.5">
-                            {uiLang === 'jp' ? '営業メモ・操作' : 'Ghi chú Eigyo · Thao tác'}
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? 'メモ・操作' : 'Ghi chú · Thao tác'}
                           </th>
                         </tr>
                       </thead>
@@ -13384,11 +13455,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             if (proposedGroupByCompany) lastGroupKey = currentGroupKey;
 
                             const st = person.progressStatus || '企業提案中';
-                            const isNaiteiJitai = st === '内定辞退';
                             const isNaitei = PROPOSED_NAITEI_STATUSES.includes(st);
-                            const isFailed = PROPOSED_FAILED_STATUSES.includes(st);
-                            const isJitai = PROPOSED_JITAI_STATUSES.includes(st);
-                            const confirmedPref = extractConfirmedResidencePrefecture(person.address);
+                            const isDimmed = isTableRowDimmedStatus(st);
                             const vMeta = getVisaExpiryBadgeMeta(person.visaExpiry, uiLang);
                             const waitingDays = getProposedWaitingDays(person);
                             const eigyoLogs = Array.isArray(person.eigyoFollowUps)
@@ -13399,8 +13467,38 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               person.negotiationLog ||
                               person.memo ||
                               '-';
-                            const postIv = assessPostInterviewOverdue24h(person);
-                            const shortcuts = getNextStepShortcuts(st);
+                            const compactNote =
+                              rawNote
+                                .split(/\r?\n/)
+                                .map((l) => l.trim())
+                                .filter(Boolean)
+                                .join(' / ') || '-';
+                            const isEigyoWaitingOverdue =
+                              ['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st) &&
+                              eigyoLogs.length === 0 &&
+                              waitingDays !== null &&
+                              waitingDays > 5;
+                            const eigyoTooltip =
+                              eigyoLogs.length >= 1
+                                ? `営業催促: ${eigyoLogs.length}回（最終 ${String(
+                                    eigyoLogs[eigyoLogs.length - 1]?.date || ''
+                                  ).slice(5, 10)}）`
+                                : waitingDays !== null && waitingDays > 5
+                                ? `⚠️ 営業未催促（${waitingDays}日経過）`
+                                : '営業確認・催促メッセージを作成';
+                            const compactDateLine = person.interviewDate
+                              ? `📅 面接: ${person.interviewDate}`
+                              : person.expectedJoinDate && isNaitei
+                              ? `🎉 入社: ${person.expectedJoinDate}`
+                              : person.proposalDate
+                              ? `📤 提案: ${person.proposalDate}${
+                                  waitingDays !== null && !isDimmed && waitingDays > 5
+                                    ? ` (${waitingDays}日)`
+                                    : ''
+                                }`
+                              : person.mendanDate
+                              ? `🗓️ 面談: ${person.mendanDate}`
+                              : '—';
 
                             return (
                               <React.Fragment key={person.id}>
@@ -13408,166 +13506,99 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   <tr className="bg-indigo-50/80 border-y border-indigo-200">
                                     <td
                                       colSpan={4}
-                                      className="px-3.5 py-2 font-bold text-indigo-900 text-xs"
+                                      className="px-3 py-2 font-bold text-indigo-900 text-xs"
                                     >
                                       {isFreeJinzai ? '🌟' : '🏢'} {currentGroupKey}{' '}
-                                      <span className="ml-1.5 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-700 border border-indigo-200">
+                                      <span className="ml-1.5 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-700 border border-indigo-200 tabular-nums">
                                         {groupCountMap.get(currentGroupKey) || 0}名
                                       </span>
                                     </td>
                                   </tr>
                                 )}
                                 <tr
-                                  className={`transition-colors hover:bg-[#F8FAFC] ${
-                                    isNaiteiJitai ? 'bg-orange-50/30' : ''
+                                  className={`h-[70px] transition-all hover:bg-[#F8FAFC] ${
+                                    isDimmed ? 'opacity-65 hover:opacity-100' : ''
                                   }`}
                                 >
-                                  {/* Col 1: 候補者 */}
-                                  <td className="px-3.5 py-3 align-top">
-                                    <div className="flex flex-wrap items-center gap-1.5">
+                                  {/* Col 1 (24%): 候補者 */}
+                                  <td className="px-3 py-2 align-middle">
+                                    <div className="flex min-w-0 items-center gap-1.5">
                                       {person.kintoneId && (
-                                        <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-700">
+                                        <span className="shrink-0 font-mono text-[10px] font-medium text-[#64748B] tabular-nums">
                                           {person.kintoneId}
                                         </span>
                                       )}
                                       <button
                                         type="button"
+                                        title={displayName}
                                         onClick={() => setDrawerCandidateId(person.id)}
-                                        className="text-left text-[13px] font-bold text-[#0F172A] hover:text-[#16A34A] hover:underline cursor-pointer"
+                                        className="min-w-0 truncate text-left text-[13px] font-bold text-[#0F172A] hover:text-[#16A34A] hover:underline cursor-pointer"
                                       >
                                         {displayName}
                                       </button>
                                     </div>
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#475569]">
-                                      {person.nationality && (
-                                        <span className="font-medium">{person.nationality}</span>
-                                      )}
-                                      {person.jlpt && person.jlpt !== '要確認' && (
-                                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
-                                          {person.jlpt}
-                                        </span>
-                                      )}
-                                      {hasCandidateKaigoFukushishi(person) && (
-                                        <span className="rounded border border-purple-300 bg-purple-50 px-1.5 py-0.5 text-[10px] font-bold text-purple-800">
-                                          🏅 介護福祉士
-                                        </span>
-                                      )}
-                                      {isCandidateGijinkoku(person) && (
-                                        <span className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
-                                          💼 技人国
-                                        </span>
-                                      )}
-                                      {confirmedPref && (
-                                        <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                          📍 {confirmedPref}
+                                    <div className="mt-1 flex min-w-0 items-center gap-1 truncate text-[11px] text-[#64748B] tabular-nums">
+                                      <span className="truncate">
+                                        {[
+                                          person.nationality || '',
+                                          person.jlpt && person.jlpt !== '要確認'
+                                            ? person.jlpt
+                                            : '',
+                                          person.visaExpiry ? `期限:${person.visaExpiry}` : '',
+                                          hasCandidateKaigoFukushishi(person)
+                                            ? '🏅介護福祉士'
+                                            : isCandidateGijinkoku(person)
+                                            ? '💼技人国'
+                                            : '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ') || '—'}
+                                      </span>
+                                      {vMeta.isUrgent && person.visaExpiry && (
+                                        <span className="shrink-0 font-mono text-[10px] font-bold text-rose-600">
+                                          (!)
                                         </span>
                                       )}
                                     </div>
-                                    {(person.visaExpiry || vMeta.isUrgent) && (
-                                      <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-mono">
-                                        {person.visaExpiry && (
-                                          <span
-                                            className={
-                                              vMeta.isUrgent
-                                                ? 'font-bold text-rose-700'
-                                                : 'text-[#64748B]'
-                                            }
-                                          >
-                                            在留期限: {person.visaExpiry}
-                                          </span>
-                                        )}
-                                        {vMeta.isUrgent && (
-                                          <span className="rounded border border-rose-300 bg-rose-50 px-1 py-0.2 font-bold text-rose-700">
-                                            {vMeta.label}
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
                                   </td>
 
-                                  {/* Col 2: 推薦内容・提案日 */}
-                                  <td className="px-3 py-3 align-top">
-                                    <div className="flex flex-wrap items-center gap-1.5">
+                                  {/* Col 2 (24%): 推薦先・希望 */}
+                                  <td className="px-3 py-2 align-middle">
+                                    <div className="min-w-0 truncate text-[12px] font-bold">
                                       {isFreeJinzai ? (
-                                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                        <span className="whitespace-nowrap text-amber-800">
                                           🌟 フリー人材
                                         </span>
                                       ) : (
-                                        <span className="inline-flex items-center gap-1 font-bold text-[#0F172A]">
+                                        <span
+                                          title={naiteiOrProposed || '-'}
+                                          className="text-[#0F172A] break-normal"
+                                        >
                                           🏢 {naiteiOrProposed || '-'}
                                         </span>
                                       )}
-                                      {isNaiteiJitai && (
-                                        <span className="rounded border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
-                                          ⚠️ 内定辞退
-                                        </span>
-                                      )}
                                     </div>
-                                    <div className="mt-1 text-[11px] text-[#64748B]">
+                                    <div
+                                      title={`${person.desiredIndustry || t.cardLabels.unset}${
+                                        person.desiredArea ? ` · ${person.desiredArea}` : ''
+                                      }`}
+                                      className="mt-1 min-w-0 truncate text-[11px] text-[#64748B]"
+                                    >
                                       {person.desiredIndustry || t.cardLabels.unset}
                                       {person.desiredArea ? ` · ${person.desiredArea}` : ''}
                                     </div>
-                                    {!isJitai && !isFailed && (
-                                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                                        <span className="text-[#475569]">📤 提案日:</span>
-                                        <input
-                                          type="date"
-                                          aria-label={t.proposalDateLabel}
-                                          value={person.proposalDate || ''}
-                                          onChange={(e) =>
-                                            handleQuickUpdateProposalDate(
-                                              person.id,
-                                              isSchool,
-                                              e.target.value
-                                            )
-                                          }
-                                          className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[10px] text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
-                                        />
-                                        {waitingDays !== null && (
-                                          <span
-                                            className={`font-mono font-bold ${
-                                              waitingDays >= 7
-                                                ? 'text-rose-700'
-                                                : waitingDays > 5
-                                                ? 'text-amber-700'
-                                                : 'text-[#64748B]'
-                                            }`}
-                                          >
-                                            （{waitingDays}日経過）
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
-                                    {person.interviewDate && (
-                                      <div className="mt-1 font-mono text-[10px] font-semibold text-sky-700">
-                                        📅 企業面接: {person.interviewDate}
-                                      </div>
-                                    )}
-                                    {person.expectedJoinDate && (
-                                      <div className="mt-1 font-mono text-[10px] font-semibold text-emerald-700">
-                                        🎉 入社予定: {person.expectedJoinDate}
-                                      </div>
-                                    )}
                                   </td>
 
-                                  {/* Col 3: 選考状況・営業催促 */}
-                                  <td className="px-3 py-3 align-top space-y-1.5">
+                                  {/* Col 3 (22%): ステータス・日程 */}
+                                  <td className="px-3 py-2 align-middle">
                                     <select
                                       value={st}
                                       onChange={(e) =>
                                         handleStatusTransitionRequest(person, isSchool, e.target.value)
                                       }
-                                      className={`w-full rounded border px-2 py-1 text-[11px] font-semibold focus:border-[#16A34A] focus:outline-none cursor-pointer ${
-                                        isNaiteiJitai
-                                          ? 'border-orange-300 bg-orange-50 text-orange-800'
-                                          : isNaitei
-                                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                          : isFailed
-                                          ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                          : isJitai
-                                          ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
-                                      }`}
+                                      className={`w-full truncate rounded border px-2 py-0.5 text-[11px] font-semibold focus:outline-none cursor-pointer ${getCompactTableStatusSelectClass(
+                                        st
+                                      )}`}
                                     >
                                       {PROGRESS_STATUSES.map((opt) => (
                                         <option key={opt} value={opt}>
@@ -13575,147 +13606,46 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         </option>
                                       ))}
                                     </select>
-
-                                    {postIv.isOverdue ? (
-                                      <div className="flex flex-wrap items-center gap-1">
-                                        <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                          ⚠️ 面接結果未入力
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleStatusTransitionRequest(person, isSchool, '内定')
-                                          }
-                                          className="rounded border border-emerald-400 bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                                        >
-                                          🎉 内定
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleStatusTransitionRequest(person, isSchool, '不合格')
-                                          }
-                                          className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                                        >
-                                          ❌ 不合格
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      shortcuts.length > 0 && (
-                                        <div className="flex flex-wrap items-center gap-1">
-                                          {shortcuts.map((sc) => (
-                                            <button
-                                              key={sc.nextStatus}
-                                              type="button"
-                                              onClick={() =>
-                                                handleStatusTransitionRequest(
-                                                  person,
-                                                  isSchool,
-                                                  sc.nextStatus
-                                                )
-                                              }
-                                              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
-                                                sc.tone === 'emerald'
-                                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                                  : sc.tone === 'rose'
-                                                  ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                                                  : sc.tone === 'amber'
-                                                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                                                  : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
-                                              }`}
-                                            >
-                                              {sc.labelJa}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      )
-                                    )}
-
-                                    {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(
-                                      st
-                                    ) && (
-                                      <div className="pt-0.5">
-                                        {eigyoLogs.length >= 1 ? (
-                                          <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
-                                            🔔 営業催促: {eigyoLogs.length}回（最終{' '}
-                                            {String(eigyoLogs[eigyoLogs.length - 1]?.date || '')
-                                              .slice(5, 10)
-                                              .replace('-', '/') || '--/--'}
-                                            ）
-                                          </span>
-                                        ) : waitingDays !== null && waitingDays > 5 ? (
-                                          <span className="inline-flex items-center rounded border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-700">
-                                            ⚠️ 営業未催促（{waitingDays}日経過）
-                                          </span>
-                                        ) : (
-                                          <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-                                            営業催促: 0回
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
+                                    <div className="mt-1 min-w-0 truncate font-mono text-[10px] text-[#64748B] tabular-nums">
+                                      {compactDateLine}
+                                    </div>
                                   </td>
 
-                                  {/* Col 4: 営業メモ・操作 */}
-                                  <td className="px-3.5 py-3 align-top space-y-2">
-                                    <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[#334155]">
-                                      {rawNote}
+                                  {/* Col 4 (30%): メモ・操作 */}
+                                  <td className="px-3 py-2 align-middle">
+                                    <div
+                                      title={rawNote}
+                                      className="line-clamp-2 overflow-hidden text-ellipsis text-[11px] leading-[1.35] text-[#475569]"
+                                    >
+                                      {compactNote}
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-1.5">
+                                    <div className="mt-1.5 flex flex-nowrap items-center gap-1 overflow-hidden">
                                       <button
                                         type="button"
                                         onClick={() => openEigyoFollowUpModal(person)}
-                                        className="rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                        title={eigyoTooltip}
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                                          isEigyoWaitingOverdue
+                                            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                            : 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                                        }`}
                                       >
                                         📋 営業確認
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setEigyoProposalModal({ person, isSchool })}
-                                        className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                                        className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
                                       >
                                         📨 営業提案
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => openInterviewScheduleModal(person, isSchool)}
-                                        className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
-                                      >
-                                        📅 面接設定
-                                      </button>
-                                      <button
-                                        type="button"
                                         onClick={() => setDrawerCandidateId(person.id)}
-                                        className="rounded border border-[#E2E8F0] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] whitespace-nowrap cursor-pointer"
+                                        className="rounded border border-[#E2E8F0] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] whitespace-nowrap shrink-0 cursor-pointer"
                                       >
                                         詳細
                                       </button>
-                                      {isFailed && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setFailureNoticeModal(person)}
-                                          className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
-                                        >
-                                          💬 不合格連絡作成
-                                        </button>
-                                      )}
-                                      {isNaitei && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleTransferCandidateToWeeklyFollowup(person, isSchool)
-                                          }
-                                          className={`rounded border px-2 py-1 text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
-                                            person.movedToWeeklyFollowupId
-                                              ? 'border-teal-300 bg-teal-50 text-teal-800'
-                                              : 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
-                                          }`}
-                                        >
-                                          {person.movedToWeeklyFollowupId
-                                            ? '✅ 支援中'
-                                            : '🚀 支援中リストへ移行'}
-                                        </button>
-                                      )}
                                     </div>
                                   </td>
                                 </tr>
@@ -13727,626 +13657,217 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     </table>
                   </div>
                 ) : candidateViewMode === 'list' ? (
-                  <div className="overflow-x-auto rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-                    <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-                      <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                    <table className="w-full table-fixed border-collapse text-left text-xs">
+                      <colgroup>
+                        <col className="w-[24%]" />
+                        <col className="w-[24%]" />
+                        <col className="w-[22%]" />
+                        <col className="w-[30%]" />
+                      </colgroup>
+                      <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-semibold tracking-wider text-[#64748B]">
                         <tr>
-                          <th className="px-3.5 py-2.5">{t.listCols.nameNat}</th>
-                          <th className="px-3 py-2.5">{t.listCols.companyIndustry}</th>
-                          <th className="px-3 py-2.5">{t.listCols.status}</th>
-                          <th className="px-3 py-2.5">{t.listCols.nextDateVisa}</th>
-                          <th className="px-3.5 py-2.5">{t.listCols.latestNote}</th>
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? '候補者' : 'Ứng viên'}
+                          </th>
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? '推薦先・希望' : 'Nơi tiến cử · Nguyện vọng'}
+                          </th>
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? 'ステータス・日程' : 'Trạng thái · Lịch trình'}
+                          </th>
+                          <th className="px-3 py-2.5">
+                            {uiLang === 'jp' ? 'メモ・操作' : 'Ghi chú · Thao tác'}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E2E8F0]">
                         {visibleCandidates.map((person) => {
                           const isSchool = Boolean(person._isSchool || person.channel === 'school');
                           const displayName = getCandidateDisplayName(person, uiLang);
+                          const isFreeJinzai = isFreeJinzaiCandidate(person);
                           const proposedComp = getEffectiveProposedCompany(person);
                           const naiteiOrProposed = person.naiteiCompany || proposedComp;
                           const mendanInfo = extractNormalizedMendanInfo(person);
-                          const fbMessengerUrl = getSafeFacebookMessengerUrl(person);
                           const st = person.progressStatus || '新規相談';
-                          const isNaiteiJitai = st === '内定辞退';
                           const isNaitei = PROPOSED_NAITEI_STATUSES.includes(st);
-                          const isFailed = PROPOSED_FAILED_STATUSES.includes(st);
-                          const isJitai = PROPOSED_JITAI_STATUSES.includes(st);
+                          const isDimmed = isTableRowDimmedStatus(st);
+                          const vMeta = getVisaExpiryBadgeMeta(person.visaExpiry, uiLang);
+                          const waitingDays = getProposedWaitingDays(person);
+                          const eigyoLogs = Array.isArray(person.eigyoFollowUps)
+                            ? person.eigyoFollowUps
+                            : [];
+                          const effSchool = getEffectiveCandidateSchoolName(person);
                           const rawNote =
                             extractDeclineReason(person) ||
                             person.negotiationLog ||
                             person.memo ||
-                            '';
-                          const firstNoteLine = rawNote
-                            .split('\n')
-                            .map((s) => s.trim())
-                            .find(Boolean) || '-';
-                          const nextDateDisplay =
-                            person.visaSubmissionDeadline
-                              ? `🛂 ${person.visaSubmissionDeadline}`
-                              : person.expectedJoinDate
-                              ? `🎉 ${person.expectedJoinDate}`
-                              : person.interviewDate ||
-                                mendanInfo.dateLabel ||
-                                person.lastContactDate ||
-                                '-';
+                            '-';
+                          const compactNote =
+                            rawNote
+                              .split(/\r?\n/)
+                              .map((l) => l.trim())
+                              .filter(Boolean)
+                              .join(' / ') || '-';
+                          const isEigyoWaitingOverdue =
+                            ['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st) &&
+                            eigyoLogs.length === 0 &&
+                            waitingDays !== null &&
+                            waitingDays > 5;
+                          const compactDateLine = person.interviewDate
+                            ? `📅 面接: ${person.interviewDate}`
+                            : person.expectedJoinDate && isNaitei
+                            ? `🎉 入社: ${person.expectedJoinDate}`
+                            : person.proposalDate
+                            ? `📤 提案: ${person.proposalDate}`
+                            : mendanInfo.dateLabel
+                            ? `🗓️ 面談: ${mendanInfo.dateLabel}`
+                            : person.lastContactDate
+                            ? `💬 連絡: ${person.lastContactDate}`
+                            : '—';
 
                           return (
                             <tr
                               key={person.id}
-                              className={`transition-colors hover:bg-[#F8FAFC] ${
-                                isNaiteiJitai ? 'bg-orange-50/30' : ''
+                              className={`h-[70px] transition-all hover:bg-[#F8FAFC] ${
+                                isDimmed ? 'opacity-65 hover:opacity-100' : ''
                               }`}
                             >
-                              <td className="px-3.5 py-2.5 align-top">
-                                <div className="flex flex-wrap items-center gap-1.5">
+                              {/* Col 1 (24%): 候補者 */}
+                              <td className="px-3 py-2 align-middle">
+                                <div className="flex min-w-0 items-center gap-1.5">
                                   {person.kintoneId && (
-                                    <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0.2 font-mono text-[9px] font-bold text-blue-700">
+                                    <span className="shrink-0 font-mono text-[10px] font-medium text-[#64748B] tabular-nums">
                                       {person.kintoneId}
                                     </span>
                                   )}
                                   <button
                                     type="button"
+                                    title={displayName}
                                     onClick={() => setDrawerCandidateId(person.id)}
-                                    className="font-semibold text-[#0F172A] hover:text-[#16A34A] hover:underline text-left cursor-pointer"
+                                    className="min-w-0 truncate text-left text-[13px] font-bold text-[#0F172A] hover:text-[#16A34A] hover:underline cursor-pointer"
                                   >
                                     {displayName}
                                   </button>
-                                  {person.fbName &&
-                                    !isInvalidDisplayName(person.fbName) &&
-                                    person.fbName !== displayName && (
-                                      <span className="font-mono text-[10px] font-medium text-sky-700">
-                                        FB: {person.fbName}
-                                      </span>
-                                    )}
+                                </div>
+                                <div className="mt-1 flex min-w-0 items-center gap-1 truncate text-[11px] text-[#64748B] tabular-nums">
+                                  <span className="truncate">
+                                    {[
+                                      person.nationality || '',
+                                      person.jlpt && person.jlpt !== '要確認' ? person.jlpt : '',
+                                      person.visaExpiry ? `期限:${person.visaExpiry}` : '',
+                                      hasCandidateKaigoFukushishi(person)
+                                        ? '🏅介護福祉士'
+                                        : isCandidateGijinkoku(person)
+                                        ? '💼技人国'
+                                        : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ') || '—'}
+                                  </span>
+                                  {vMeta.isUrgent && person.visaExpiry && (
+                                    <span className="shrink-0 font-mono text-[10px] font-bold text-rose-600">
+                                      (!)
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+
+                              {/* Col 2 (24%): 推薦先・希望 */}
+                              <td className="px-3 py-2 align-middle">
+                                <div className="min-w-0 truncate text-[12px] font-bold">
+                                  {isFreeJinzai ? (
+                                    <span className="whitespace-nowrap text-amber-800">
+                                      🌟 フリー人材
+                                    </span>
+                                  ) : naiteiOrProposed ? (
+                                    <span
+                                      title={naiteiOrProposed}
+                                      className="text-[#0F172A] break-normal"
+                                    >
+                                      🏢 {naiteiOrProposed}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      title={person.desiredIndustry || t.cardLabels.unset}
+                                      className="text-[#0F172A] break-normal"
+                                    >
+                                      {person.desiredIndustry || t.cardLabels.unset}
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  title={`${person.desiredIndustry || t.cardLabels.unset}${
+                                    person.desiredArea ? ` · ${person.desiredArea}` : ''
+                                  }${effSchool ? ` · 🏫 ${effSchool}` : ''}`}
+                                  className="mt-1 min-w-0 truncate text-[11px] text-[#64748B]"
+                                >
+                                  {naiteiOrProposed || isFreeJinzai
+                                    ? `${person.desiredIndustry || t.cardLabels.unset}${
+                                        person.desiredArea ? ` · ${person.desiredArea}` : ''
+                                      }`
+                                    : `${person.desiredArea || (uiLang === 'jp' ? 'エリア未設定' : 'Chưa rõ khu vực')}${
+                                        effSchool ? ` · 🏫 ${effSchool}` : ''
+                                      }`}
+                                </div>
+                              </td>
+
+                              {/* Col 3 (22%): ステータス・日程 */}
+                              <td className="px-3 py-2 align-middle">
+                                <select
+                                  value={st}
+                                  onChange={(e) =>
+                                    handleStatusTransitionRequest(person, isSchool, e.target.value)
+                                  }
+                                  className={`w-full truncate rounded border px-2 py-0.5 text-[11px] font-semibold focus:outline-none cursor-pointer ${getCompactTableStatusSelectClass(
+                                    st
+                                  )}`}
+                                >
+                                  {PROGRESS_STATUSES.map((opt) => (
+                                    <option key={opt} value={opt}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="mt-1 min-w-0 truncate font-mono text-[10px] text-[#64748B] tabular-nums">
+                                  {compactDateLine}
+                                </div>
+                              </td>
+
+                              {/* Col 4 (30%): メモ・操作 */}
+                              <td className="px-3 py-2 align-middle">
+                                <div
+                                  title={rawNote}
+                                  className="line-clamp-2 overflow-hidden text-ellipsis text-[11px] leading-[1.35] text-[#475569]"
+                                >
+                                  {compactNote}
+                                </div>
+                                <div className="mt-1.5 flex flex-nowrap items-center gap-1 overflow-hidden">
                                   <button
                                     type="button"
-                                    onClick={() => handleToggleFbPersonalVsCompany(person, isSchool)}
-                                    title={
-                                      uiLang === 'jp'
-                                        ? 'FB個人 ⇄ FB会社公式 を切替'
-                                        : 'Đổi nhanh FB Cá nhân ⇄ FB Công ty'
-                                    }
-                                    className="rounded border border-sky-200 bg-sky-50 px-1 py-0.2 text-[9px] font-semibold text-sky-800 hover:bg-sky-100 cursor-pointer"
-                                  >
-                                    ↔️ {person.channel === 'company' ? '会社' : '個人'}
-                                  </button>
-                                  {(person.contactChannelType === 'pt_partner' ||
-                                    person.channel === 'pt' ||
-                                    Boolean(person.ptPartnerName)) && (
-                                    <span className="rounded border border-purple-200 bg-purple-50 px-1 py-0.2 text-[9px] font-semibold text-purple-800">
-                                      🤝 PT経由: {person.ptPartnerName || person.proxyContactName || 'PT'}
-                                    </span>
-                                  )}
-                                  {person.contactChannelType === 'friend_free' && (
-                                    <span className="rounded border border-indigo-200 bg-indigo-50 px-1 py-0.2 text-[9px] font-semibold text-indigo-800">
-                                      👥 友人経由{person.proxyContactName ? `: ${person.proxyContactName}` : ''}
-                                    </span>
-                                  )}
-                                  {person.contactChannelType === 'third_party_paid' && (
-                                    <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.2 text-[9px] font-semibold text-amber-900">
-                                      🤝 第三者紹介{person.proxyContactName ? `: ${person.proxyContactName}` : ''}
-                                    </span>
-                                  )}
-                                  {fbMessengerUrl ? (
-                                    <a
-                                      href={fbMessengerUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={t.openMessengerBtn}
-                                      className="inline-flex items-center rounded border border-sky-200 bg-sky-50 p-1 text-sky-700 hover:bg-sky-100 shrink-0"
-                                    >
-                                      <MessageCircle className="h-3 w-3" aria-hidden="true" />
-                                    </a>
-                                  ) : person.fbSenderId ? (
-                                    <a
-                                      href="https://business.facebook.com/latest/inbox/all"
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={t.fbInboxBtn}
-                                      className="inline-flex items-center rounded border border-sky-200 bg-sky-50 p-1 text-sky-700 hover:bg-sky-100 shrink-0"
-                                    >
-                                      <MessageCircle className="h-3 w-3" aria-hidden="true" />
-                                    </a>
-                                  ) : null}
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#64748B]">
-                                  <select
-                                    aria-label={uiLang === 'jp' ? '国籍変更' : 'Sửa quốc tịch'}
-                                    value={
-                                      (CANDIDATE_NATIONALITIES as readonly string[]).includes(
-                                        person.nationality || ''
-                                      )
-                                        ? person.nationality || ''
-                                        : 'その他'
-                                    }
-                                    onChange={(e) => {
-                                      const nextNat = e.target.value;
-                                      const updater = (list: Candidate[]) =>
-                                        list.map((c) =>
-                                          c.id === person.id
-                                            ? {
-                                                ...c,
-                                                nationality: nextNat,
-                                                nationalityManuallyEdited: true,
-                                              }
-                                            : c
-                                        );
-                                      if (isSchool) setSchoolStudents(updater);
-                                      else setCandidates(updater);
-                                    }}
-                                    className="rounded border border-transparent bg-transparent py-0.5 text-[11px] text-[#475569] hover:border-[#E2E8F0] hover:bg-white focus:border-[#16A34A] focus:bg-white focus:outline-none cursor-pointer"
-                                  >
-                                    {!(CANDIDATE_NATIONALITIES as readonly string[]).includes(
-                                      person.nationality || ''
-                                    ) &&
-                                      person.nationality && (
-                                        <option value={person.nationality}>
-                                          {person.nationality}
-                                        </option>
-                                      )}
-                                    {CANDIDATE_NATIONALITIES.map((nat) => (
-                                      <option key={nat} value={nat}>
-                                        {nat}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  {person.jlpt && person.jlpt !== '要確認' && (
-                                    <span className="rounded bg-emerald-50 px-1 py-0.2 font-mono text-[10px] font-semibold text-emerald-700">
-                                      {person.jlpt}
-                                    </span>
-                                  )}
-                                  {hasCandidateKaigoFukushishi(person) && (
-                                    <span className="rounded border border-purple-300 bg-purple-50 px-1 py-0.2 text-[9px] font-bold text-purple-800">
-                                      🏅 介護福祉士
-                                    </span>
-                                  )}
-                                  {isCandidateGijinkoku(person) && (
-                                    <span className="rounded border border-sky-300 bg-sky-50 px-1 py-0.2 text-[9px] font-bold text-sky-800">
-                                      💼 技人国
-                                    </span>
-                                  )}
-                                  {(() => {
-                                    const vMeta = getVisaExpiryBadgeMeta(person.visaExpiry, uiLang);
-                                    if (!vMeta.isUrgent) return null;
-                                    return (
-                                      <span
-                                        className={`rounded border px-1 py-0.2 font-mono text-[9px] font-bold ${
-                                          vMeta.isExpired || vMeta.daysLeft <= 30
-                                            ? 'border-rose-300 bg-rose-50 text-rose-700'
-                                            : 'border-amber-300 bg-amber-50 text-amber-800'
-                                        }`}
-                                      >
-                                        {vMeta.label}
-                                      </span>
-                                    );
-                                  })()}
-                                  {isStale7DayProposal(person) && (
-                                    <span className="rounded border border-rose-300 bg-rose-50 px-1 py-0.5 font-mono text-[9px] font-bold text-rose-700">
-                                      {t.stale7DaysBadge}
-                                    </span>
-                                  )}
-                                  {(() => {
-                                    const confirmedPref = extractConfirmedResidencePrefecture(person.address);
-                                    if (!confirmedPref) return null;
-                                    return (
-                                      <span className="rounded border border-emerald-200 bg-emerald-50 px-1 py-0.2 text-[9px] font-bold text-emerald-800">
-                                        📍 {confirmedPref}在住
-                                      </span>
-                                    );
-                                  })()}
-                                  {(() => {
-                                    const qSt = getEffectiveReplyQueueStatus(person);
-                                    const sCount = person.sendAttemptCount || 0;
-                                    const wDays = getWaitingReplyDays(person, getJstTodayYmd());
-                                    if (qSt === 'replied') {
-                                      return (
-                                        <span className="rounded border border-rose-300 bg-rose-50 px-1 py-0.2 font-mono text-[9px] font-bold text-rose-700">
-                                          🔥 返信あり
-                                        </span>
-                                      );
-                                    }
-                                    if (qSt === 'waiting_reply') {
-                                      return (
-                                        <>
-                                          <span className="rounded border border-slate-300 bg-slate-100 px-1 py-0.2 font-mono text-[9px] font-bold text-slate-700">
-                                            📤 送信{Math.max(1, sCount)}回
-                                          </span>
-                                          {wDays >= 3 && (
-                                            <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.2 font-mono text-[9px] font-bold text-amber-800">
-                                              ⏰ 未返信{wDays}日
-                                            </span>
-                                          )}
-                                        </>
-                                      );
-                                    }
-                                    return (
-                                      <span className="rounded border border-sky-200 bg-sky-50 px-1 py-0.2 font-mono text-[9px] font-bold text-sky-700">
-                                        🆕 未送信
-                                      </span>
-                                    );
-                                  })()}
-                                </div>
-                                {(() => {
-                                  const effSchool = getEffectiveCandidateSchoolName(person);
-                                  const effGradDisplay = formatGraduationDateDisplay(
-                                    getEffectiveCandidateGraduationDate(person)
-                                  );
-                                  if (!effSchool && !effGradDisplay) return null;
-                                  return (
-                                    <div className="mt-1 flex flex-wrap items-center gap-1">
-                                      <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
-                                        🏫 {effSchool || (uiLang === 'jp' ? '学校未設定' : 'Chưa rõ trường')}
-                                        {effGradDisplay ? ` · 🎓 ${effGradDisplay}` : ''}
-                                      </span>
-                                    </div>
-                                  );
-                                })()}
-                              </td>
-
-                              <td className="px-3 py-2.5 align-top">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-medium text-[#0F172A]">
-                                    {naiteiOrProposed || '-'}
-                                  </span>
-                                  {isNaiteiJitai && (
-                                    <span className="rounded border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800 whitespace-nowrap">
-                                      ⚠️ 内定辞退
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="mt-0.5 text-[11px] text-[#64748B]">
-                                  {person.desiredIndustry || t.cardLabels.unset}
-                                  {person.desiredArea ? ` · ${person.desiredArea}` : ''}
-                                </div>
-                                {(() => {
-                                  const matchEval = visibleJobMatchMap.get(person.id);
-                                  const matchCount = matchEval?.matches?.length || 0;
-                                  if (matchCount === 0) return null;
-                                  return (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setQuickJobMatchPopup({
-                                          personId: person.id,
-                                          isSchool,
-                                        })
-                                      }
-                                      title={
-                                        uiLang === 'jp'
-                                          ? '希望分野・エリア・日本語レベルに合致する公開求人を表示して提案'
-                                          : 'Xem các đơn Kyujin khớp ngành, khu vực & JLPT để tiến cử nhanh'
-                                      }
-                                      className="mt-1 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                                    >
-                                      🎯 合致求人 {matchCount}件
-                                    </button>
-                                  );
-                                })()}
-                              </td>
-
-                              <td className="px-3 py-2.5 align-top">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  <select
-                                    value={st}
-                                    onChange={(e) =>
-                                      handleStatusTransitionRequest(person, isSchool, e.target.value)
-                                    }
-                                    className={`rounded border px-2 py-1 text-[11px] font-semibold focus:border-[#16A34A] focus:outline-none cursor-pointer ${
-                                      isNaiteiJitai
-                                        ? 'border-orange-300 bg-orange-50 text-orange-800'
-                                        : isNaitei
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                        : isFailed
-                                        ? 'border-violet-200 bg-violet-50 text-violet-800'
-                                        : isJitai
-                                        ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                        : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
+                                    onClick={() => openEigyoFollowUpModal(person)}
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                                      isEigyoWaitingOverdue
+                                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                        : 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
                                     }`}
                                   >
-                                    {PROGRESS_STATUSES.map((opt) => (
-                                      <option key={opt} value={opt}>
-                                        {opt}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  {(() => {
-                                    const postIv = assessPostInterviewOverdue24h(person);
-                                    if (postIv.isOverdue) {
-                                      return (
-                                        <div className="mt-1 flex w-full flex-wrap items-center gap-1">
-                                          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 whitespace-nowrap">
-                                            ⚠️ 面接結果未入力
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleStatusTransitionRequest(person, isSchool, '内定')
-                                            }
-                                            className="rounded border border-emerald-400 bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
-                                          >
-                                            🎉 内定
-                                          </button>
-                                          {st === '1次面接予定' && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                handleStatusTransitionRequest(
-                                                  person,
-                                                  isSchool,
-                                                  '2次面接予定'
-                                                )
-                                              }
-                                              className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
-                                            >
-                                              ➡️ 2次面接
-                                            </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleStatusTransitionRequest(
-                                                person,
-                                                isSchool,
-                                                '不合格'
-                                              )
-                                            }
-                                            className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
-                                          >
-                                            ❌ 不合格
-                                          </button>
-                                        </div>
-                                      );
-                                    }
-                                    const shortcuts = getNextStepShortcuts(st);
-                                    if (shortcuts.length === 0) return null;
-                                    return shortcuts.map((sc) => (
-                                      <button
-                                        key={sc.nextStatus}
-                                        type="button"
-                                        onClick={() =>
-                                          handleStatusTransitionRequest(
-                                            person,
-                                            isSchool,
-                                            sc.nextStatus
-                                          )
-                                        }
-                                        title={`${st} → ${sc.nextStatus}`}
-                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
-                                          sc.tone === 'emerald'
-                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                            : sc.tone === 'rose'
-                                            ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                                            : sc.tone === 'amber'
-                                            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                                            : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
-                                        }`}
-                                      >
-                                        {sc.labelJa}
-                                      </button>
-                                    ));
-                                  })()}
-                                </div>
-                              </td>
-
-                              <td className="px-3 py-2.5 align-top font-mono text-[11px] tabular-nums">
-                                <div className="font-medium text-[#0F172A]">{nextDateDisplay}</div>
-                                {!isJitai &&
-                                  !isFailed &&
-                                  (isActualProposedRecord(person) ||
-                                    activeTab === 'proposed' ||
-                                    Boolean(person.proposalDate)) && (
-                                    <div className="mt-1 flex items-center gap-1 text-[10px] text-[#475569]">
-                                      <span title={t.proposalDateLabel}>📤</span>
-                                      <input
-                                        type="date"
-                                        aria-label={t.proposalDateLabel}
-                                        value={person.proposalDate || ''}
-                                        onChange={(e) =>
-                                          handleQuickUpdateProposalDate(
-                                            person.id,
-                                            isSchool,
-                                            e.target.value
-                                          )
-                                        }
-                                        className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1 py-0.5 font-mono text-[10px] text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
-                                      />
-                                    </div>
-                                  )}
-                                {person.visaExpiry && (
-                                  <div className="mt-0.5 text-[10px] text-rose-700">
-                                    Visa: {person.visaExpiry}
-                                  </div>
-                                )}
-                              </td>
-
-                              <td className="px-3.5 py-2.5 align-top">
-                                <div className="flex items-start justify-between gap-2">
-                                  <span
-                                    title={rawNote}
-                                    className="line-clamp-2 max-w-[240px] text-[11px] text-[#475569]"
+                                    📋 営業確認
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEigyoProposalModal({ person, isSchool })}
+                                    className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
                                   >
-                                    {firstNoteLine}
-                                  </span>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(st) && (
-                                      <div className="inline-flex items-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => openEigyoFollowUpModal(person)}
-                                          title={
-                                            uiLang === 'jp'
-                                              ? '営業確認メッセージをプレビュー・編集してコピー（Hỏi tiến độ Eigyo）'
-                                              : 'Xem trước & chỉnh sửa tin nhắn hỏi tiến độ Eigyo'
-                                          }
-                                          className="rounded border border-sky-300 bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
-                                        >
-                                          {uiLang === 'jp' ? '📋 営業確認' : '📋 Hỏi tiến độ Eigyo'}
-                                        </button>
-                                        {(() => {
-                                          const logs = Array.isArray(person.eigyoFollowUps)
-                                            ? person.eigyoFollowUps
-                                            : [];
-                                          const wDays = getProposedWaitingDays(person);
-                                          if (logs.length >= 1) {
-                                            const last = logs[logs.length - 1];
-                                            const mmdd =
-                                              String(last?.date || '')
-                                                .slice(5, 10)
-                                                .replace('-', '/') || '--/--';
-                                            return (
-                                              <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-1 font-mono text-[10px] font-bold text-indigo-800 whitespace-nowrap">
-                                                🔔 営業催促: {logs.length}回（最終 {mmdd}）
-                                              </span>
-                                            );
-                                          }
-                                          if (wDays !== null && wDays > 5) {
-                                            return (
-                                              <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-1 font-mono text-[10px] font-bold text-amber-800 whitespace-nowrap">
-                                                ⚠️ 営業未催促（{wDays}日経過）
-                                              </span>
-                                            );
-                                          }
-                                          return (
-                                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap">
-                                              営業催促: 0回
-                                            </span>
-                                          );
-                                        })()}
-                                      </div>
-                                    )}
-                                    {isNaitei && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleTransferCandidateToWeeklyFollowup(person, isSchool)}
-                                        title={
-                                          uiLang === 'jp'
-                                            ? '支援中特定技能一覧へコピー・移行（Chuyển sang đang shien）'
-                                            : 'Chuyển sang danh sách Tokutei đang shien'
-                                        }
-                                        className={`rounded border px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
-                                          person.movedToWeeklyFollowupId
-                                            ? 'border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100'
-                                            : 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
-                                        }`}
-                                      >
-                                        {person.movedToWeeklyFollowupId
-                                          ? uiLang === 'jp'
-                                            ? '✅ 支援中'
-                                            : '✅ Đang shien'
-                                          : uiLang === 'jp'
-                                          ? '🚀 支援中リストへ移行'
-                                          : '🚀 Chuyển sang đang shien'}
-                                      </button>
-                                    )}
-                                    {(person.contactAttemptCount || 0) > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleQuickClearContactBadge(person, isSchool)}
-                                        title={
-                                          uiLang === 'jp'
-                                            ? '1クリックで連絡済みに更新し、不通バッジを解除（Đã liên lạc）'
-                                            : 'Đánh dấu Đã liên lạc hôm nay & xóa cảnh báo 📵'
-                                        }
-                                        className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
-                                      >
-                                        💬 {uiLang === 'jp' ? '連絡済' : 'Đã liên lạc'}
-                                      </button>
-                                    )}
-                                    {(person.contactAttemptCount || 0) >= 3 &&
-                                      ![...PROPOSED_NAITEI_STATUSES, ...PROPOSED_JITAI_STATUSES].includes(
-                                        st
-                                      ) && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            handleQuickStatusChange(
-                                              person.id,
-                                              isSchool,
-                                              '辞退・終了（連絡不通）'
-                                            );
-                                            setReplyModal({
-                                              person,
-                                              scenario: 'no_response_close',
-                                            });
-                                          }}
-                                          title={
-                                            uiLang === 'jp'
-                                              ? `${person.contactAttemptCount}回連絡済・連絡不通へ切替`
-                                              : `Đã liên hệ ${person.contactAttemptCount} lần — Đóng mất liên lạc`
-                                          }
-                                          className="rounded border border-rose-300 bg-rose-50 px-1.5 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
-                                        >
-                                          📵 {person.contactAttemptCount}
-                                        </button>
-                                      )}
-                                    {person.savedRirekisho?.draft && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openRirekishoModalForCandidate(person)}
-                                        title={t.editSavedRirekishoBtn}
-                                        className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
-                                      >
-                                        ✅ CV
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => setEigyoProposalModal({ person, isSchool })}
-                                      title={
-                                        uiLang === 'jp'
-                                          ? '営業提案メッセージを作成・編集（企業指定 / フリー人材）'
-                                          : 'Mở khung soạn tin nhắn tiến cử gửi Eigyo (Công ty / Free Jinzai)'
-                                      }
-                                      className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
-                                    >
-                                      📨 営業提案
-                                    </button>
-                                    {isFailed && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setFailureNoticeModal(person)}
-                                        title={
-                                          uiLang === 'jp'
-                                            ? '不合格連絡文を作成してコピー'
-                                            : 'Soạn tin nhắn báo kết quả Trượt để copy gửi ứng viên'
-                                        }
-                                        className="rounded border border-rose-300 bg-rose-50 px-1.5 py-1 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
-                                      >
-                                        💬 不合格連絡作成
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleMarkReplyQueueStatus(person, isSchool, 'replied')
-                                      }
-                                      title="🔥 返信あり（最優先表示）"
-                                      className="rounded border border-rose-200 bg-white px-1.5 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap cursor-pointer"
-                                    >
-                                      💬 返信あり
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleMarkReplyQueueStatus(
-                                          person,
-                                          isSchool,
-                                          'waiting_reply'
-                                        )
-                                      }
-                                      title="📤 送信済（返信待ち・下段へ移動）"
-                                      className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
-                                    >
-                                      📤 送信済
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setDrawerCandidateId(person.id)}
-                                      className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] whitespace-nowrap shrink-0 cursor-pointer"
-                                    >
-                                      {t.listCols.detailBtn}
-                                    </button>
-                                  </div>
+                                    📨 営業提案
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDrawerCandidateId(person.id)}
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] whitespace-nowrap shrink-0 cursor-pointer"
+                                  >
+                                    詳細
+                                  </button>
                                 </div>
                               </td>
                             </tr>
