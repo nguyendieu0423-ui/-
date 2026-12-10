@@ -3,6 +3,8 @@ import type { Candidate, ChannelType } from '../types/crm';
 import {
   extractKintoneIdAndCleanName,
   migrateCandidateRecord,
+  normalizeCandidateVisaStatus,
+  textMentionsKaigoFukushishiLicense,
 } from './crmHelpers';
 import { isInvalidDisplayName } from '../i18n/crmTranslations';
 import { normalizeResignationNationality } from './resignationHelpers';
@@ -652,6 +654,13 @@ export function parseWorkbookMatrixToSheetPreview(
       ...extraMemoParts,
     ].filter(Boolean);
 
+    const normalizedVisa = normalizeCandidateVisaStatus(fieldBucket.visaStatus || '');
+    const rawPassedExam = String(fieldBucket.passedExam || '').trim();
+    const resolvedPassedExam =
+      textMentionsKaigoFukushishiLicense(rawPassedExam) && !/^介護福祉士(?:$|・)/.test(rawPassedExam)
+        ? `介護福祉士・${rawPassedExam}`
+        : rawPassedExam || (normalizedVisa === '介護（介護福祉士）' ? '介護福祉士' : '');
+
     const candidateDraft = migrateCandidateRecord({
       id: `cand_xl_${Date.now()}_${rIdx}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName || cleanKintone || '名前未設定',
@@ -668,13 +677,13 @@ export function parseWorkbookMatrixToSheetPreview(
       age,
       birthDate,
       jlpt,
-      passedExam: fieldBucket.passedExam || '',
+      passedExam: resolvedPassedExam,
       desiredIndustry: fieldBucket.desiredIndustry || '',
       desiredArea: fieldBucket.desiredArea || '',
       phone,
       email: fieldBucket.email || '',
       address: fieldBucket.address || '',
-      visaStatus: fieldBucket.visaStatus || '',
+      visaStatus: normalizedVisa,
       visaExpiry,
       startDate: fieldBucket.startDate || '',
       salaryExpectation: fieldBucket.salaryExpectation || '',

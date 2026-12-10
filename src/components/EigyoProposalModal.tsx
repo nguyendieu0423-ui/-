@@ -216,7 +216,7 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                 <span>
                   🏢{' '}
                   {uiLang === 'jp'
-                    ? '企業指定提案（Tiến cử công ty có sẵn）'
+                    ? '企業指定提案（既存求人への推薦）'
                     : '企業指定提案（Tiến cử công ty có sẵn）'}
                 </span>
               </button>
@@ -511,7 +511,7 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             📋{' '}
             {uiLang === 'jp'
-              ? 'テキストをコピー（Chỉ Copy）'
+              ? 'テキストをコピー（コピーのみ）'
               : 'テキストをコピー（Chỉ Copy & Lưu sửa）'}
           </button>
 

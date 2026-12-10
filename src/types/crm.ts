@@ -37,7 +37,7 @@ export type ReplyScenario =
   | 'open_search_followup'
   | 'proxy_referral';
 
-export type ContactChannelType = 'self' | 'friend_free' | 'third_party_paid';
+export type ContactChannelType = 'self' | 'friend_free' | 'third_party_paid' | 'pt_partner';
 export type ReplyQueueStatus = 'replied' | 'unsent' | 'waiting_reply';
 
 export type CandidateViewMode = 'list' | 'card';
@@ -91,6 +91,7 @@ export interface Candidate {
   expectedJoinDate?: string;
   visaSubmissionDeadline?: string;
   mendanDate?: string;
+  mendanBookedDate?: string;
   interviewDate?: string;
   lastContactDate?: string;
   contactAttemptCount?: number;
@@ -149,6 +150,7 @@ export interface LifecycleTimelineEvent {
     | 'weekly_support'
     | 'mendan'
     | 'visa'
+    | 'contract_change'
     | 'resignation'
     | 'reemployment';
   titleJa: string;
@@ -246,6 +248,7 @@ export interface KyujinSlot {
   requiredConditions?: string[];
   ngConditions?: string[];
   targetVisa?: string;
+  acceptedVisas?: string[];
   trialPeriodNote?: string;
   overseasRecruitOk?: string;
   salaryManuallyEdited?: boolean;
@@ -268,6 +271,8 @@ export interface KyujinCompany {
   requiresTokutei?: boolean;
   requiredConditions?: string[];
   ngConditions?: string[];
+  targetVisa?: string;
+  acceptedVisas?: string[];
   areaBreakdown: KyujinSlot[];
 }
 

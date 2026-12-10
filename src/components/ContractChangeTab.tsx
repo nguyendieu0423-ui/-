@@ -35,6 +35,7 @@ import {
   JLPT_LEVELS,
   RESIGNATION_NATIONALITIES,
   RESIGNATION_STATUSES,
+  VISA_STATUS_OPTIONS,
 } from '../data/seedData';
 import {
   addDaysToYmd,
@@ -1623,6 +1624,28 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
                     onChange={(e) => setFormState((s) => ({ ...s, visaExpiry: e.target.value }))}
                     className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 font-mono"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-semibold text-[#475569]">
+                    在留資格（対象ビザ）
+                  </label>
+                  <select
+                    value={formState.visaStatus || '特定技能1号'}
+                    onChange={(e) => setFormState((s) => ({ ...s, visaStatus: e.target.value }))}
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2"
+                  >
+                    {Boolean(formState.visaStatus) &&
+                      !(VISA_STATUS_OPTIONS as readonly string[]).includes(
+                        formState.visaStatus || ''
+                      ) && (
+                        <option value={formState.visaStatus}>{formState.visaStatus}</option>
+                      )}
+                    {VISA_STATUS_OPTIONS.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="sm:col-span-2">

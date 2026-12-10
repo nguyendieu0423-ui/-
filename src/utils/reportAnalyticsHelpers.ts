@@ -900,6 +900,12 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
 
   for (const c of candidates) {
     const st = String(c.progressStatus || '').trim();
+    if (
+      st === '相談終了・未推薦（相談段階見送り）' ||
+      st === '面談済・提案不可（条件不一致・終了）'
+    ) {
+      continue;
+    }
     const rawReason = (extractDeclineReason(c) || c.declineReason || '').trim();
     const isDeclineOrFailed =
       PROPOSED_JITAI_STATUSES.includes(st) ||
@@ -1252,4 +1258,461 @@ export function evaluateResidenceAreaMarketAnalysis(
     topMigrationFlows,
   };
 }
+
+// ============================================================================
+// MULTI-LEVEL REPORT PERIOD FILTER (日・月・四半期・半期・年間) & 月別推移サマリー
+// ============================================================================
+
+export type ReportPeriodPreset =
+  | 'all'
+  | 'this_week'
+  | 'this_month'
+  | 'last_month'
+  | 'last_3m'
+  | 'last_6m'
+  | 'this_year'
+  | 'last_year'
+  | 'custom_month'
+  | 'custom_date';
+
+export interface ReportPeriodRange {
+  preset: ReportPeriodPreset;
+  startYmd: string; // empty string if 'all'
+  endYmd: string; // empty string if 'all'
+  isAll: boolean;
+  monthCount: number;
+  labelJa: string;
+  labelVi: string;
+}
+
+export interface MonthlyTrendSummaryRow {
+  monthYm: string;
+  registeredCount: number;
+  mendanCount: number;
+  proposedCount: number;
+  interviewCount: number;
+  naiteiCount: number;
+  joinedCount: number;
+  resignedCount: number;
+}
+
+export interface MultiMetricPeriodReport {
+  range: ReportPeriodRange;
+  registeredCount: number;
+  mendanCount: number;
+  proposedCount: number;
+  interviewCount: number;
+  naiteiCount: number;
+  joinedCount: number;
+  resignedCount: number;
+  preProposalClosedCount: number;
+  postMendanUnproposableCount: number;
+  monthlyRows: MonthlyTrendSummaryRow[];
+  shouldShowMonthlyTable: boolean;
+}
+
+function getLastDayOfMonthYmd(ym: string): string {
+  const m = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return `${ym}-28`;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return `${y}-${String(mo).padStart(2, '0')}-${String(last).padStart(2, '0')}`;
+}
+
+function shiftMonthYm(ym: string, deltaMonths: number): string {
+  const m = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return ym;
+  const totalMonths = Number(m[1]) * 12 + (Number(m[2]) - 1) + deltaMonths;
+  const y = Math.floor(totalMonths / 12);
+  const mo = ((totalMonths % 12) + 12) % 12 + 1;
+  return `${y}-${String(mo).padStart(2, '0')}`;
+}
+
+function enumerateMonthRange(startYmd: string, endYmd: string): string[] {
+  if (!startYmd || !endYmd || startYmd > endYmd) return [];
+  const startYm = startYmd.slice(0, 7);
+  const endYm = endYmd.slice(0, 7);
+  const list: string[] = [];
+  let cur = startYm;
+  for (let i = 0; i < 60; i++) {
+    list.push(cur);
+    if (cur >= endYm) break;
+    cur = shiftMonthYm(cur, 1);
+  }
+  return list;
+}
+
+function formatJaFullDate(ymd: string): string {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return ymd;
+  return `${m[1]}年${m[2]}月${m[3]}日`;
+}
+
+export function resolveReportPeriodRange(params: {
+  preset: ReportPeriodPreset;
+  customStartMonth?: string;
+  customEndMonth?: string;
+  customStartDate?: string;
+  customEndDate?: string;
+  todayYmd?: string;
+}): ReportPeriodRange {
+  const {
+    preset,
+    customStartMonth = '',
+    customEndMonth = '',
+    customStartDate = '',
+    customEndDate = '',
+    todayYmd = getJstTodayYmd(),
+  } = params;
+
+  if (preset === 'all') {
+    return {
+      preset,
+      startYmd: '',
+      endYmd: '',
+      isAll: true,
+      monthCount: 0,
+      labelJa: '集計期間：全期間',
+      labelVi: 'Kỳ báo cáo: Toàn thời gian',
+    };
+  }
+
+  const currentYm = todayYmd.slice(0, 7);
+  const currentYear = Number(todayYmd.slice(0, 4)) || 2026;
+  let startYmd = todayYmd;
+  let endYmd = todayYmd;
+
+  if (preset === 'this_week') {
+    const [yy, mm, dd] = todayYmd.split('-').map(Number);
+    const utcDt = new Date(Date.UTC(yy, mm - 1, dd));
+    const dow = utcDt.getUTCDay(); // 0 Sun .. 6 Sat
+    const diffToMon = dow === 0 ? -6 : 1 - dow;
+    const monDt = new Date(utcDt.getTime() + diffToMon * 86400000);
+    const sunDt = new Date(monDt.getTime() + 6 * 86400000);
+    startYmd = monDt.toISOString().slice(0, 10);
+    endYmd = sunDt.toISOString().slice(0, 10);
+  } else if (preset === 'this_month') {
+    startYmd = `${currentYm}-01`;
+    endYmd = getLastDayOfMonthYmd(currentYm);
+  } else if (preset === 'last_month') {
+    const prevYm = shiftMonthYm(currentYm, -1);
+    startYmd = `${prevYm}-01`;
+    endYmd = getLastDayOfMonthYmd(prevYm);
+  } else if (preset === 'last_3m') {
+    const startYm = shiftMonthYm(currentYm, -2);
+    startYmd = `${startYm}-01`;
+    endYmd = getLastDayOfMonthYmd(currentYm);
+  } else if (preset === 'last_6m') {
+    const startYm = shiftMonthYm(currentYm, -5);
+    startYmd = `${startYm}-01`;
+    endYmd = getLastDayOfMonthYmd(currentYm);
+  } else if (preset === 'this_year') {
+    startYmd = `${currentYear}-01-01`;
+    endYmd = `${currentYear}-12-31`;
+  } else if (preset === 'last_year') {
+    startYmd = `${currentYear - 1}-01-01`;
+    endYmd = `${currentYear - 1}-12-31`;
+  } else if (preset === 'custom_month') {
+    const sYm = /^\d{4}-\d{2}$/.test(customStartMonth) ? customStartMonth : currentYm;
+    const eYm = /^\d{4}-\d{2}$/.test(customEndMonth) ? customEndMonth : sYm;
+    const [lowYm, highYm] = sYm <= eYm ? [sYm, eYm] : [eYm, sYm];
+    startYmd = `${lowYm}-01`;
+    endYmd = getLastDayOfMonthYmd(highYm);
+  } else if (preset === 'custom_date') {
+    const sD = /^\d{4}-\d{2}-\d{2}$/.test(customStartDate) ? customStartDate : `${currentYm}-01`;
+    const eD = /^\d{4}-\d{2}-\d{2}$/.test(customEndDate) ? customEndDate : todayYmd;
+    const [lowD, highD] = sD <= eD ? [sD, eD] : [eD, sD];
+    startYmd = lowD;
+    endYmd = highD;
+  }
+
+  const months = enumerateMonthRange(startYmd, endYmd);
+  return {
+    preset,
+    startYmd,
+    endYmd,
+    isAll: false,
+    monthCount: months.length,
+    labelJa: `集計期間：${formatJaFullDate(startYmd)} 〜 ${formatJaFullDate(endYmd)}`,
+    labelVi: `Kỳ báo cáo: ${startYmd} 〜 ${endYmd}`,
+  };
+}
+
+function isYmdInPeriod(ymd: string, range: ReportPeriodRange): boolean {
+  if (range.isAll) return true;
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+  return ymd >= range.startYmd && ymd <= range.endYmd;
+}
+
+function resolveCandidateRegistrationYmd(c: Candidate): string {
+  const fromUpdate = normalizeFlexibleDateToYmd(c.updatedAt?.slice(0, 10));
+  const fromLast = normalizeFlexibleDateToYmd(c.lastContactDate);
+  const fromProp = normalizeFlexibleDateToYmd(c.proposalDate);
+  // Prefer earliest reasonable record anchor if available, else lastContactDate / updatedAt
+  const valid = [fromLast, fromProp, fromUpdate].filter(Boolean) as string[];
+  if (valid.length === 0) return '';
+  return valid.sort()[0];
+}
+
+export function filterCandidatesByPeriod(
+  candidates: Candidate[],
+  range: ReportPeriodRange
+): Candidate[] {
+  if (range.isAll) return candidates;
+  return candidates.filter((c) => {
+    const anchors = [
+      resolveCandidateRegistrationYmd(c),
+      normalizeFlexibleDateToYmd(c.mendanDate),
+      normalizeFlexibleDateToYmd(c.proposalDate),
+      normalizeFlexibleDateToYmd(c.interviewDate),
+      normalizeFlexibleDateToYmd(c.naiteiAcceptedDate),
+      normalizeFlexibleDateToYmd(c.expectedJoinDate),
+      normalizeFlexibleDateToYmd(c.lastContactDate),
+    ].filter(Boolean) as string[];
+    return anchors.some((d) => isYmdInPeriod(d, range));
+  });
+}
+
+export function filterResignationsByPeriod(
+  resignations: ResignationRecord[],
+  range: ReportPeriodRange
+): ResignationRecord[] {
+  if (range.isAll) return resignations;
+  return resignations.filter((r) => {
+    const ymd =
+      normalizeFlexibleDateToYmd(r.resignationDate) ||
+      normalizeFlexibleDateToYmd(r.lastWorkDate) ||
+      normalizeFlexibleDateToYmd(r.updatedAt?.slice(0, 10));
+    return isYmdInPeriod(ymd, range);
+  });
+}
+
+export function evaluateMultiMetricPeriodReport(params: {
+  candidates: Candidate[];
+  weeklyFollowups: WeeklyFollowupRecord[];
+  resignations: ResignationRecord[];
+  range: ReportPeriodRange;
+  todayYmd?: string;
+}): MultiMetricPeriodReport {
+  const {
+    candidates,
+    weeklyFollowups,
+    resignations,
+    range,
+    todayYmd = getJstTodayYmd(),
+  } = params;
+
+  const monthsList = range.isAll
+    ? (() => {
+        const ymSet = new Set<string>();
+        candidates.forEach((c) => {
+          [
+            resolveCandidateRegistrationYmd(c),
+            normalizeFlexibleDateToYmd(c.mendanDate),
+            normalizeFlexibleDateToYmd(c.proposalDate),
+            normalizeFlexibleDateToYmd(c.naiteiAcceptedDate),
+            normalizeFlexibleDateToYmd(c.expectedJoinDate),
+          ].forEach((d) => {
+            if (d) ymSet.add(d.slice(0, 7));
+          });
+        });
+        resignations.forEach((r) => {
+          const d = normalizeFlexibleDateToYmd(r.resignationDate) || normalizeFlexibleDateToYmd(r.lastWorkDate);
+          if (d) ymSet.add(d.slice(0, 7));
+        });
+        if (ymSet.size === 0) ymSet.add(todayYmd.slice(0, 7));
+        return Array.from(ymSet).sort();
+      })()
+    : enumerateMonthRange(range.startYmd, range.endYmd);
+
+  const monthBuckets = new Map<string, MonthlyTrendSummaryRow>();
+  monthsList.forEach((ym) => {
+    monthBuckets.set(ym, {
+      monthYm: ym,
+      registeredCount: 0,
+      mendanCount: 0,
+      proposedCount: 0,
+      interviewCount: 0,
+      naiteiCount: 0,
+      joinedCount: 0,
+      resignedCount: 0,
+    });
+  });
+
+  const bumpMonth = (ymd: string, field: keyof Omit<MonthlyTrendSummaryRow, 'monthYm'>) => {
+    if (!ymd || ymd.length < 7) return;
+    const ym = ymd.slice(0, 7);
+    const bucket = monthBuckets.get(ym);
+    if (bucket) bucket[field] += 1;
+  };
+
+  let registeredCount = 0;
+  let mendanCount = 0;
+  let proposedCount = 0;
+  let interviewCount = 0;
+  let naiteiCount = 0;
+  let joinedCount = 0;
+  let resignedCount = 0;
+  let preProposalClosedCount = 0;
+  let postMendanUnproposableCount = 0;
+
+  const joinedKeySet = new Set<string>();
+
+  for (const c of candidates) {
+    const st = String(c.progressStatus || '').trim();
+    const regYmd = resolveCandidateRegistrationYmd(c);
+    if (isYmdInPeriod(regYmd, range)) {
+      registeredCount += 1;
+      bumpMonth(regYmd, 'registeredCount');
+    }
+
+    const mendanYmd =
+      normalizeFlexibleDateToYmd(c.mendanDate) ||
+      (['面談済み', '履歴書作成中', '面談済・提案不可（条件不一致・終了）'].includes(st)
+        ? regYmd
+        : '');
+    if (isYmdInPeriod(mendanYmd, range)) {
+      mendanCount += 1;
+      bumpMonth(mendanYmd, 'mendanCount');
+    }
+
+    const propYmd =
+      normalizeFlexibleDateToYmd(c.proposalDate) ||
+      (Array.isArray(c.proposalHistory) && c.proposalHistory.length > 0
+        ? normalizeFlexibleDateToYmd(c.proposalHistory[c.proposalHistory.length - 1]?.date)
+        : '');
+    if (
+      st !== '相談終了・未推薦（相談段階見送り）' &&
+      st !== '面談済・提案不可（条件不一致・終了）' &&
+      propYmd &&
+      isYmdInPeriod(propYmd, range)
+    ) {
+      proposedCount += 1;
+      bumpMonth(propYmd, 'proposedCount');
+    }
+
+    const ivYmd = normalizeFlexibleDateToYmd(c.interviewDate);
+    if (isYmdInPeriod(ivYmd, range)) {
+      interviewCount += 1;
+      bumpMonth(ivYmd, 'interviewCount');
+    }
+
+    const isNaiteiSt = ['内定', '内定承諾', '入社手続き中', '入社済み'].includes(st);
+    const naiteiYmd =
+      normalizeFlexibleDateToYmd(c.naiteiAcceptedDate) ||
+      (isNaiteiSt
+        ? normalizeFlexibleDateToYmd(c.expectedJoinDate) || propYmd || regYmd
+        : '');
+    if (isNaiteiSt && isYmdInPeriod(naiteiYmd, range)) {
+      naiteiCount += 1;
+      bumpMonth(naiteiYmd, 'naiteiCount');
+    }
+
+    if (st === '入社済み' || st === '入社手続き中') {
+      const joinYmd =
+        normalizeFlexibleDateToYmd(c.expectedJoinDate) || naiteiYmd || regYmd;
+      if (isYmdInPeriod(joinYmd, range)) {
+        joinedCount += 1;
+        bumpMonth(joinYmd, 'joinedCount');
+        const pk = normalizePersonNameKey(c.name || c.fbName) || c.id;
+        joinedKeySet.add(pk);
+      }
+    }
+
+    if (st === '相談終了・未推薦（相談段階見送り）' && isYmdInPeriod(regYmd, range)) {
+      preProposalClosedCount += 1;
+    }
+    if (st === '面談済・提案不可（条件不一致・終了）' && isYmdInPeriod(mendanYmd || regYmd, range)) {
+      postMendanUnproposableCount += 1;
+    }
+  }
+
+  for (const wf of weeklyFollowups) {
+    const pk = normalizePersonNameKey(wf.fullName || wf.fbName) || wf.id;
+    if (joinedKeySet.has(pk)) continue;
+    const jYmd = normalizeFlexibleDateToYmd(wf.joinDate);
+    if (jYmd && isYmdInPeriod(jYmd, range)) {
+      joinedCount += 1;
+      bumpMonth(jYmd, 'joinedCount');
+      joinedKeySet.add(pk);
+    }
+  }
+
+  for (const r of resignations) {
+    const rYmd =
+      normalizeFlexibleDateToYmd(r.resignationDate) ||
+      normalizeFlexibleDateToYmd(r.lastWorkDate);
+    if (isYmdInPeriod(rYmd, range)) {
+      resignedCount += 1;
+      bumpMonth(rYmd, 'resignedCount');
+    }
+  }
+
+  const monthlyRows = Array.from(monthBuckets.values()).sort((a, b) =>
+    a.monthYm.localeCompare(b.monthYm)
+  );
+  const shouldShowMonthlyTable =
+    range.isAll ? monthlyRows.length >= 2 : range.monthCount >= 2;
+
+  return {
+    range,
+    registeredCount,
+    mendanCount,
+    proposedCount,
+    interviewCount,
+    naiteiCount,
+    joinedCount,
+    resignedCount,
+    preProposalClosedCount,
+    postMendanUnproposableCount,
+    monthlyRows,
+    shouldShowMonthlyTable,
+  };
+}
+
+export function buildMonthlyTrendSummaryCopyText(
+  report: MultiMetricPeriodReport,
+  lang: 'vi' | 'jp' = 'jp'
+): string[] {
+  const lines: string[] = [];
+  if (lang === 'jp') {
+    lines.push(`【${report.range.labelJa}】`);
+    lines.push(
+      `■ 期間実績: 登録 ${report.registeredCount}名 / 面談 ${report.mendanCount}名 / 推薦 ${report.proposedCount}名 / 面接 ${report.interviewCount}名 / 内定 ${report.naiteiCount}名 / 入社 ${report.joinedCount}名 / 退職 ${report.resignedCount}名`
+    );
+    lines.push(
+      `■ 提案前見送り内訳: 面談前見送り(相談終了) ${report.preProposalClosedCount}名 / 面談後・提案不可 ${report.postMendanUnproposableCount}名`
+    );
+    if (report.shouldShowMonthlyTable && report.monthlyRows.length > 0) {
+      lines.push('');
+      lines.push('【📊 月別推移サマリー】');
+      report.monthlyRows.forEach((row) => {
+        lines.push(
+          `  - ${row.monthYm}: 登録 ${row.registeredCount}名 / 面談 ${row.mendanCount}名 / 推薦 ${row.proposedCount}名 / 内定 ${row.naiteiCount}名 / 入社 ${row.joinedCount}名 / 退職 ${row.resignedCount}名`
+        );
+      });
+    }
+    return lines;
+  }
+
+  lines.push(`【${report.range.labelVi}】`);
+  lines.push(
+    `■ Thực tế kỳ này: Đăng ký ${report.registeredCount} · Mendan ${report.mendanCount} · Đề xuất ${report.proposedCount} · Phỏng vấn ${report.interviewCount} · Naitei ${report.naiteiCount} · Nhập cty ${report.joinedCount} · Nghỉ việc ${report.resignedCount}`
+  );
+  lines.push(
+    `■ Dừng trước Teian: Trước Mendan ${report.preProposalClosedCount} · Sau Mendan không thể Teian ${report.postMendanUnproposableCount}`
+  );
+  if (report.shouldShowMonthlyTable && report.monthlyRows.length > 0) {
+    lines.push('');
+    lines.push('【📊 XU HƯỚNG TỪNG THÁNG (月別推移サマリー)】');
+    report.monthlyRows.forEach((row) => {
+      lines.push(
+        `  - ${row.monthYm}: ĐK ${row.registeredCount} / Mendan ${row.mendanCount} / Đề xuất ${row.proposedCount} / Naitei ${row.naiteiCount} / Nhập cty ${row.joinedCount} / Nghỉ ${row.resignedCount}`
+      );
+    });
+  }
+  return lines;
+}
+
 

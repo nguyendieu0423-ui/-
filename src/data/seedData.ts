@@ -42,6 +42,23 @@ export const EMPLOYMENT_TYPES = [
   'Baito / Làm thêm (アルバイト・パート)',
 ];
 
+export const VISA_STATUS_OPTIONS = [
+  '特定技能1号',
+  '特定技能2号',
+  '技術・人文知識・国際業務（技人国）',
+  '介護（介護福祉士）',
+  '技能実習',
+  '留学',
+  '特定活動',
+  '永住者・定住者・配偶者',
+] as const;
+
+export const KYUJIN_TARGET_VISA_OPTIONS = [
+  '特定技能1号',
+  '技術・人文知識・国際業務（技人国）',
+  '介護（介護福祉士）',
+] as const;
+
 export const RESIGNATION_STATUSES = [
   'Chưa làm',
   'Đang thu thập',
@@ -115,6 +132,7 @@ export const PROGRESS_STATUSES = [
   '保留・連絡待ち（資格取得後再開）',
   '連絡不要・本人連絡待ち',
   '相談終了・未推薦（相談段階見送り）',
+  '面談済・提案不可（条件不一致・終了）',
   '不合格',
   '他社内定・支援終了',
   'アカウント紛失・連絡不可',
@@ -128,6 +146,7 @@ export const DEFAULT_HIDDEN_CANDIDATE_STATUSES = new Set<string>([
   '他社内定・支援終了',
   '連絡不要・本人連絡待ち',
   '相談終了・未推薦（相談段階見送り）',
+  '面談済・提案不可（条件不一致・終了）',
   'アカウント紛失・連絡不可',
   '辞退・終了（連絡不通）',
   '保留・連絡待ち',
@@ -145,6 +164,7 @@ export const PAUSED_NO_ALERT_STATUSES = new Set<string>([
   '保留・連絡待ち（資格取得後再開）',
   '連絡不要・本人連絡待ち',
   '相談終了・未推薦（相談段階見送り）',
+  '面談済・提案不可（条件不一致・終了）',
   'アカウント紛失・連絡不可',
   '他社内定・支援終了',
   '辞退・終了（連絡不通）',

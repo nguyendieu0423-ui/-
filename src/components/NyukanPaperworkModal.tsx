@@ -45,6 +45,7 @@ import {
   translateWorkplaceEntryLocally,
   workbookBufferToPlainText,
 } from '../utils/nyukanHelpers';
+import { VISA_STATUS_OPTIONS } from '../data/seedData';
 import {
   BUNDLED_OFFICIAL_TEMPLATE_URLS,
   exportNyukan16BesshiExcel,
@@ -2115,13 +2116,31 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   </div>
                   <div>
                     <label className="mb-0.5 block font-semibold text-[#475569]">在留資格</label>
-                    <input
-                      type="text"
-                      value={person.visaStatus ?? ''}
+                    <select
+                      value={
+                        (VISA_STATUS_OPTIONS as readonly string[]).includes(
+                          person.visaStatus ?? ''
+                        )
+                          ? person.visaStatus ?? '特定技能1号'
+                          : person.visaStatus
+                          ? person.visaStatus
+                          : '特定技能1号'
+                      }
                       onChange={(e) => setPerson((p) => ({ ...p, visaStatus: e.target.value }))}
-                      placeholder="特定技能1号"
                       className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
-                    />
+                    >
+                      {Boolean(person.visaStatus) &&
+                        !(VISA_STATUS_OPTIONS as readonly string[]).includes(
+                          person.visaStatus || ''
+                        ) && (
+                          <option value={person.visaStatus}>{person.visaStatus}</option>
+                        )}
+                      {VISA_STATUS_OPTIONS.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="sm:col-span-2">
                     <label className="mb-0.5 block font-semibold text-[#475569]">

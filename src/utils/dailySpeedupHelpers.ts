@@ -10,7 +10,9 @@ import {
   extractNormalizedMendanInfo,
   extractPreferredAreaFromChat,
   getEffectiveProposedCompany,
+  hasCandidateKaigoFukushishi,
   parseFlexibleDateToTimestamp,
+  textMentionsKaigoFukushishiLicense,
 } from './crmHelpers';
 import {
   addDaysToYmd,
@@ -531,6 +533,7 @@ const CLOSED_CANDIDATE_STATUSES = new Set([
   '他社内定・支援終了',
   '不合格',
   '相談終了・未推薦（相談段階見送り）',
+  '面談済・提案不可（条件不一致・終了）',
   '辞退・終了',
   '辞退・終了（連絡不通）',
   'アカウント紛失・連絡不可',
@@ -891,6 +894,68 @@ export function formatEigyoSourceChannel(person: Partial<Candidate> = {}): strin
   return 'FB個人';
 }
 
+export const POST_MENDAN_UNPROPOSABLE_STATUS = '面談済・提案不可（条件不一致・終了）';
+
+export const POST_MENDAN_UNPROPOSABLE_REASONS = [
+  '在留資格・残期間条件不可',
+  '日本語・経験スキル不足',
+  '希望条件（エリア・給与）不一致',
+  'その他',
+] as const;
+
+const VI_DIACRITICS_OR_PHRASE_RX =
+  /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]/;
+
+const VI_ASCII_WORDS_RX =
+  /\b(?:muon|luong|khu vuc|tim viec|chuyen viec|nhan viec|cong ty|da nghi|tot nghiep|hien tai|mong muon|ung vien|kinh nghiem|du hoc sinh|thuc tap sinh|chua co|thang \d+)\b/i;
+
+export function sanitizeEigyoJapaneseText(raw = '', fallback = ''): string {
+  const s = String(raw || '').trim();
+  if (!s) return fallback;
+
+  // Replace common mixed Vietnamese terms before filtering
+  const normalizedParts = s
+    .replace(/\bthực\s*tập\s*sinh\b|\btts\b/gi, '技能実習生')
+    .replace(/\bdu\s*học\s*sinh\b|\bdhs\b/gi, '留学生')
+    .replace(/\bchưa\s*có\s*kinh\s*nghiệm\b|\bchưa\s*kn\b/gi, '未経験')
+    .replace(/\bngay\s*lập\s*tức\b|\blàm\s*ngay\b/gi, '即日可能')
+    .replace(/\bnhận\s*việc\s*sau\b/gi, '入社可能')
+    .replace(/\[(?:原文メモ|Ghi chú nguyên văn|本名未登録[^\]]*|Chưa có[^\]]*)\]/gi, '')
+    .split(/[\n|｜／\/;；]+/)
+    .map((part) => part.trim())
+    .filter((part) => {
+      if (!part) return false;
+      if (VI_DIACRITICS_OR_PHRASE_RX.test(part)) return false;
+      if (VI_ASCII_WORDS_RX.test(part)) return false;
+      // Ignore pure lowercase ASCII sentence fragments
+      if (/^[a-z0-9\s.,!?-]+$/.test(part) && part.split(/\s+/).length >= 3) return false;
+      return true;
+    });
+
+  const joined = normalizedParts.join('・').replace(/[・]{2,}/g, '・').trim();
+  return joined || fallback;
+}
+
+export function normalizeEigyoConditionsJapanese(person: Partial<Candidate> = {}): string {
+  const cleanArea = sanitizeEigyoJapaneseText(person.desiredArea || '');
+  const cleanSalaryRaw = String(person.salaryExpectation || '').trim();
+  const salaryMatch = cleanSalaryRaw.match(/(?:手取り|基本給|総支給|月給|時給)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:万|man|円)/i);
+  const cleanSalary = salaryMatch
+    ? `希望給与: ${cleanSalaryRaw.includes('時給') ? '時給' : '月給'}${salaryMatch[1]}万円〜`
+    : sanitizeEigyoJapaneseText(cleanSalaryRaw);
+  const cleanStart = sanitizeEigyoJapaneseText(person.startDate || '');
+  const cleanGoal = sanitizeEigyoJapaneseText(person.conversionGoal || '');
+
+  const condParts = [
+    cleanArea ? `希望エリア: ${cleanArea}` : '',
+    cleanSalary ? (cleanSalary.startsWith('希望給与') ? cleanSalary : `希望給与: ${cleanSalary}`) : '',
+    cleanStart ? `希望時期: ${cleanStart}` : '',
+    cleanGoal ? `補足: ${cleanGoal}` : '',
+  ].filter(Boolean);
+
+  return condParts.join(' / ') || '希望エリア・給与条件相談可';
+}
+
 export function buildInitialEigyoProposalDraft(
   person: Partial<Candidate>,
   defaultMode?: EigyoProposalMode
@@ -906,60 +971,98 @@ export function buildInitialEigyoProposalDraft(
     String(getCandidateDisplayName(person, 'jp') || '').trim();
   const upperName = toUppercaseUnaccentedName(rawLegalOrDisplay) || rawLegalOrDisplay || '-';
 
-  const condParts = [
-    person.desiredArea ? `希望エリア: ${person.desiredArea}` : '',
-    person.salaryExpectation ? `希望給与: ${person.salaryExpectation}` : '',
-    person.startDate ? `希望時期: ${person.startDate}` : '',
-    person.conversionGoal ? `補足: ${person.conversionGoal}` : '',
-  ].filter(Boolean);
+  const rawQualTokens = [person.passedExam, person.japanExperience]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join('・');
+  const hasKaigoLicense =
+    hasCandidateKaigoFukushishi(person) || textMentionsKaigoFukushishiLicense(rawQualTokens);
+  const cleanQualificationsBase = sanitizeEigyoJapaneseText(rawQualTokens, '');
+  const dedupedQualParts = cleanQualificationsBase
+    ? cleanQualificationsBase
+        .split('・')
+        .map((p) => p.trim())
+        .filter((p) => p && (!hasKaigoLicense || !/^(?:【国家資格：介護福祉士保有】|介護福祉士)$/.test(p)))
+    : [];
+  const cleanQualifications = hasKaigoLicense
+    ? ['【国家資格：介護福祉士保有】', ...dedupedQualParts].join('・')
+    : dedupedQualParts.join('・');
+
+  const cleanJoinDate = sanitizeEigyoJapaneseText(
+    person.startDate || '',
+    '内定後、在留資格手続き完了次第'
+  );
+  const cleanIndustry = sanitizeEigyoJapaneseText(person.desiredIndustry || '', '未設定');
+  const cleanNationality = sanitizeEigyoJapaneseText(person.nationality || '', '要確認');
+  const cleanJlpt = sanitizeEigyoJapaneseText(person.jlpt || '', '要確認');
 
   return {
     mode: isFree ? 'free' : 'company',
-    companyName: isFree ? FREE_JINZAI_MESSAGE_COMPANY : effectiveCompany,
-    industry: String(person.desiredIndustry || '').trim() || '未設定',
+    companyName: isFree
+      ? FREE_JINZAI_MESSAGE_COMPANY
+      : sanitizeEigyoJapaneseText(effectiveCompany, effectiveCompany),
+    industry: cleanIndustry,
     entryNo: String(person.kintoneId || '').trim() || '-',
     fullName: upperName,
-    nationality: String(person.nationality || '').trim() || '要確認',
+    nationality: cleanNationality,
     sourceChannel: formatEigyoSourceChannel(person),
-    jlpt: String(person.jlpt || '').trim() || '要確認',
-    qualifications:
-      [person.passedExam, person.japanExperience]
-        .map((s) => String(s || '').trim())
-        .filter(Boolean)
-        .join('・') || '確認中',
-    desiredJoinDate:
-      String(person.startDate || '').trim() || '内定後、在留資格手続き完了次第',
+    jlpt: cleanJlpt,
+    qualifications: cleanQualifications || '確認中',
+    desiredJoinDate: cleanJoinDate,
     desiredInterviewDate: '平日・土日ともに調整可能',
-    desiredConditions: condParts.join(' / ') || '希望エリア・給与条件相談可',
+    desiredConditions: normalizeEigyoConditionsJapanese(person),
   };
 }
 
 export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
   const companyLine =
     draft.mode === 'free'
-      ? draft.companyName.trim() || FREE_JINZAI_MESSAGE_COMPANY
-      : draft.companyName.trim() || '（企業名未指定）';
+      ? sanitizeEigyoJapaneseText(draft.companyName, FREE_JINZAI_MESSAGE_COMPANY)
+      : sanitizeEigyoJapaneseText(draft.companyName, draft.companyName.trim() || '（企業名未指定）');
+
+  const cleanIndustry = sanitizeEigyoJapaneseText(draft.industry, '未設定');
+  const cleanNationality = sanitizeEigyoJapaneseText(draft.nationality, '要確認');
+  const cleanJlpt = sanitizeEigyoJapaneseText(draft.jlpt, '要確認');
+  const rawDraftQual = String(draft.qualifications || '').trim();
+  const hasPrefixTag = rawDraftQual.includes('【国家資格：介護福祉士保有】');
+  const cleanQualBody = sanitizeEigyoJapaneseText(
+    rawDraftQual.replace(/【国家資格：介護福祉士保有】/g, '').replace(/^[・、\s]+|[・、\s]+$/g, ''),
+    hasPrefixTag ? '' : 'なし'
+  ).replace(/^[・、\s]+|[・、\s]+$/g, '');
+  const cleanQual = hasPrefixTag
+    ? cleanQualBody && cleanQualBody !== 'なし'
+      ? `【国家資格：介護福祉士保有】・${cleanQualBody}`
+      : '【国家資格：介護福祉士保有】'
+    : cleanQualBody;
+  const cleanJoinDate = sanitizeEigyoJapaneseText(
+    draft.desiredJoinDate,
+    '内定後、在留資格手続き完了次第'
+  );
+  const cleanInterviewDate = sanitizeEigyoJapaneseText(
+    draft.desiredInterviewDate,
+    '平日・土日ともに調整可能'
+  );
+  const cleanConditions = sanitizeEigyoJapaneseText(
+    draft.desiredConditions,
+    '希望エリア・条件に合う企業へ提案'
+  );
 
   const lines = [
     '【人材提案】',
     `企業名：${companyLine}`,
-    `業種：${draft.industry.trim() || '未設定'}`,
+    `業種：${cleanIndustry}`,
     `エントリーNO：${draft.entryNo.trim() || '-'}`,
     `氏名：${draft.fullName.trim() || '-'}`,
-    `国籍：${draft.nationality.trim() || '要確認'}`,
-    `経由：${draft.sourceChannel.trim() || 'FB個人'}`,
-    `日本語レベル：${draft.jlpt.trim() || '要確認'}`,
-    `取得資格：${draft.qualifications.trim() || 'なし'}`,
-    `入社希望日：${draft.desiredJoinDate.trim() || '内定後、在留資格手続き完了次第'}`,
-    `面接希望日：${draft.desiredInterviewDate.trim() || '平日・土日ともに調整可能'}`,
+    `国籍：${cleanNationality}`,
+    `経由：${sanitizeEigyoJapaneseText(draft.sourceChannel, 'FB個人')}`,
+    `日本語レベル：${cleanJlpt}`,
+    `取得資格：${cleanQual}`,
+    `入社希望日：${cleanJoinDate}`,
+    `面接希望日：${cleanInterviewDate}`,
   ];
 
   if (draft.mode === 'free') {
-    lines.push(
-      `希望条件（エリア・給与・時期）：${
-        draft.desiredConditions.trim() || '希望エリア・条件に合う企業へ提案'
-      }`
-    );
+    lines.push(`希望条件（エリア・給与・時期）：${cleanConditions}`);
   }
 
   return lines.join('\n');

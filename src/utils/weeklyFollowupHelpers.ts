@@ -184,6 +184,34 @@ export function resolveWeeklyResidenceStatusBadge(visaStatus?: string): {
   badgeClass: string;
 } {
   const s = String(visaStatus || '');
+  if (/技術[・･\s]*人文|国際業務|技人国/i.test(s)) {
+    return {
+      labelJa: '💼 技人国',
+      labelVi: '💼 Kỹ sư / Tri thức (技人国)',
+      badgeClass: 'border-sky-200 bg-sky-50 text-sky-800',
+    };
+  }
+  if (/介護\s*[（(]\s*介護福祉士\s*[)）]|介護福祉士|在留資格\s*[：:\s]*介護/i.test(s)) {
+    return {
+      labelJa: '🏅 介護（介護福祉士）',
+      labelVi: '🏅 Kaigo Fukushishi',
+      badgeClass: 'border-purple-200 bg-purple-50 text-purple-800',
+    };
+  }
+  if (/特定技能\s*2\s*号/i.test(s)) {
+    return {
+      labelJa: '🪪 特定技能2号',
+      labelVi: '🪪 Tokutei 2',
+      badgeClass: 'border-teal-200 bg-teal-50 text-teal-800',
+    };
+  }
+  if (/永住|定住|配偶者/.test(s)) {
+    return {
+      labelJa: '🏡 永住・定住',
+      labelVi: '🏡 Vĩnh trú / Định trú',
+      badgeClass: 'border-blue-200 bg-blue-50 text-blue-800',
+    };
+  }
   if (/特定活動/.test(s)) {
     return {
       labelJa: '⏳ 特定活動',
@@ -2691,6 +2719,8 @@ export function upsertCandidateIntoWeeklyFollowups(
 
   if (matchIdx >= 0) {
     const cur = normalizeWeeklyFollowupDates(existingRecords[matchIdx]);
+    const effJoinYmd = cur.joinDate || normalizeFlexibleDateToYmd(candidate.expectedJoinDate) || '';
+    const defaultNextMendan = addMonthsToYmd(effJoinYmd || todayYmd, 3);
     const updated = normalizeWeeklyFollowupDates({
       ...cur,
       linkedCandidateId: cur.linkedCandidateId || candidate.id,
@@ -2698,7 +2728,8 @@ export function upsertCandidateIntoWeeklyFollowups(
       gender: cur.gender || candidate.gender || '',
       birthDate: cur.birthDate || birthDateYmd,
       birthYear: cur.birthYear || birthYear,
-      joinDate: cur.joinDate || normalizeFlexibleDateToYmd(candidate.expectedJoinDate) || '',
+      joinDate: effJoinYmd,
+      nextMendanDate: cur.nextMendanDate || defaultNextMendan,
       residenceCardNumber: cur.residenceCardNumber || candCard,
       visaStatus: cur.visaStatus || candidate.visaStatus || '特定技能1号',
       visaExpiry: cur.visaExpiry || normalizeFlexibleDateToYmd(candidate.visaExpiry) || '',
@@ -2716,6 +2747,8 @@ export function upsertCandidateIntoWeeklyFollowups(
     return { records: nextList, record: updated, mergedExisting: true };
   }
 
+  const createdJoinYmd = normalizeFlexibleDateToYmd(candidate.expectedJoinDate) || '';
+  const initialNextMendan = addMonthsToYmd(createdJoinYmd || todayYmd, 3);
   const created = normalizeWeeklyFollowupDates({
     id: `wf_cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     fullName: candidate.name || candidate.fbName || 'Chưa rõ tên',
@@ -2723,7 +2756,8 @@ export function upsertCandidateIntoWeeklyFollowups(
     gender: candidate.gender || '',
     birthDate: birthDateYmd,
     birthYear,
-    joinDate: normalizeFlexibleDateToYmd(candidate.expectedJoinDate) || '',
+    joinDate: createdJoinYmd,
+    nextMendanDate: initialNextMendan,
     address: candidate.address || '',
     residenceCardNumber: candCard,
     visaStatus: candidate.visaStatus || '特定技能1号',

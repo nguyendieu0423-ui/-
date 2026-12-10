@@ -46,7 +46,7 @@ import type {
   WeeklyVisaProcedureType,
   WeeklyVisaRenewalStage,
 } from '../types/crm';
-import { RESIGNATION_NATIONALITIES, STORAGE_KEYS } from '../data/seedData';
+import { RESIGNATION_NATIONALITIES, STORAGE_KEYS, VISA_STATUS_OPTIONS } from '../data/seedData';
 import {
   addDaysToYmd,
   assessVisaExpiryForResignation,
@@ -145,6 +145,7 @@ interface WeeklyFollowupTabProps {
     resignationDate: string,
     options?: WeeklyTransferToResignationOptions
   ) => void;
+  onTransferToContractChange?: (record: WeeklyFollowupRecord) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -247,6 +248,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   onDeleteRecord,
   onOpenCandidateProfile,
   onTransferToResignation,
+  onTransferToContractChange,
   onNotify,
 }) => {
   const isJp = lang === 'jp';
@@ -362,6 +364,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     managementCode: string;
     fullName: string;
     nationality: string;
+    visaStatus: string;
     gender: string;
     birthDate: string;
     birthYear: string;
@@ -378,6 +381,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     managementCode: '',
     fullName: '',
     nationality: 'Việt Nam',
+    visaStatus: '特定技能1号',
     gender: '',
     birthDate: '',
     birthYear: '',
@@ -982,6 +986,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       managementCode: newRecForm.managementCode.trim(),
       fullName: newRecForm.fullName.trim(),
       nationality: newRecForm.nationality,
+      visaStatus: newRecForm.visaStatus || '特定技能1号',
       gender: newRecForm.gender,
       birthDate: cleanBirthDate,
       birthYear: parsedYear,
@@ -1008,6 +1013,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       managementCode: '',
       fullName: '',
       nationality: 'Việt Nam',
+      visaStatus: '特定技能1号',
       gender: '',
       birthDate: '',
       birthYear: '',
@@ -2434,6 +2440,38 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       </label>
 
                       <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] whitespace-nowrap">
+                        <span>{isJp ? '在留資格:' : 'Visa:'}</span>
+                        <select
+                          value={record.visaStatus || linkedCand?.visaStatus || '特定技能1号'}
+                          onChange={(e) =>
+                            onSaveSingleRecord(
+                              {
+                                ...record,
+                                visaStatus: e.target.value,
+                                updatedAt: new Date().toISOString(),
+                              },
+                              false
+                            )
+                          }
+                          className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[11px] font-semibold text-[#0F172A] cursor-pointer"
+                        >
+                          {Boolean(record.visaStatus || linkedCand?.visaStatus) &&
+                            !(VISA_STATUS_OPTIONS as readonly string[]).includes(
+                              record.visaStatus || linkedCand?.visaStatus || ''
+                            ) && (
+                              <option value={record.visaStatus || linkedCand?.visaStatus}>
+                                {record.visaStatus || linkedCand?.visaStatus}
+                              </option>
+                            )}
+                          {VISA_STATUS_OPTIONS.map((v) => (
+                            <option key={v} value={v}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] whitespace-nowrap">
                         <span>{isJp ? '入社日:' : 'Ngày vào cty:'}</span>
                         <input
                           type="date"
@@ -2566,6 +2604,23 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                         ? '🏢 自社支援へ切替'
                         : '🏢 Chuyển sang Tự shien'}
                     </button>
+
+                    {onTransferToContractChange && (
+                      <button
+                        type="button"
+                        disabled={record.reactionStatus === 'resigning_excluded'}
+                        onClick={() => onTransferToContractChange(record)}
+                        title={
+                          isJp
+                            ? '契約変更・就業場所変更 (3-1-1 / 1-6) 管理へ移行'
+                            : 'Chuyển sang tab Thay đổi hợp đồng (3-1-1 / 1-6)'
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50 whitespace-nowrap shrink-0 [word-break:keep-all] cursor-pointer"
+                      >
+                        <FileCheck2 className="h-3.5 w-3.5" />
+                        {isJp ? '契約変更あり (3-1-1)' : 'Thay đổi HĐ (3-1-1)'}
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -4029,6 +4084,24 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                   {RESIGNATION_NATIONALITIES.map((nat) => (
                     <option key={nat} value={nat}>
                       {nat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#475569]">
+                  {isJp ? '在留資格' : 'Tư cách lưu trú (Visa)'}
+                </label>
+                <select
+                  value={newRecForm.visaStatus}
+                  onChange={(e) =>
+                    setNewRecForm((p) => ({ ...p, visaStatus: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-xs text-[#0F172A]"
+                >
+                  {VISA_STATUS_OPTIONS.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
                     </option>
                   ))}
                 </select>
