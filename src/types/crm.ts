@@ -107,6 +107,8 @@ export interface Candidate {
   mendanBookedDate?: string;
   interviewDate?: string;
   lastContactDate?: string;
+  registeredDate?: string;
+  firstContactDate?: string;
   contactAttemptCount?: number;
   declineReason?: string;
   memo?: string;

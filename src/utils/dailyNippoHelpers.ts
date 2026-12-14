@@ -8,12 +8,10 @@ import type {
 import {
   getEffectiveProposedCompany,
   isActualProposedRecord,
-  mapJobChangeReasonToShortLabel,
   normalizeCandidateVisaStatus,
   normalizeKyujinCompanyName,
 } from './crmHelpers';
 import { toUppercaseUnaccentedName } from './dailySpeedupHelpers';
-import { aggregateKyujinRankSummary } from './kyujinBenchmarkHelpers';
 import { getJstTodayYmd, normalizeFlexibleDateToYmd } from './resignationHelpers';
 
 export interface DailyNippoSummaryStats {
@@ -241,14 +239,50 @@ function summarizeIndustryMap(counts: Map<string, number>): string {
   return entries.map(([ind, cnt]) => `${ind} ${cnt}名`).join('、');
 }
 
-function summarizeIndustryMapCompact(counts: Map<string, number>): string {
-  const entries = Array.from(counts.entries()).sort((a, b) => {
-    if (a[0] === 'その他' && b[0] !== 'その他') return 1;
-    if (b[0] === 'その他' && a[0] !== 'その他') return -1;
-    return b[1] - a[1];
-  });
-  if (entries.length === 1) return entries[0][0];
-  return entries.map(([ind, cnt]) => `${ind} ${cnt}名`).join('、');
+function toCircledNumber(indexZeroBased: number): string {
+  const n = indexZeroBased + 1;
+  if (n >= 1 && n <= 20) {
+    return String.fromCharCode(0x2460 + (n - 1));
+  }
+  return `(${n})`;
+}
+
+function extractCandidateCreatedJstYmd(c: Candidate): string {
+  const reg = normalizeFlexibleDateToYmd(c.registeredDate);
+  if (reg) return reg;
+  const idStr = String(c.id || '').trim();
+  const idMatch = idStr.match(/^cand_(\d{13})(?:_|$)/);
+  if (idMatch) {
+    const ms = Number(idMatch[1]);
+    if (Number.isFinite(ms) && ms > 0) {
+      return utcIsoToJstYmd(new Date(ms).toISOString());
+    }
+  }
+  const created = utcIsoToJstYmd((c as Candidate & { createdAt?: string }).createdAt);
+  if (created) return created;
+  return '';
+}
+
+function isSnsInquiryOnTargetDay(c: Candidate, targetYmd: string): boolean {
+  // 1) Newly registered on targetYmd
+  if (extractCandidateCreatedJstYmd(c) === targetYmd) return true;
+  // 2) Explicitly recorded first reply / initial contact on targetYmd
+  if (normalizeFlexibleDateToYmd(c.firstContactDate) === targetYmd) return true;
+  // 3) Legacy fallback ONLY for 新規相談 records explicitly marked replied/sent on targetYmd
+  //    (never count updatedAt profile edits or status/proposal edits on older leads)
+  const st = String(c.progressStatus || '').trim();
+  if (st === '新規相談' && !c.registeredDate && !c.firstContactDate) {
+    if (utcIsoToJstYmd(c.lastSentAt) === targetYmd) return true;
+    if (
+      normalizeFlexibleDateToYmd(c.lastContactDate) === targetYmd &&
+      (c.replyQueueStatus === 'replied' ||
+        c.replyQueueStatus === 'waiting_reply' ||
+        (c.contactAttemptCount || 0) === 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function countByIndustry(people: Candidate[]): Map<string, number> {
@@ -296,22 +330,8 @@ export function buildDailyNippoReport(params: {
   });
   const allPeople = Array.from(candMap.values());
 
-  // 1. SNS問い合わせ対応 (inquiry/contact handled on targetYmd)
-  const snsInquiryPeople = allPeople.filter((c) => {
-    if (normalizeFlexibleDateToYmd(c.lastContactDate) === targetYmd) return true;
-    if (utcIsoToJstYmd(c.lastSentAt) === targetYmd) return true;
-    if (!c.lastContactDate && utcIsoToJstYmd(c.updatedAt) === targetYmd) return true;
-    if (
-      hasMemoDateMention(
-        c.memo,
-        targetYmd,
-        /新規|連絡|返信|問い合わせ|相談|FB|LINE|登録|送信済/i
-      )
-    ) {
-      return true;
-    }
-    return false;
-  });
+  // 1. SNS問い合わせ対応 (strictly newly registered OR first-contact/reply logged on targetYmd)
+  const snsInquiryPeople = allPeople.filter((c) => isSnsInquiryOnTargetDay(c, targetYmd));
   const snsIndMap = countByIndustry(snsInquiryPeople);
   const snsBreakdown = summarizeIndustryMap(snsIndMap);
 
@@ -320,11 +340,10 @@ export function buildDailyNippoReport(params: {
     .filter((c) => normalizeFlexibleDateToYmd(c.mendanDate) === targetYmd)
     .sort((a, b) => String(a.mendanDate || '').localeCompare(String(b.mendanDate || '')));
 
-  // 3. New Mendan appointments booked ON targetYmd
+  // 3. New Mendan appointments strictly booked ON targetYmd (never infer from updatedAt/lastContactDate)
   const mendanBookedPeople = allPeople.filter((c) => {
     const mendanRaw = String(c.mendanDate || '').trim();
     if (!mendanRaw) return false;
-    const mendanYmd = normalizeFlexibleDateToYmd(mendanRaw);
     if (normalizeFlexibleDateToYmd(c.mendanBookedDate) === targetYmd) return true;
     if (
       Array.isArray(c.lifecycleTimeline) &&
@@ -334,44 +353,21 @@ export function buildDailyNippoReport(params: {
     ) {
       return true;
     }
-    if (
-      hasMemoDateMention(
-        c.memo,
-        targetYmd,
-        /日程更新|面談:|面談予定|面談予約|面談設定|面談調整/
-      )
-    ) {
-      return true;
-    }
-    if (
-      !c.mendanBookedDate &&
-      mendanYmd &&
-      mendanYmd >= targetYmd &&
-      (normalizeFlexibleDateToYmd(c.lastContactDate) === targetYmd ||
-        utcIsoToJstYmd(c.updatedAt) === targetYmd)
-    ) {
+    if (hasMemoDateMention(c.memo, targetYmd, /面談:|面談予約|面談設定/)) {
       return true;
     }
     return false;
   });
-  const mendanBookedCompact = summarizeIndustryMapCompact(countByIndustry(mendanBookedPeople));
 
-  // 4. Rirekisho created/updated on targetYmd (count + industry only, no names)
+  // 4. Rirekisho created/exported on targetYmd (count + industry only, no names)
   const rirekishoPeople = allPeople.filter((c) => {
     if (utcIsoToJstYmd(c.savedRirekisho?.updatedAt) === targetYmd) return true;
     if (utcIsoToJstYmd(c.savedRirekisho?.exportedAt) === targetYmd) return true;
-    if (
-      hasMemoDateMention(c.memo, targetYmd, /履歴書/) &&
-      (normalizeFlexibleDateToYmd(c.lastContactDate) === targetYmd ||
-        utcIsoToJstYmd(c.updatedAt) === targetYmd)
-    ) {
-      return true;
-    }
     return false;
   });
   const rirekishoBreakdown = summarizeIndustryMap(countByIndustry(rirekishoPeople));
 
-  // 5. Eigyo Proposals made on targetYmd (count + industry only)
+  // 5. Eigyo Proposals strictly made on targetYmd (count + company/industry)
   const proposedPeople = allPeople.filter((c) => {
     const st = String(c.progressStatus || '').trim();
     if (
@@ -380,21 +376,22 @@ export function buildDailyNippoReport(params: {
     ) {
       return false;
     }
-    const propYmd = normalizeFlexibleDateToYmd(c.proposalDate);
-    if (propYmd === targetYmd && (isActualProposedRecord(c) || Boolean(getEffectiveProposedCompany(c)))) {
-      return true;
-    }
     if (
       Array.isArray(c.proposalHistory) &&
-      c.proposalHistory.some((h) => normalizeFlexibleDateToYmd(h.date) === targetYmd)
+      c.proposalHistory.some(
+        (h) => normalizeFlexibleDateToYmd(h.date) === targetYmd && h.actionType !== 'sent'
+      )
     ) {
+      return true;
+    }
+    const propYmd = normalizeFlexibleDateToYmd(c.proposalDate);
+    if (propYmd === targetYmd && (isActualProposedRecord(c) || Boolean(getEffectiveProposedCompany(c)))) {
       return true;
     }
     return false;
   });
   const proposedIndCounts = countByIndustry(proposedPeople);
   const proposedBreakdown = summarizeIndustryMap(proposedIndCounts);
-  const proposedCompact = summarizeIndustryMapCompact(proposedIndCounts);
 
   // Eigyo follow-up reminders sent on targetYmd
   let eigyoFollowUpCount = 0;
@@ -412,13 +409,7 @@ export function buildDailyNippoReport(params: {
   );
   const companyInterviewBreakdown = summarizeIndustryMap(countByIndustry(companyInterviewPeople));
 
-  // 7. Naitei accepted on targetYmd
-  const naiteiTodayPeople = allPeople.filter(
-    (c) => normalizeFlexibleDateToYmd(c.naiteiAcceptedDate) === targetYmd
-  );
-  const naiteiCompact = summarizeIndustryMapCompact(countByIndustry(naiteiTodayPeople));
-
-  // 8. Kyujin companies marked FB投稿済み on targetYmd
+  // 8. Kyujin companies strictly marked via「📢 投稿済みにする」on targetYmd (never count edits/views)
   const postedCompanyNames: string[] = [];
   const seenPostedCompany = new Set<string>();
   let fbPostedSlotCount = 0;
@@ -426,7 +417,8 @@ export function buildDailyNippoReport(params: {
     let compPostedToday = false;
     (comp.areaBreakdown || []).forEach((sl) => {
       const dates = Array.isArray(sl.fbPostedDates) ? sl.fbPostedDates : [];
-      if (dates.includes(targetYmd) || normalizeFlexibleDateToYmd(sl.lastFbPostedDate) === targetYmd) {
+      const matchedInArray = dates.some((d) => normalizeFlexibleDateToYmd(d) === targetYmd);
+      if (matchedInArray || normalizeFlexibleDateToYmd(sl.lastFbPostedDate) === targetYmd) {
         compPostedToday = true;
         fbPostedSlotCount += 1;
       }
@@ -535,66 +527,63 @@ export function buildDailyNippoReport(params: {
     lines.push('・求人情報確認・候補者進捗管理');
   }
 
-  // 10. Summarize 転職理由 of today's inquiry & mendan candidates in pure Japanese
-  const reasonCandidatesMap = new Map<string, Candidate>();
-  [...snsInquiryPeople, ...mendanHeldPeople].forEach((c) => {
-    if (c && c.id && !reasonCandidatesMap.has(c.id)) {
-      reasonCandidatesMap.set(c.id, c);
+  // 10. Build mandatory ■日報の項目 (＜必ず記入＞) section
+  const mendanCombinedMap = new Map<string, Candidate>();
+  [...mendanHeldPeople, ...mendanBookedPeople].forEach((c) => {
+    if (c && c.id && !mendanCombinedMap.has(c.id)) {
+      mendanCombinedMap.set(c.id, c);
     }
   });
-  const reasonCountMap = new Map<string, number>();
-  reasonCandidatesMap.forEach((c) => {
-    const rawReason = String(c.jobChangeReason || '').trim();
-    if (!rawReason) return;
-    const shortJp = mapJobChangeReasonToShortLabel(rawReason);
-    if (!shortJp || containsVietnameseContent(shortJp)) return;
-    reasonCountMap.set(shortJp, (reasonCountMap.get(shortJp) || 0) + 1);
+  const mendanCombinedPeople = Array.from(mendanCombinedMap.values());
+  const mendanDetailList = mendanCombinedPeople.map((p) => {
+    const ind = resolveJapaneseIndustryForNippo(p);
+    const candName = resolveJapaneseCandidateNameForNippo(p);
+    return `${ind}：${candName}さん`;
   });
-  const reasonBreakdown = Array.from(reasonCountMap.entries())
-    .sort((a, b) => b[1] - a[1])
-    .map(([lbl, cnt]) => `${lbl} ${cnt}名`)
-    .join('、');
 
-  const kyujinRankSummary = aggregateKyujinRankSummary(params.kyujins || []);
+  const proposedDetailList = proposedPeople.map((p, idx) => {
+    const matchedHist = Array.isArray(p.proposalHistory)
+      ? p.proposalHistory.find(
+          (h) => normalizeFlexibleDateToYmd(h.date) === targetYmd && h.actionType !== 'sent'
+        )
+      : undefined;
+    const rawCompany =
+      String(matchedHist?.companyName || '').trim() ||
+      getEffectiveProposedCompany(p) ||
+      String(p.naiteiCompany || '').trim();
+    const cleanCompany = sanitizeJapaneseCompanyNameForNippo(rawCompany) || '提案企業';
+    const indFromHist = matchedHist?.industry
+      ? mapSingleIndustryToPureJapanese(matchedHist.industry)
+      : '';
+    const ind = indFromHist || resolveJapaneseIndustryForNippo(p);
+    return `${toCircledNumber(idx)}${cleanCompany}・${ind}`;
+  });
 
   lines.push('');
-  lines.push('その他');
+  lines.push('■日報の項目');
+  lines.push('＜必ず記入＞');
   lines.push(
-    `・面談予定者数：${mendanBookedPeople.length}名${
-      mendanBookedCompact ? `（${mendanBookedCompact}）` : ''
+    `・募集企業名：${
+      postedCompanyNames.length > 0
+        ? postedCompanyNames.map((name, idx) => `${toCircledNumber(idx)}${name}`).join(' ')
+        : '0社'
+    }`
+  );
+  lines.push(
+    `・問い合わせ人数：${snsInquiryPeople.length}名${
+      snsInquiryPeople.length > 0 ? `（${snsBreakdown}）` : ''
+    }`
+  );
+  lines.push(
+    `・面談予定者数：${mendanCombinedPeople.length}名${
+      mendanDetailList.length > 0 ? `（${mendanDetailList.join('、')}）` : ''
     }`
   );
   lines.push(
     `・営業提案者数：${proposedPeople.length}名${
-      proposedCompact ? `（${proposedCompact}）` : ''
+      proposedDetailList.length > 0 ? `（${proposedDetailList.join(' ')}）` : ''
     }`
   );
-  if (naiteiTodayPeople.length > 0) {
-    lines.push(`・内定承諾者数：${naiteiTodayPeople.length}名（${naiteiCompact}）`);
-  }
-  if (reasonBreakdown) {
-    lines.push(`・本日の新規相談・面談者の主な転職理由：${reasonBreakdown}`);
-  }
-  lines.push(
-    `・募集企業名：${postedCompanyNames.length > 0 ? postedCompanyNames.join('、') : '該当なし'}`
-  );
-  if (kyujinRankSummary.totalOpenSlots > 0) {
-    const rc = kyujinRankSummary.rankCounts;
-    lines.push(
-      `・保有求人採用力ランク集計（募集中 ${kyujinRankSummary.totalOpenSlots}件・平均${kyujinRankSummary.avgScore}点）：S ${rc.S}件 / A ${rc.A}件 / B ${rc.B}件 / C ${rc.C}件`
-    );
-    const urgentList = kyujinRankSummary.priorityItems.slice(0, 4).map((it) => {
-      const cleanComp =
-        sanitizeJapaneseCompanyNameForNippo(it.company.companyName) || '対象企業';
-      const cleanCode = it.jobCodeTag;
-      return `${cleanComp}${cleanCode}(${it.evaluation.rank}・${it.evaluation.score}点)`;
-    });
-    if (urgentList.length > 0) {
-      lines.push(
-        `・要優先見直し求人（Cランク・記載不備 上位）：${urgentList.join('、')}`
-      );
-    }
-  }
 
   const reportText = enforcePureJapaneseOutput(lines.join('\n'));
 

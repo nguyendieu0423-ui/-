@@ -7906,6 +7906,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           ? {
               ...p,
               lastContactDate: todayIso,
+              firstContactDate:
+                p.firstContactDate ||
+                (!p.lastContactDate || p.progressStatus === '新規相談' ? todayIso : undefined),
               contactAttemptCount: (p.contactAttemptCount || 0) + 1,
               updatedAt: nowIso,
             }
@@ -7943,6 +7946,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           ? {
               ...p,
               lastContactDate: todayIso,
+              firstContactDate:
+                p.firstContactDate ||
+                (!p.lastContactDate || p.progressStatus === '新規相談' ? todayIso : undefined),
               contactAttemptCount: 0,
               memo: p.memo ? `${contactNote}\n${p.memo}` : contactNote,
               updatedAt: nowIso,
@@ -8144,6 +8150,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   : p.sendAttemptCount,
               lastSentAt: nextQueueStatus === 'waiting_reply' ? nowIso : p.lastSentAt,
               lastContactDate: todayIso,
+              firstContactDate:
+                p.firstContactDate ||
+                (!p.lastContactDate || p.progressStatus === '新規相談' ? todayIso : undefined),
               updatedAt: nowIso,
             }
           : p
@@ -8500,6 +8509,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           memo: cleanedMemo,
           negotiationLog: nextLog,
           lastContactDate: todayIso,
+          ...(prev.isNew || (!prev.data.firstContactDate && prev.data.progressStatus === '新規相談')
+            ? { firstContactDate: todayIso }
+            : {}),
         },
       };
     });
@@ -10082,6 +10094,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         ...(extracted.mendanDate ? { mendanBookedDate: todayIso } : {}),
         interviewDate: extracted.interviewDate || '',
         lastContactDate: extracted.lastContactDate || todayIso,
+        registeredDate: todayIso,
+        firstContactDate: extracted.lastContactDate || todayIso,
         updatedAt: new Date().toISOString(),
         negotiationLog: fullNegLog,
         memo: String(extracted.memoLine || rawArchive || '').trim(),
@@ -10353,13 +10367,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         : syncedContactType === 'self'
         ? ''
         : trimmedProxyName;
-    const finalProposalDate =
-      data.proposalDate?.trim() ||
-      (data.progressStatus === '企業提案中' ? getJstTodayYmd() : '');
-
-    let nextProposalHistory = data.proposalHistory;
     const nextProposedComp = String(data.proposedCompany || '').trim();
     const prevProposedComp = String(prevPerson?.proposedCompany || '').trim();
+    const movedToProposedNow =
+      data.progressStatus === '企業提案中' &&
+      (!prevPerson ||
+        prevPerson.progressStatus !== '企業提案中' ||
+        (Boolean(nextProposedComp) && nextProposedComp !== prevProposedComp));
+    const finalProposalDate =
+      data.proposalDate?.trim() || (movedToProposedNow ? getJstTodayYmd() : '');
+
+    let nextProposalHistory = data.proposalHistory;
     if (nextProposedComp && nextProposedComp !== prevProposedComp) {
       const codeMatch = nextProposedComp.match(/#?([A-Za-z]?\d{2,5})/);
       const normProp = normalizeKyujinCompanyName(nextProposedComp).toLowerCase();
@@ -10418,6 +10436,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       memo: fallbackNote,
       channel: nextChannelValue,
       channelManuallyEdited: channelChangedByUser ? true : data.channelManuallyEdited,
+      registeredDate: isNew
+        ? data.registeredDate || getJstTodayYmd()
+        : data.registeredDate || prevPerson?.registeredDate,
+      firstContactDate: isNew
+        ? data.firstContactDate || data.lastContactDate || getJstTodayYmd()
+        : data.firstContactDate || prevPerson?.firstContactDate,
       _isSchool: isSchoolTarget,
       updatedAt: new Date().toISOString(),
     };
@@ -14028,7 +14052,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               progressStatus: '新規相談',
                               proposedCompany: '',
                               mendanDate: '',
-                              lastContactDate: new Date().toISOString().slice(0, 10),
+                              lastContactDate: getJstTodayYmd(),
+                              registeredDate: getJstTodayYmd(),
+                              firstContactDate: getJstTodayYmd(),
                               negotiationLog: '',
                               memo: '',
                             },
@@ -24249,8 +24275,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </h3>
                 <p className="text-[11px] text-[#64748B]">
                   {uiLang === 'jp'
-                    ? '日付行から開始し、9:00〜18:00およびその他実績を日本語のみで自動集計します。コピー前に自由編集も可能です。'
-                    : 'Tự động tổng hợp dữ liệu theo ngày bằng 100% tiếng Nhật chuẩn business (bắt đầu từ ngày tháng, tự lọc sạch tiếng Việt).'}
+                    ? '日付行から開始し、9:00〜18:00および■日報の項目（＜必ず記入＞）を日本語のみで自動集計します。コピー前に自由編集も可能です。'
+                    : 'Tự động tổng hợp dữ liệu theo ngày bằng 100% tiếng Nhật chuẩn mẫu（9:00〜18:00 & ■日報の項目）, có thể sửa trực tiếp trước khi copy.'}
                 </p>
               </div>
               <button
