@@ -124,6 +124,7 @@ export const KPI_NAITEI_ACCEPTED_STATUSES = [
   '内定承諾',
   '入社手続き中',
   '入社済み',
+  '入社済み（他部署引継ぎ完了）',
 ];
 
 export function getDefaultTargetForMonth(ym: string): number {
@@ -175,7 +176,7 @@ export function resolveCandidateNaiteiAcceptedDate(
   }
 
   const combinedText = `${candidate.memo || ''}\n${candidate.negotiationLog || ''}`;
-  const memoMatch = combinedText.match(/\[(\d{4}-\d{2}-\d{2})\s*(?:内定承諾|入社手続き中|入社済み)\]/);
+  const memoMatch = combinedText.match(/\[(\d{4}-\d{2}-\d{2})\s*(?:内定承諾|入社手続き中|入社済み(?:（他部署引継ぎ完了）)?)\]/);
   if (memoMatch) {
     const memoYmd = normalizeFlexibleDateToYmd(memoMatch[1]);
     if (memoYmd) {

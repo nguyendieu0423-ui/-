@@ -42,7 +42,13 @@ export type ReplyQueueStatus = 'replied' | 'unsent' | 'waiting_reply';
 
 export type CandidateViewMode = 'list' | 'card';
 
-export type ProposedGroupFilter = 'in_progress' | 'naitei' | 'failed' | 'jitai' | 'all';
+export type ProposedGroupFilter =
+  | 'in_progress'
+  | 'naitei'
+  | 'joined_handover'
+  | 'failed'
+  | 'jitai'
+  | 'all';
 
 export type JitaiSubFilter =
   | 'all'
@@ -119,6 +125,9 @@ export interface Candidate {
   naiteiAcceptedDate?: string; // YYYY-MM-DD (内定応諾日)
   replyPersonalityInsight?: CandidateReplyInsight;
   movedToWeeklyFollowupId?: string;
+  supportManagementType?: 'self_managed' | 'external_handover';
+  handoverDate?: string;
+  handoverTargetNote?: string;
   lifecycleTimeline?: LifecycleTimelineEvent[];
   contactChannelType?: ContactChannelType;
   proxyContactName?: string;
@@ -543,7 +552,8 @@ export type WeeklyFollowupReaction =
   | 'needs_followup'
   | 'needs_interview'
   | 'resigning_excluded'
-  | 'self_support_switched';
+  | 'self_support_switched'
+  | 'external_handover_excluded';
 
 export type WeeklyFollowupContactState =
   | 'not_contacted'
@@ -638,6 +648,9 @@ export interface WeeklyFollowupRecord {
   supportEndRecipientName?: string; // 引き継ぎ先（受入企業担当者名）
   supportEndHandoverNote?: string;
   supportEndHandoverCompleted?: boolean;
+  supportManagementType?: 'self_managed' | 'external_handover';
+  handedOverAt?: string;
+  handoverTargetNote?: string;
   replyPersonalityInsight?: CandidateReplyInsight;
   weeklyFollowupSkippedReason?: string;
   weeklyExemptUntil?: string;

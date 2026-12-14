@@ -146,6 +146,7 @@ interface WeeklyFollowupTabProps {
     options?: WeeklyTransferToResignationOptions
   ) => void;
   onTransferToContractChange?: (record: WeeklyFollowupRecord) => void;
+  onHandoverToExternalStaff?: (record: WeeklyFollowupRecord, note?: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -249,6 +250,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   onOpenCandidateProfile,
   onTransferToResignation,
   onTransferToContractChange,
+  onHandoverToExternalStaff,
   onNotify,
 }) => {
   const isJp = lang === 'jp';
@@ -306,6 +308,10 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
   const [mendanFilter, setMendanFilter] = useState<'all' | 'due_soon'>('all');
   const [viewMode, setViewMode] = useState<WeeklyViewMode>('list');
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
+  const [externalHandoverModal, setExternalHandoverModal] = useState<{
+    record: WeeklyFollowupRecord;
+    note: string;
+  } | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   // Per-card message composer, reply draft, mendan draft, and history toggle state
@@ -489,7 +495,15 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       henko: 0,
       company_change: 0,
     };
+    let activeMonitorTotal = 0;
     for (const r of normalizedRecords) {
+      if (
+        r.reactionStatus === 'external_handover_excluded' ||
+        r.supportManagementType === 'external_handover'
+      ) {
+        continue;
+      }
+      activeMonitorTotal += 1;
       byWeekday[r.weekdaySchedule] = (byWeekday[r.weekdaySchedule] || 0) + 1;
       const st = computeWeeklyFollowupScheduleStatus(r, todayYmd);
       if (st.kind === 'not_contacted') notContacted += 1;
@@ -518,7 +532,7 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
       }
     }
     return {
-      total: normalizedRecords.length,
+      total: activeMonitorTotal,
       notContacted,
       waitingReply,
       replyConfirmed,
@@ -543,6 +557,12 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
     });
 
     const filtered = withStatus.filter(({ record, schedule, visaInfo, mendanInfo }) => {
+      if (
+        record.reactionStatus === 'external_handover_excluded' ||
+        record.supportManagementType === 'external_handover'
+      ) {
+        return false;
+      }
       if (weekdayFilter !== 'all' && record.weekdaySchedule !== weekdayFilter) return false;
       if (statusFilter !== 'all' && schedule.kind !== statusFilter) return false;
       if (procedureFilter !== 'all') {
@@ -2165,6 +2185,11 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       >
                         {isJp ? procMeta.labelJa : procMeta.labelVi}
                       </span>
+                      {!isExcludedOrSelfSupport && (
+                        <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 whitespace-nowrap shrink-0 [word-break:keep-all] [overflow-wrap:break-word]">
+                          {isJp ? '🏢 支援区分：自社管理' : '🏢 Hỗ trợ: Tự quản lý'}
+                        </span>
+                      )}
                       {isExcludedOrSelfSupport ? (
                         <span
                           className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums [word-break:keep-all] [overflow-wrap:break-word] ${scheduleBadgeClass}`}
@@ -2619,6 +2644,29 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                       >
                         <FileCheck2 className="h-3.5 w-3.5" />
                         {isJp ? '契約変更あり (3-1-1)' : 'Thay đổi HĐ (3-1-1)'}
+                      </button>
+                    )}
+
+                    {onHandoverToExternalStaff && (
+                      <button
+                        type="button"
+                        disabled={record.reactionStatus === 'resigning_excluded'}
+                        onClick={() =>
+                          setExternalHandoverModal({
+                            record,
+                            note: record.handoverTargetNote || '',
+                          })
+                        }
+                        title={
+                          isJp
+                            ? '他担当・他部署へ引継ぎ、週次フォロー及び定期面談の管理対象外にします（レポートの入社実績は維持）'
+                            : 'Bàn giao sang nhân sự / bộ phận khác để ngừng nhắc định kỳ trong DS đang shien (vẫn giữ thành tích nhập cty trong Báo cáo)'
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900 disabled:opacity-50 whitespace-nowrap shrink-0 [word-break:keep-all] cursor-pointer"
+                      >
+                        {isJp
+                          ? '🔄 他担当へ引継ぎ（管理対象外にする）'
+                          : '🔄 Bàn giao người khác (Ngừng theo dõi)'}
                       </button>
                     )}
 
@@ -3719,17 +3767,39 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="max-w-[200px] truncate text-[11px] text-[#475569]">
+                              <span className="max-w-[170px] truncate text-[11px] text-[#475569]">
                                 {latestReplyText || '—'}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => setDetailRecordId(record.id)}
-                                className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                <Eye className="h-3 w-3 text-emerald-600" />
-                                {isJp ? '詳細・メッセージ' : 'Chi tiết & Tin nhắn'}
-                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {onHandoverToExternalStaff &&
+                                  record.reactionStatus !== 'resigning_excluded' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExternalHandoverModal({
+                                          record,
+                                          note: record.handoverTargetNote || '',
+                                        })
+                                      }
+                                      title={
+                                        isJp
+                                          ? '他担当へ引継ぎ（管理対象外にする）'
+                                          : 'Bàn giao người khác (Ngừng theo dõi)'
+                                      }
+                                      className="rounded border border-slate-300 bg-slate-50 px-1.5 py-1 text-[10px] font-semibold text-slate-700 hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900 whitespace-nowrap shrink-0 cursor-pointer"
+                                    >
+                                      {isJp ? '🔄 他担当引継ぎ' : '🔄 Bàn giao'}
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailRecordId(record.id)}
+                                  className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <Eye className="h-3 w-3 text-emerald-600" />
+                                  {isJp ? '詳細・メッセージ' : 'Chi tiết & Tin nhắn'}
+                                </button>
+                              </div>
                             </div>
                           </td>
                         </tr>
@@ -5117,6 +5187,66 @@ export const WeeklyFollowupTab: React.FC<WeeklyFollowupTabProps> = ({
           }}
           onNotify={(msg) => onNotify(msg, 'success')}
         />
+      )}
+
+      {/* EXTERNAL HANDOVER CONFIRM MODAL */}
+      {externalHandoverModal && onHandoverToExternalStaff && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-xl">
+            <h3 className="text-base font-bold text-[#0F172A]">
+              {isJp
+                ? '🔄 他担当へ引継ぎ（管理対象外にする）'
+                : '🔄 Bàn giao cho người khác (Ngừng theo dõi định kỳ)'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">
+              {isJp
+                ? `「${externalHandoverModal.record.fullName}」さんを他担当・他部署へ引き継ぎ、支援中一覧の定期連絡・面談リマインド対象から外します。（推薦済みの「入社完了（引継ぎ済）」及びレポートの入社実績にはそのまま残ります）`
+                : `Bàn giao "${externalHandoverModal.record.fullName}" sang nhân sự/bộ phận khác và đưa khỏi danh sách nhắc lịch định kỳ của tab Đang shien (vẫn giữ nguyên trong Báo cáo nhập công ty & ngăn Đã nhập cty - Bàn giao).`}
+            </p>
+            <div className="mt-3">
+              <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                {isJp ? '引継ぎ先担当者・部署メモ（任意）' : 'Ghi chú người/bộ phận tiếp nhận (tùy chọn)'}
+              </label>
+              <input
+                type="text"
+                value={externalHandoverModal.note}
+                onChange={(e) =>
+                  setExternalHandoverModal({
+                    ...externalHandoverModal,
+                    note: e.target.value,
+                  })
+                }
+                placeholder={isJp ? '例：支援部・佐藤担当へ引継ぎ' : 'VD: Bàn giao cho bộ phận Shien khác'}
+                className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+              />
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExternalHandoverModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
+              >
+                {isJp ? 'キャンセル' : 'Hủy'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onHandoverToExternalStaff(
+                    externalHandoverModal.record,
+                    externalHandoverModal.note
+                  );
+                  if (detailRecordId === externalHandoverModal.record.id) {
+                    setDetailRecordId(null);
+                  }
+                  setExternalHandoverModal(null);
+                }}
+                className="rounded-md bg-amber-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-amber-700 cursor-pointer"
+              >
+                {isJp ? '✅ 引継ぎ完了・管理対象外にする' : '✅ Xác nhận bàn giao'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

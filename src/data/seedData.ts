@@ -127,6 +127,7 @@ export const PROGRESS_STATUSES = [
   '内定承諾',
   '入社手続き中',
   '入社済み',
+  '入社済み（他部署引継ぎ完了）',
   '辞退（別案件希望・継続）',
   '保留・連絡待ち',
   '保留・連絡待ち（資格取得後再開）',
@@ -154,6 +155,7 @@ export const DEFAULT_HIDDEN_CANDIDATE_STATUSES = new Set<string>([
   '内定承諾',
   '入社手続き中',
   '入社済み',
+  '入社済み（他部署引継ぎ完了）',
   '辞退・終了',
   '内定辞退',
   '選考中辞退',
@@ -172,6 +174,7 @@ export const PAUSED_NO_ALERT_STATUSES = new Set<string>([
   '内定辞退',
   '選考中辞退',
   '入社済み',
+  '入社済み（他部署引継ぎ完了）',
 ]);
 
 export const PROPOSED_IN_PROGRESS_STATUSES = [
@@ -188,6 +191,10 @@ export const PROPOSED_NAITEI_STATUSES = [
   '内定承諾',
   '入社手続き中',
   '入社済み',
+];
+
+export const PROPOSED_JOINED_HANDOVER_STATUSES = [
+  '入社済み（他部署引継ぎ完了）',
 ];
 
 export const PROPOSED_FAILED_STATUSES = [

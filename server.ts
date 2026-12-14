@@ -505,18 +505,20 @@ QUY TẮC BÓC TÁCH BẮT BUỘC (TUÂN THỦ TUYỆT ĐỐI):
    - **ỨNG VIÊN** là người hỏi tìm việc, hỏi lương/ca làm/điều kiện đơn tuyển dụng, gửi ảnh bài đăng, chia sẻ visa, hạn thẻ, tiếng Nhật, kinh nghiệm.
    - **NGƯỜI TƯ VẤN / NHÂN VIÊN** là người chào hỏi tư vấn, giới thiệu công ty, hẹn lịch Mendan. Tuyệt đối không lấy tên/SĐT của nhân viên tư vấn gán cho ứng viên.
 3. QUY TẮC CHI TIẾT TỪNG TRƯỜNG:
-   - **fullName** (氏名 / Họ tên khai sinh): CHỈ điền nếu trong ảnh có giấy tờ tùy thân (Thẻ ngoại kiều / Zairyu Card, Sơ yếu lý lịch / CV) ghi rõ họ tên khai sinh hoặc ứng viên tự khai rõ họ tên thật. **Nếu chỉ là ảnh chụp đoạn chat Messenger, BẮT BUỘC để trống \`""\`**.
-   - **fbName** (FBアカウント名 / Tên nick FB hoặc LINE): Lấy chính xác tên hiển thị ở thanh tiêu đề trên cùng của khung chat Messenger/LINE (ví dụ: \`"Dương Như"\`, \`"Nguyễn Lyly"\`). **TUYỆT ĐỐI KHÔNG** copy đường dẫn URL (\`https://...\`, \`facebook.com/...\`) vào trường \`fbName\` (URL phải đưa vào \`fbProfileUrl\`).
+   - **fullName** (氏名 / Họ tên khai sinh): Trích xuất chính xác nếu trong ảnh/văn bản có ghi tên thật (Thẻ ngoại kiều / Zairyu Card, Sơ yếu lý lịch / CV, Kintone, hoặc văn bản/tin nhắn có mục \`氏名\`/\`本名\`/\`Họ tên\`/tự xưng tên). **Chỉ để trống \`""\` nếu là ảnh chụp Messenger thuần túy hoàn toàn không có họ tên thật**.
+   - **fbName** (FBアカウント名 / Tên nick FB hoặc LINE): Lấy tên nick Facebook/Messenger/LINE hiển thị hoặc được ghi trong dữ liệu (ví dụ: \`"Dương Như"\`, \`"Nguyễn Lyly"\`). **TUYỆT ĐỐI KHÔNG** copy đường dẫn URL (\`https://...\`, \`facebook.com/...\`) vào trường \`fbName\` (URL phải đưa vào \`fbProfileUrl\`).
+   - **fbProfileUrl** (Facebook / Messenger リンク): Trích xuất URL Facebook/Messenger (\`https://facebook.com/...\`, \`https://m.me/...\`, \`https://www.facebook.com/...\`) nếu có trong văn bản hoặc ảnh.
    - **nationality** (国籍): Tự nhận diện quốc tịch theo tên người nhắn, ngôn ngữ chat hoặc thông tin trên thẻ ngoại kiều và chuẩn hóa về tiếng Nhật SẠCH, KHÔNG kèm chú thích ngoặc đơn: \`ベトナム\`, \`インドネシア\`, \`ミャンマー\`, \`ネパール\`, \`フィリピン\`, \`カンボジア\`, \`中国\`...
-   - **japaneseLevel** (日本語レベル): Chỉ điền trình độ thực tế của ứng viên (\`N1\`, \`N2\`, \`N3\`, \`N4\`, \`N5\`, \`JFT\`, \`初級\`, \`日常会話\`) nếu ứng viên tự khai (vd: "em có N4"). **QUAN TRỌNG**: Nếu \`N3\` / \`N4\` chỉ xuất hiện trong ảnh bài đăng tuyển dụng / tin tuyển dụng mà ứng viên đang hỏi thăm (vd: yêu cầu đơn là N3/N4) chứ chưa rõ trình độ của ứng viên, BẮT BUỘC giữ nguyên là \`"要確認"\`. Nếu nói "có N4 và sắp thi N3" -> chỉ điền \`"N4"\`, ghi chú "Sắp tới thi N3" vào \`japanExperience\`.
-   - **desiredField** (希望分野): Tự nhận diện ngành nghề chuẩn tiếng Nhật từ nội dung chat hoặc ảnh bài đăng tuyển dụng ứng viên gửi kèm (ví dụ: thấy "nhà hàng / quán ăn / bếp / phục vụ bàn" -> \`外食業\`; các ngành chuẩn khác: \`介護\`, \`飲食料品製造業\`, \`ビルクリーニング\`, \`宿泊\`, \`自動車運送業\`, \`建設\`, \`自動車整備\`, \`農業\`, \`素形材・産業機械・電気電子情報関連製造業\`, \`コンビニ・小売（アルバイト）\`).
-   - **desiredArea** (希望勤務エリア): Tự nhận diện khu vực làm việc chuẩn tiếng Nhật từ lời nhắn hoặc bài đăng ứng viên hỏi (ví dụ: thấy \`都内\` -> điền \`東京都\`; thấy \`関東\` -> điền \`関東エリア\`; thấy \`大阪\` -> điền \`大阪府\`; nhiều tỉnh nối bằng \`・\`).
-   - **visaType** & **visaExpiry** (在留資格 / 在留期限): Trích xuất loại visa (\`特定技能1号\`, \`留学\`, \`技能実習\`, \`家族滞在\`, \`技術・人文知識・国際業務\`...) và hạn thẻ \`YYYY-MM-DD\` nếu có (chú ý giải mã "dhs" -> \`留学（Du học sinh）\`).
-   - **certifications** (合格済み試験・資格): Trích xuất bằng tay nghề Tokutei, JFT, bằng lái xe, sơ cấp cứu Kaigo... nếu có; không có thì \`""\`.
+   - **japaneseLevel** (日本語レベル): Chỉ điền trình độ thực tế của ứng viên (\`N1\`, \`N2\`, \`N3\`, \`N4\`, \`N5\`, \`JFT\`, \`初級\`, \`日常会話\`) nếu ứng viên tự khai hoặc hồ sơ ghi rõ (vd: "em có N4", "日本語レベル: N3"). **QUAN TRỌNG**: Nếu \`N3\` / \`N4\` chỉ xuất hiện trong ảnh bài đăng tuyển dụng / tin tuyển dụng mà ứng viên đang hỏi thăm chứ chưa rõ trình độ của ứng viên, để trống \`""\`. Nếu nói "có N4 và sắp thi N3" -> chỉ điền \`"N4"\`, ghi chú "Sắp tới thi N3" vào \`japanExperience\`.
+   - **desiredField** (希望分野): Tự nhận diện ngành nghề chuẩn tiếng Nhật từ nội dung chat hoặc ảnh/văn bản (ví dụ: thấy "nhà hàng / quán ăn / bếp / phục vụ bàn" -> \`外食業\`; các ngành chuẩn khác: \`介護\`, \`飲食料品製造業\`, \`ビルクリーニング\`, \`宿泊\`, \`自動車運送業\`, \`建設\`, \`自動車整備\`, \`農業\`, \`素形材・産業機械・電気電子情報関連製造業\`, \`コンビニ・小売（アルバイト）\`, \`技術・人文知識・国際業務（通訳・事務・管理等）\`).
+   - **desiredArea** (希望勤務エリア): Tự nhận diện khu vực làm việc chuẩn tiếng Nhật từ lời nhắn hoặc hồ sơ (ví dụ: thấy \`都内\` -> điền \`東京都\`; thấy \`関東\` -> điền \`関東エリア\`; thấy \`大阪\` -> điền \`大阪府\`; nhiều tỉnh nối bằng \`・\`).
+   - **visaType** & **visaExpiry** (在留資格 / 在留期限): Trích xuất loại visa (\`特定技能1号\`, \`特定技能2号\`, \`技術・人文知識・国際業務（技人国）\`, \`介護（介護福祉士）\`, \`技能実習\`, \`留学\`, \`特定活動\`, \`家族滞在\`, \`永住者・定住者・配偶者\`) và hạn thẻ \`YYYY-MM-DD\` nếu có (chú ý giải mã "dhs" -> \`留学\`).
+   - **certifications** (合格済み試験・資格): Trích xuất bằng tay nghề Tokutei, JFT, 介護福祉士, 初任者研修, bằng lái xe... nếu có; không có thì \`""\`.
+   - **phone** (電話番号 / LINE): Trích xuất số điện thoại hoặc LINE ID (hoặc cả hai, vd: \`080-1234-5678 / LINE: abc\`).
    - **goal** (Nhu cầu & Mục tiêu chuyển đổi): Tóm tắt ngắn gọn bằng tiếng Việt mục đích của ứng viên (bao gồm cả hình thức làm việc như Baito / Làm thêm hay Tokutei, mức lương/điều kiện của đơn mà ứng viên đang hỏi).
    - **rawLog** (Nhật ký & Tình trạng trao đổi nguyên văn): **BẮT BUỘC** trích xuất TOÀN BỘ chữ có trong ảnh (bao gồm CẢ nội dung văn bản trong ảnh bài đăng tuyển dụng mà ứng viên gửi kèm lẫn toàn bộ tin nhắn hội thoại kèm mốc giờ), giữ nguyên từng dòng không cắt bớt.
 4. CÁC TRƯỜNG BỔ SUNG (điền nếu có thực tế trong ảnh/chat; nếu không có thì trả về \`""\`, TUYỆT ĐỐI KHÔNG điền chuỗi giữ chỗ kiểu \`"(Chưa có...)"\`, \`"Chưa rõ"\`, \`"未定"\`, \`"なし"\`, và KHÔNG tự suy đoán \`mendanDate\` / \`interviewDate\` / ngành \`宿泊\` hay ngày tháng không được nhắc tới):
-   - \`kintoneId\` (mã dạng \`ENT-001119\` nếu có), \`ptPartnerName\` (tên đối tác PT nếu nguồn PT), \`fbProfileUrl\`, \`channel\` (\`"personal"\` FB cá nhân mặc định, \`"company"\` Fanpage công ty, \`"school"\` Trường Nhật ngữ / DHS, \`"line"\` nếu nguồn là LINE, \`"pt"\` nếu nguồn là PT / đối tác giới thiệu, \`"other"\` nếu nguồn khác / giới thiệu trực tiếp), \`age\`, \`birthDate\` (\`YYYY-MM-DD\`), \`phone\`, \`email\`, \`address\`, \`startDate\` (năm hiện tại 2026 -> "tháng X năm sau" là 2027), \`graduationDate\`, \`japanExperience\`, \`salaryExpectation\`, \`progressStatus\` (mặc định \`"新規相談"\`), \`proposedCompany\`, \`mendanDate\`, \`interviewDate\`.`;
+   - \`kintoneId\` (mã dạng \`ENT-001119\` nếu có), \`ptPartnerName\` (tên đối tác PT nếu nguồn PT), \`fbProfileUrl\`, \`channel\` (\`"personal"\` FB cá nhân, \`"company"\` FB会社公式 / Fanpage công ty, \`"school"\` Trường Nhật ngữ, \`"line"\` LINE, \`"pt"\` PT提携 / đối tác giới thiệu, \`"other"\` nguồn khác, hoặc \`""\` nếu không rõ nguồn), \`age\`, \`birthDate\` (\`YYYY-MM-DD\`), \`phone\`, \`email\`, \`address\`, \`startDate\` (năm hiện tại 2026 -> "tháng X năm sau" là 2027), \`graduationDate\`, \`japanExperience\`, \`salaryExpectation\`, \`progressStatus\` (mặc định \`"新規相談"\`), \`proposedCompany\`, \`mendanDate\`, \`interviewDate\`.`;
 
 async function startServer() {
   const app = express();
@@ -974,23 +976,26 @@ async function startServer() {
       const rawChan = pickStr(raw.channel).toLowerCase();
       const rawLogAll = pickStr(raw.rawLog, raw.negotiationLog);
       const rawNameJoined = pickStr(raw.fullName, raw.name);
+      const cleanUrlVal = cleanOptionalField(pickStr(raw.fbProfileUrl, raw.fbUrl));
+      const cleanFbNameVal = cleanFbName(raw.fbName);
       const hasPtHint =
         rawChan === 'pt' ||
+        /pt提携|ptパートナー|pt経由|パートナー紹介|pt紹介/i.test(rawChan) ||
         Boolean(cleanOptionalField(raw.ptPartnerName)) ||
         /[（(]\s*PT\s*[）)]|(?:^|\s)PT$/i.test(rawNameJoined) ||
         /(?:PT提携|パートナー紹介|PT紹介)/i.test(rawLogAll);
-      const normalizedChannel =
-        hasPtHint
-          ? 'pt'
-          : rawChan === 'company' ||
-            rawChan === 'school' ||
-            rawChan === 'line' ||
-            rawChan === 'other' ||
-            rawChan === 'personal'
-          ? rawChan
-          : /line/i.test(rawLogAll)
-          ? 'line'
-          : 'personal';
+      const normalizedChannel = (() => {
+        if (hasPtHint) return 'pt';
+        if (/company|会社公式|fanpage|page\s*công\s*ty|fb\s*công\s*ty|公式/i.test(rawChan)) return 'company';
+        if (/school|学校|専門/i.test(rawChan)) return 'school';
+        if (/^line$|ライン/i.test(rawChan)) return 'line';
+        if (/other|その他|直接紹介|zalo|tiktok/i.test(rawChan)) return 'other';
+        if (/personal|個人|cá\s*nhân/i.test(rawChan)) return 'personal';
+        if (/fanpage|page\s*công\s*ty|fb\s*công\s*ty|会社公式|fb会社/i.test(rawLogAll)) return 'company';
+        if (/(?:\bline\b|ライン)/i.test(rawLogAll) && !cleanUrlVal) return 'line';
+        if (cleanUrlVal || cleanFbNameVal || /facebook|messenger|fb個人/i.test(rawLogAll)) return 'personal';
+        return '';
+      })();
 
       const kintoneMatch =
         cleanOptionalField(raw.kintoneId).match(/\b(ENT-\d{3,10})\b/i)?.[1]?.toUpperCase() ||
@@ -1006,19 +1011,22 @@ async function startServer() {
         .replace(/都内/g, '東京都')
         .replace(/^関東$/g, '関東エリア');
 
+      const rawJlptClean = cleanOptionalField(pickStr(raw.japaneseLevel, raw.jlpt));
+      const resolvedJlptVal = rawJlptClean && rawJlptClean !== '要確認' ? rawJlptClean : '';
+
       const candidate: Record<string, unknown> = {
         ...raw,
         name: cleanedDisplayName,
         fullName: cleanedDisplayName,
         kintoneId: kintoneMatch,
         ptPartnerName: cleanOptionalField(raw.ptPartnerName),
-        fbName: cleanFbName(raw.fbName),
-        fbProfileUrl: cleanOptionalField(pickStr(raw.fbProfileUrl, raw.fbUrl)),
-        fbUrl: cleanOptionalField(pickStr(raw.fbProfileUrl, raw.fbUrl)),
+        fbName: cleanFbNameVal,
+        fbProfileUrl: cleanUrlVal,
+        fbUrl: cleanUrlVal,
         channel: normalizedChannel,
         nationality: cleanNat(raw.nationality),
-        jlpt: cleanOptionalField(pickStr(raw.japaneseLevel, raw.jlpt)) || '要確認',
-        japaneseLevel: cleanOptionalField(pickStr(raw.japaneseLevel, raw.jlpt)) || '要確認',
+        jlpt: resolvedJlptVal,
+        japaneseLevel: resolvedJlptVal,
         desiredIndustry: normalizeIndustryStr(pickStr(raw.desiredField, raw.desiredIndustry)),
         desiredField: normalizeIndustryStr(pickStr(raw.desiredField, raw.desiredIndustry)),
         desiredArea: resolvedArea,

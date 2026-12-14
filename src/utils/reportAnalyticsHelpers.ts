@@ -623,7 +623,14 @@ export function evaluateCompanyTurnoverRanking(params: {
   }
 
   for (const c of candidates) {
-    if (!['内定承諾', '入社手続き中', '入社済み'].includes(String(c.progressStatus || '').trim())) {
+    if (
+      ![
+        '内定承諾',
+        '入社手続き中',
+        '入社済み',
+        '入社済み（他部署引継ぎ完了）',
+      ].includes(String(c.progressStatus || '').trim())
+    ) {
       continue;
     }
     const bucket = ensureBucket(c.naiteiCompany || c.proposedCompany);
@@ -1598,7 +1605,13 @@ export function evaluateMultiMetricPeriodReport(params: {
       bumpMonth(ivYmd, 'interviewCount');
     }
 
-    const isNaiteiSt = ['内定', '内定承諾', '入社手続き中', '入社済み'].includes(st);
+    const isNaiteiSt = [
+      '内定',
+      '内定承諾',
+      '入社手続き中',
+      '入社済み',
+      '入社済み（他部署引継ぎ完了）',
+    ].includes(st);
     const naiteiYmd =
       normalizeFlexibleDateToYmd(c.naiteiAcceptedDate) ||
       (isNaiteiSt
@@ -1609,7 +1622,7 @@ export function evaluateMultiMetricPeriodReport(params: {
       bumpMonth(naiteiYmd, 'naiteiCount');
     }
 
-    if (st === '入社済み' || st === '入社手続き中') {
+    if (st === '入社済み' || st === '入社手続き中' || st === '入社済み（他部署引継ぎ完了）') {
       const joinYmd =
         normalizeFlexibleDateToYmd(c.expectedJoinDate) || naiteiYmd || regYmd;
       if (isYmdInPeriod(joinYmd, range)) {

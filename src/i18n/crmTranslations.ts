@@ -376,6 +376,7 @@ export const CRM_I18N = {
     proposedGroups: {
       inProgress: 'Đang xử lý',
       naitei: 'Đã có Naitei',
+      joinedHandover: 'Đã nhập cty (Bàn giao)',
       failed: 'Trượt (Chờ đơn khác)',
       jitai: 'Jitai / Kết thúc',
       all: 'Tất cả',
@@ -784,6 +785,7 @@ export const CRM_I18N = {
     proposedGroups: {
       inProgress: '進行中',
       naitei: '内定・入社準備',
+      joinedHandover: '入社完了（引継ぎ済）',
       failed: '不合格 (他案件可)',
       jitai: '辞退・他社決定',
       all: 'すべて',

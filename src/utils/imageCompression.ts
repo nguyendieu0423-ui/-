@@ -100,20 +100,24 @@ export const compressImageFileToBase64 = async (
   }
 };
 
+const IMAGE_FILE_EXT_RX = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
 export const extractFirstImageFromClipboard = (
   clipboardData: DataTransfer | null | undefined
 ): File | null => {
   if (!clipboardData) return null;
   const items = Array.from(clipboardData.items || []);
   for (const item of items) {
-    if (item.type && item.type.startsWith('image/')) {
+    if (item.kind === 'file' || (item.type && item.type.startsWith('image/'))) {
       const f = item.getAsFile();
-      if (f) return f;
+      if (f && (f.type.startsWith('image/') || IMAGE_FILE_EXT_RX.test(f.name || ''))) {
+        return f;
+      }
     }
   }
   const files = Array.from(clipboardData.files || []);
   for (const f of files) {
-    if (f.type && f.type.startsWith('image/')) {
+    if ((f.type && f.type.startsWith('image/')) || IMAGE_FILE_EXT_RX.test(f.name || '')) {
       return f;
     }
   }

@@ -82,6 +82,12 @@ export const WEEKLY_REACTION_META: Record<
     badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
     icon: '🏢',
   },
+  external_handover_excluded: {
+    labelJa: '🔄 他担当引継ぎ（管理対象外）',
+    labelVi: '🔄 Đã bàn giao người khác (Ngoài DS theo dõi)',
+    badgeClass: 'bg-slate-100 text-slate-600 border-slate-300',
+    icon: '🔄',
+  },
 };
 
 export const WEEKLY_VISA_STAGE_OPTIONS: WeeklyVisaRenewalStage[] = [
@@ -587,6 +593,22 @@ export function computeWeeklyFollowupScheduleStatus(
     };
   }
 
+  if (
+    record.reactionStatus === 'external_handover_excluded' ||
+    record.supportManagementType === 'external_handover'
+  ) {
+    return {
+      kind: 'excluded',
+      isUrgent: false,
+      daysUntilNext: null,
+      overdueDays: 0,
+      sortPriority: 5,
+      badgeJa: '🔄 他担当引継ぎ（管理対象外）',
+      badgeVi: '🔄 Đã bàn giao (Ngoài DS theo dõi)',
+      tone: 'slate',
+    };
+  }
+
   if (record.reactionStatus === 'resigning_excluded') {
     return {
       kind: 'excluded',
@@ -880,7 +902,7 @@ export interface WeeklyMendanScheduleAssessment {
 export function assessWeeklyMendanSchedule(
   record: Pick<
     WeeklyFollowupRecord,
-    'lastMendanDate' | 'nextMendanDate' | 'joinDate' | 'reactionStatus'
+    'lastMendanDate' | 'nextMendanDate' | 'joinDate' | 'reactionStatus' | 'supportManagementType'
   >,
   todayYmd = getJstTodayYmd()
 ): WeeklyMendanScheduleAssessment {
@@ -895,7 +917,9 @@ export function assessWeeklyMendanSchedule(
   if (
     !nextYmd ||
     record.reactionStatus === 'resigning_excluded' ||
-    record.reactionStatus === 'self_support_switched'
+    record.reactionStatus === 'self_support_switched' ||
+    record.reactionStatus === 'external_handover_excluded' ||
+    record.supportManagementType === 'external_handover'
   ) {
     return {
       hasCompletedMendan: Boolean(lastYmd),
@@ -987,7 +1011,8 @@ export function isWeeklyRecentMendanExempt(
 ): boolean {
   if (
     record.reactionStatus === 'resigning_excluded' ||
-    record.reactionStatus === 'self_support_switched'
+    record.reactionStatus === 'self_support_switched' ||
+    record.reactionStatus === 'external_handover_excluded'
   ) {
     return false;
   }
@@ -1043,7 +1068,8 @@ export function recordPeriodicMendanCompleted(
     replyConfirmedAt: `${cleanDate} (面談済)`,
     reactionStatus:
       record.reactionStatus === 'resigning_excluded' ||
-      record.reactionStatus === 'self_support_switched'
+      record.reactionStatus === 'self_support_switched' ||
+      record.reactionStatus === 'external_handover_excluded'
         ? 'good'
         : record.reactionStatus,
     replySummary: `✅ ${skipReasonText}`,
@@ -1167,7 +1193,8 @@ export function updatePeriodicLastMendanDate(
             replyConfirmedAt: `${latestDate} (面談済)`,
             reactionStatus:
               record.reactionStatus === 'resigning_excluded' ||
-              record.reactionStatus === 'self_support_switched'
+              record.reactionStatus === 'self_support_switched' ||
+              record.reactionStatus === 'external_handover_excluded'
                 ? 'good'
                 : record.reactionStatus,
             replySummary: `✅ ${skipReasonText}`,
@@ -2738,7 +2765,12 @@ export function upsertCandidateIntoWeeklyFollowups(
       phone: cur.phone || candidate.phone || '',
       fbName: cur.fbName || candidate.fbName || '',
       address: cur.address || candidate.address || '',
-      reactionStatus: cur.reactionStatus === 'resigning_excluded' ? 'good' : cur.reactionStatus,
+      reactionStatus:
+        cur.reactionStatus === 'resigning_excluded' ||
+        cur.reactionStatus === 'external_handover_excluded'
+          ? 'good'
+          : cur.reactionStatus,
+      supportManagementType: 'self_managed',
       lifecycleTimeline: [...(cur.lifecycleTimeline || candidate.lifecycleTimeline || []), timelineEvent].slice(-20),
       updatedAt: new Date().toISOString(),
     });
@@ -2773,6 +2805,7 @@ export function upsertCandidateIntoWeeklyFollowups(
     contactState: 'not_contacted',
     topicIndex: 0,
     reactionStatus: 'good',
+    supportManagementType: 'self_managed',
     linkedCandidateId: candidate.id,
     lifecycleTimeline: [...(candidate.lifecycleTimeline || []), timelineEvent].slice(-20),
     memo: candidate.expectedJoinDate ? `入社予定: ${candidate.expectedJoinDate}` : '',
@@ -3066,7 +3099,9 @@ export function buildWeeklyFollowupSummaryText(
 
     if (
       r.reactionStatus !== 'resigning_excluded' &&
-      r.reactionStatus !== 'self_support_switched'
+      r.reactionStatus !== 'self_support_switched' &&
+      r.reactionStatus !== 'external_handover_excluded' &&
+      r.supportManagementType !== 'external_handover'
     ) {
       if (r.reactionStatus === 'needs_followup') {
         needsFollowupCount += 1;
