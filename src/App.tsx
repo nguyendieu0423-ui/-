@@ -1079,6 +1079,13 @@ export default function App() {
   const [kyujinBottleneckFilter, setKyujinBottleneckFilter] = useState<
     'all' | KyujinBottleneckKey
   >('all');
+  const [kyujinRankFilter, setKyujinRankFilter] = useState<'all' | 'SA' | 'B' | 'C'>('all');
+  const [kyujinViewMode, setKyujinViewMode] = useState<'cards' | 'table'>('cards');
+  const [kyujinTableSort, setKyujinTableSort] = useState<{
+    key: 'score' | 'company' | 'area' | 'fb';
+    dir: 'asc' | 'desc';
+  }>({ key: 'score', dir: 'asc' });
+  const [expandedBenchmarkSlotIds, setExpandedBenchmarkSlotIds] = useState<string[]>([]);
   const [kyujinDiagnosisModal, setKyujinDiagnosisModal] =
     useState<KyujinDiagnosisReport | null>(null);
   const [kyujinAggregateReportModal, setKyujinAggregateReportModal] = useState<{
@@ -1094,7 +1101,7 @@ export default function App() {
   const [editingKyujinField, setEditingKyujinField] = useState<{
     companyId: string;
     slotId: string;
-    field: 'shiftTime' | 'jobCode' | 'area';
+    field: 'shiftTime' | 'jobCode' | 'area' | 'overtimeHours' | 'holidays';
     value: string;
   } | null>(null);
   const salaryEditCommitLockRef = useRef<string | null>(null);
@@ -7759,6 +7766,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             const slotSet = kyujinBottleneckSummary.slotKeyMap[kyujinBottleneckFilter];
             if (!slotSet?.has(`${comp.id}::${sl.slotId}`)) return false;
           }
+          if (kyujinRankFilter !== 'all') {
+            const bm = evaluateKyujinMarketBenchmark(comp, sl);
+            if (kyujinRankFilter === 'SA' && bm.rank !== 'S' && bm.rank !== 'A') return false;
+            if (kyujinRankFilter === 'B' && bm.rank !== 'B') return false;
+            if (kyujinRankFilter === 'C' && bm.rank !== 'C') return false;
+          }
           if (kyujinBonusOnly && sl.bonus !== '賞与あり') return false;
 
           const slotInd = sl.industry || comp.industry || '';
@@ -7872,6 +7885,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     kyujinShiftTypeFilter,
     kyujinBottleneckFilter,
     kyujinBottleneckSummary,
+    kyujinRankFilter,
     kyujinFbFilter,
     kyujinFbRotation,
   ]);
@@ -8292,13 +8306,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
       });
       contextLabelJa = `選択中の求人 ${items.length}件`;
-    } else if (kyujinBottleneckFilter !== 'all') {
+    } else if (kyujinBottleneckFilter !== 'all' || kyujinRankFilter !== 'all') {
       filteredKyujinCompanies.forEach((company) => {
         (company.areaBreakdown || []).forEach((slot) => {
           items.push({ company, slot });
         });
       });
-      contextLabelJa = `${KYUJIN_BOTTLENECK_META[kyujinBottleneckFilter]?.labelJa || '絞り込み条件'} (${items.length}件)`;
+      const rankLbl =
+        kyujinRankFilter === 'SA'
+          ? '採用力 S/A'
+          : kyujinRankFilter === 'B'
+          ? '採用力 B'
+          : kyujinRankFilter === 'C'
+          ? '採用力 C'
+          : '';
+      const bnLbl =
+        kyujinBottleneckFilter !== 'all'
+          ? KYUJIN_BOTTLENECK_META[kyujinBottleneckFilter]?.labelJa || ''
+          : '';
+      const combinedLbl = [rankLbl, bnLbl].filter(Boolean).join(' × ') || '絞り込み条件';
+      contextLabelJa = `${combinedLbl} (${items.length}件)`;
     } else {
       filteredKyujinCompanies.forEach((company) => {
         (company.areaBreakdown || []).forEach((slot) => {
@@ -10779,7 +10806,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const handleSaveInlineKyujinField = (
     companyId: string,
     slotId: string,
-    field: 'shiftTime' | 'jobCode' | 'area',
+    field: 'shiftTime' | 'jobCode' | 'area' | 'overtimeHours' | 'holidays',
     rawValue: string
   ) => {
     setEditingKyujinField(null);
@@ -15344,13 +15371,41 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       )}
                     </div>
 
-                    <input
-                      type="text"
-                      value={kyujinSearch}
-                      onChange={(e) => setKyujinSearch(e.target.value)}
-                      placeholder={t.kyujin.searchPlaceholder}
-                      className="w-72 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#16A34A] focus:bg-white focus:outline-none"
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* View Mode Switcher: Compact Cards vs Management Table */}
+                      <div className="inline-flex items-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setKyujinViewMode('cards')}
+                          className={`rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                            kyujinViewMode === 'cards'
+                              ? 'bg-[#0F172A] text-white shadow-xs'
+                              : 'text-[#475569] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          📇 {uiLang === 'jp' ? 'コンパクトカード表示' : 'Thẻ gọn 4 hàng'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setKyujinViewMode('table')}
+                          className={`rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                            kyujinViewMode === 'table'
+                              ? 'bg-[#0F172A] text-white shadow-xs'
+                              : 'text-[#475569] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          📋 {uiLang === 'jp' ? '一覧管理テーブル表示' : 'Bảng quản lý ngang'}
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={kyujinSearch}
+                        onChange={(e) => setKyujinSearch(e.target.value)}
+                        placeholder={t.kyujin.searchPlaceholder}
+                        className="w-64 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#16A34A] focus:bg-white focus:outline-none"
+                      />
+                    </div>
                   </div>
 
                   {/* Screenshot Drag/Paste hint & progress bar */}
@@ -15569,6 +15624,61 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     </button>
                   </div>
 
+                  {/* Rank Filter + Market Bottleneck Quick Filter Bar */}
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[#E2E8F0] pt-2.5">
+                    <span className="text-[11px] font-bold text-[#0F172A]">
+                      🏆 {uiLang === 'jp' ? '採用力ランク:' : 'Hạng điểm:'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setKyujinRankFilter((prev) => (prev === 'SA' ? 'all' : 'SA'))
+                      }
+                      className={`rounded border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                        kyujinRankFilter === 'SA'
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      }`}
+                    >
+                      🔥 採用力 S/A（優先集客・{kyujinRankSummary.rankCounts.S + kyujinRankSummary.rankCounts.A}件）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setKyujinRankFilter((prev) => (prev === 'B' ? 'all' : 'B'))
+                      }
+                      className={`rounded border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                        kyujinRankFilter === 'B'
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      ⚖️ 採用力 B（標準・{kyujinRankSummary.rankCounts.B}件）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setKyujinRankFilter((prev) => (prev === 'C' ? 'all' : 'C'))
+                      }
+                      className={`rounded border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                        kyujinRankFilter === 'C'
+                          ? 'border-rose-600 bg-rose-600 text-white'
+                          : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                      }`}
+                    >
+                      ⚠️ 採用力 C（要改善・{kyujinRankSummary.rankCounts.C}件）
+                    </button>
+                    {kyujinRankFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setKyujinRankFilter('all')}
+                        className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                      >
+                        ✕ {uiLang === 'jp' ? 'ランク解除' : 'Bỏ lọc hạng'}
+                      </button>
+                    )}
+                  </div>
+
                   {/* Market Bottleneck Quick Filter Bar (採用難の理由自動集計) */}
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-[#E2E8F0] pt-2.5">
                     <span className="text-[11px] font-bold text-[#0F172A]">
@@ -15610,7 +15720,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </button>
                       );
                     })}
-                    {(selectedSlotIds.length > 0 || kyujinBottleneckFilter !== 'all') && (
+                    {(selectedSlotIds.length > 0 ||
+                      kyujinBottleneckFilter !== 'all' ||
+                      kyujinRankFilter !== 'all') && (
                       <button
                         type="button"
                         onClick={handleOpenBatchKyujinReportFromCurrentScope}
@@ -15705,6 +15817,422 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <div className="rounded-lg border border-dashed border-[#CBD5E1] bg-white p-10 text-center text-sm font-semibold text-[#64748B]">
                     {t.kyujin.emptyKyujin}
                   </div>
+                ) : kyujinViewMode === 'table' ? (
+                  (() => {
+                    const flatRows = filteredKyujinCompanies.flatMap((comp) =>
+                      comp.areaBreakdown.map((sl) => ({
+                        comp,
+                        sl,
+                        slotBenchmark: evaluateKyujinMarketBenchmark(comp, sl),
+                      }))
+                    );
+                    const sortedRows = [...flatRows].sort((a, b) => {
+                      const mult = kyujinTableSort.dir === 'asc' ? 1 : -1;
+                      if (kyujinTableSort.key === 'score') {
+                        return (a.slotBenchmark.score - b.slotBenchmark.score) * mult;
+                      }
+                      if (kyujinTableSort.key === 'company') {
+                        return a.comp.companyName.localeCompare(b.comp.companyName) * mult;
+                      }
+                      if (kyujinTableSort.key === 'area') {
+                        return String(a.sl.area || '').localeCompare(String(b.sl.area || '')) * mult;
+                      }
+                      const aFb = (a.sl.fbPostCount || 0) + (a.sl.fbPostedDates?.length || 0);
+                      const bFb = (b.sl.fbPostCount || 0) + (b.sl.fbPostedDates?.length || 0);
+                      return (aFb - bFb) * mult;
+                    });
+                    const allVisibleIds = sortedRows.map((r) => r.sl.slotId);
+                    const allVisibleChecked =
+                      allVisibleIds.length > 0 &&
+                      allVisibleIds.every((id) => selectedSlotIds.includes(id));
+
+                    const toggleSort = (key: 'score' | 'company' | 'area' | 'fb') => {
+                      setKyujinTableSort((prev) =>
+                        prev.key === key
+                          ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                          : { key, dir: 'asc' }
+                      );
+                    };
+
+                    return (
+                      <div className="rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px]">
+                          <span className="font-bold text-[#0F172A]">
+                            📋 一覧管理テーブル（{sortedRows.length}件）
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setKyujinBottleneckFilter((prev) =>
+                                  prev === 'poor_listing' ? 'all' : 'poor_listing'
+                                )
+                              }
+                              className={`rounded border px-2 py-0.5 font-semibold cursor-pointer ${
+                                kyujinBottleneckFilter === 'poor_listing'
+                                  ? 'border-rose-600 bg-rose-600 text-white'
+                                  : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                              }`}
+                            >
+                              ⚠️ 記載不備のみ絞り込み
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('score')}
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 font-semibold text-[#334155] hover:bg-slate-100 cursor-pointer"
+                            >
+                              ⇅ スコア順 ({kyujinTableSort.key === 'score' ? (kyujinTableSort.dir === 'asc' ? '低い順' : '高い順') : '切替'})
+                            </button>
+                          </div>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[1080px] border-collapse text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b border-[#E2E8F0] bg-slate-50 text-[10px] font-bold text-[#475569]">
+                                <th className="w-8 px-2 py-2 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={allVisibleChecked}
+                                    onChange={() => {
+                                      if (allVisibleChecked) {
+                                        const visibleSet = new Set(allVisibleIds);
+                                        setSelectedSlotIds((prev) =>
+                                          prev.filter((id) => !visibleSet.has(id))
+                                        );
+                                      } else {
+                                        setSelectedSlotIds((prev) =>
+                                          Array.from(new Set([...prev, ...allVisibleIds]))
+                                        );
+                                      }
+                                    }}
+                                    className="h-3.5 w-3.5 accent-[#16A34A] cursor-pointer"
+                                  />
+                                </th>
+                                <th className="px-2 py-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSort('company')}
+                                    className="inline-flex items-center gap-1 font-bold hover:text-[#0F172A] cursor-pointer"
+                                  >
+                                    企業名・#ID {kyujinTableSort.key === 'company' ? (kyujinTableSort.dir === 'asc' ? '▲' : '▼') : ''}
+                                  </button>
+                                </th>
+                                <th className="px-2 py-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSort('area')}
+                                    className="inline-flex items-center gap-1 font-bold hover:text-[#0F172A] cursor-pointer"
+                                  >
+                                    勤務地 {kyujinTableSort.key === 'area' ? (kyujinTableSort.dir === 'asc' ? '▲' : '▼') : ''}
+                                  </button>
+                                </th>
+                                <th className="px-2 py-2">業種・状態</th>
+                                <th className="px-2 py-2">給与・手取り</th>
+                                <th className="px-2 py-2">休日・残業</th>
+                                <th className="px-2 py-2">日本語</th>
+                                <th className="px-2 py-2">住居</th>
+                                <th className="px-2 py-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSort('score')}
+                                    className="inline-flex items-center gap-1 font-bold hover:text-[#0F172A] cursor-pointer"
+                                  >
+                                    採用力スコア {kyujinTableSort.key === 'score' ? (kyujinTableSort.dir === 'asc' ? '▲' : '▼') : ''}
+                                  </button>
+                                </th>
+                                <th className="px-2 py-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSort('fb')}
+                                    className="inline-flex items-center gap-1 font-bold hover:text-[#0F172A] cursor-pointer"
+                                  >
+                                    FB状態・操作 {kyujinTableSort.key === 'fb' ? (kyujinTableSort.dir === 'asc' ? '▲' : '▼') : ''}
+                                  </button>
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#F1F5F9]">
+                              {sortedRows.map(({ comp, sl, slotBenchmark }) => {
+                                const isChecked = selectedSlotIds.includes(sl.slotId);
+                                const empType =
+                                  sl.employmentType || comp.employmentType || 'Tokutei Ginou (特定技能)';
+                                const salaryMeta = getKyujinSlotSalaryDisplayMeta(sl, empType);
+                                const areaRaw = String(sl.area || '').trim();
+                                const hasAreaWarning =
+                                  !areaRaw ||
+                                  /^(?:全国|要確認|未定|未設定|候補店舗[）)]?|-+)$/.test(areaRaw) ||
+                                  /全国|候補店舗/.test(areaRaw);
+                                const overtimeRaw = String(sl.overtimeHours || '').trim();
+                                const hasOvertimeWarning =
+                                  !overtimeRaw ||
+                                  /はあるか|あれば何時間|いくらか|未記載|要確認|^-+$/.test(overtimeRaw);
+                                const dates = Array.isArray(sl.fbPostedDates) ? sl.fbPostedDates : [];
+                                const lastDate = sl.lastFbPostedDate || dates[dates.length - 1] || '';
+                                const postCount = sl.fbPostCount || dates.length;
+                                const isEditingAreaRow =
+                                  editingKyujinField?.companyId === comp.id &&
+                                  editingKyujinField?.slotId === sl.slotId &&
+                                  editingKyujinField?.field === 'area';
+
+                                return (
+                                  <tr
+                                    key={`${comp.id}_${sl.slotId}`}
+                                    className={`hover:bg-slate-50/80 ${
+                                      sl.recruitmentStatus === '募集終了' ? 'bg-rose-50/30 opacity-75' : ''
+                                    }`}
+                                  >
+                                    <td className="px-2 py-2 text-center">
+                                      <input
+                                        type="checkbox"
+                                        checked={isChecked}
+                                        onChange={() => toggleSelectSlot(sl.slotId)}
+                                        className="h-3.5 w-3.5 accent-[#16A34A] cursor-pointer"
+                                      />
+                                    </td>
+                                    <td className="px-2 py-2 max-w-[220px]">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="truncate font-bold text-[#0F172A]" title={comp.companyName}>
+                                          {comp.companyName}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          title="企業別改善レポート"
+                                          onClick={() =>
+                                            openKyujinAggregateModal(buildCompanyKyujinAggregateReport(comp))
+                                          }
+                                          className="shrink-0 rounded border border-indigo-200 bg-indigo-50 px-1 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                                        >
+                                          📊
+                                        </button>
+                                      </div>
+                                      <div className="mt-0.5 flex items-center gap-1">
+                                        <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
+                                          {formatAnonymousJobCodeBadge(comp, sl)}
+                                        </span>
+                                        <span className="truncate text-[10px] text-[#64748B]">
+                                          {empType.includes('特定技能') ? '特定技能' : empType}
+                                        </span>
+                                      </div>
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      {isEditingAreaRow ? (
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          value={editingKyujinField.value}
+                                          onChange={(e) =>
+                                            setEditingKyujinField((prev) =>
+                                              prev ? { ...prev, value: e.target.value } : null
+                                            )
+                                          }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              handleSaveInlineKyujinField(
+                                                comp.id,
+                                                sl.slotId,
+                                                'area',
+                                                editingKyujinField.value
+                                              );
+                                            } else if (e.key === 'Escape') {
+                                              setEditingKyujinField(null);
+                                            }
+                                          }}
+                                          onBlur={() =>
+                                            handleSaveInlineKyujinField(
+                                              comp.id,
+                                              sl.slotId,
+                                              'area',
+                                              editingKyujinField.value
+                                            )
+                                          }
+                                          className="w-28 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 text-[11px] font-semibold outline-none"
+                                        />
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditingKyujinField({
+                                              companyId: comp.id,
+                                              slotId: sl.slotId,
+                                              field: 'area',
+                                              value: sl.area || '',
+                                            })
+                                          }
+                                          className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold cursor-pointer ${
+                                            hasAreaWarning
+                                              ? 'border-rose-400 bg-rose-100 text-rose-900'
+                                              : 'border-transparent text-[#0F172A] hover:bg-slate-200/70'
+                                          }`}
+                                        >
+                                          {hasAreaWarning ? '⚠️ ' : ''}
+                                          {formatPublicArea(sl.area) || sl.area || '要確認'}
+                                        </button>
+                                      )}
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      <div className="font-semibold text-[#0F172A]">
+                                        {sl.industry || comp.industry || '特定技能'}
+                                      </div>
+                                      <select
+                                        value={sl.recruitmentStatus}
+                                        onChange={(e) =>
+                                          handleQuickUpdateSlotField(
+                                            comp.id,
+                                            sl.slotId,
+                                            'recruitmentStatus',
+                                            e.target.value
+                                          )
+                                        }
+                                        className={`mt-0.5 rounded border px-1 py-0.5 text-[10px] font-semibold ${
+                                          sl.recruitmentStatus === '募集終了'
+                                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        }`}
+                                      >
+                                        <option value="募集中">{t.kyujin.recruitingOpt}</option>
+                                        <option value="募集終了">{t.kyujin.closedOpt}</option>
+                                      </select>
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap font-mono">
+                                      <div
+                                        className={`font-bold ${
+                                          salaryMeta.isMissing ? 'text-amber-800' : 'text-emerald-700'
+                                        }`}
+                                      >
+                                        {salaryMeta.displayValue}
+                                      </div>
+                                      {sl.estimatedNetSalary && (
+                                        <div className="text-[10px] text-sky-700">
+                                          手取り: {sl.estimatedNetSalary}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      <div className="text-[#0F172A]">{sl.holidays || '⚠️ 要確認'}</div>
+                                      <div
+                                        className={`mt-0.5 inline-block rounded px-1 py-0.5 text-[10px] ${
+                                          hasOvertimeWarning
+                                            ? 'border border-amber-400 bg-amber-100 font-bold text-amber-950'
+                                            : 'text-[#64748B]'
+                                        }`}
+                                      >
+                                        OT: {sl.overtimeHours || '未記載'}
+                                      </div>
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      <select
+                                        value={sl.minJlpt || '要確認'}
+                                        onChange={(e) =>
+                                          handleQuickUpdateSlotField(
+                                            comp.id,
+                                            sl.slotId,
+                                            'minJlpt',
+                                            e.target.value
+                                          )
+                                        }
+                                        className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#0F172A]"
+                                      >
+                                        {JLPT_LEVELS.map((lvl) => (
+                                          <option key={lvl} value={lvl}>
+                                            {lvl}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      <select
+                                        value={sl.housingSupport || '⚠️ 要確認'}
+                                        onChange={(e) =>
+                                          handleQuickUpdateSlotField(
+                                            comp.id,
+                                            sl.slotId,
+                                            'housingSupport',
+                                            e.target.value
+                                          )
+                                        }
+                                        className="max-w-[125px] rounded border border-[#E2E8F0] bg-white px-1 py-0.5 text-[10px] font-semibold text-[#0F172A]"
+                                      >
+                                        <option value="🏠 自社寮あり">🏠 自社寮</option>
+                                        <option value="🏠 借上げ宿舎あり">🏠 借上げ</option>
+                                        <option value="🏠 寮・社宅あり">🏠 寮・社宅</option>
+                                        <option value="❌ 提供無">❌ 提供無</option>
+                                        <option value="⚠️ 要確認">⚠️ 要確認</option>
+                                      </select>
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      <div className="flex items-center gap-1">
+                                        <span
+                                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                            slotBenchmark.rank === 'S' || slotBenchmark.rank === 'A'
+                                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                              : slotBenchmark.rank === 'B'
+                                              ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                              : 'border-rose-300 bg-rose-50 text-rose-800'
+                                          }`}
+                                        >
+                                          {slotBenchmark.rank} ({slotBenchmark.score}点)
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setKyujinDiagnosisModal(buildKyujinDiagnosisReport(comp, sl))
+                                          }
+                                          className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                                        >
+                                          🔍
+                                        </button>
+                                      </div>
+                                    </td>
+                                    <td className="px-2 py-2 whitespace-nowrap">
+                                      <div className="flex items-center gap-1">
+                                        {!lastDate || postCount === 0 ? (
+                                          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                            🆕 未投稿
+                                          </span>
+                                        ) : (
+                                          <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                                            ✅ {String(lastDate).slice(5, 10).replace('-', '/')} ({postCount})
+                                          </span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          title="投稿文プレビュー"
+                                          onClick={() => openFbPostPreviewModal(comp, sl)}
+                                          className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                                        >
+                                          👁️
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="FB投稿済みにする"
+                                          onClick={() => handleMarkKyujinFbPosted(comp.id, sl.slotId)}
+                                          className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                                        >
+                                          📢
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="匿名求人出力"
+                                          onClick={() => {
+                                            setPreviewModal({ company: comp, slot: sl });
+                                            setPreviewTargetCandidateId('');
+                                          }}
+                                          className="rounded bg-[#16A34A] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+                                        >
+                                          出力
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()
                 ) : (
                   filteredKyujinCompanies.map((comp) => {
                     const allClosed = (comp.areaBreakdown || []).every(
@@ -15713,9 +16241,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     return (
                       <div
                         key={comp.id}
-                        className="rounded-lg border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                        className="rounded-lg border border-[#E2E8F0] bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
                       >
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+                        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
                           <div className="flex flex-wrap items-center gap-2.5">
                             <span className="text-base font-bold text-[#0F172A]">
                               {comp.companyName}
@@ -15768,7 +16296,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-2">
                           {comp.areaBreakdown.map((sl) => {
                             const isChecked = selectedSlotIds.includes(sl.slotId);
                             const empType =
@@ -15780,6 +16308,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               sl.shiftType ||
                               detectKyujinShiftType(sl.shiftTime, sl.jobDescription);
                             const slotBenchmark = evaluateKyujinMarketBenchmark(comp, sl);
+                            const isAccordionOpen = expandedBenchmarkSlotIds.includes(sl.slotId);
+                            const salaryMeta = getKyujinSlotSalaryDisplayMeta(sl, empType);
+                            const isEditingThisSalary =
+                              editingKyujinSalary?.companyId === comp.id &&
+                              editingKyujinSalary?.slotId === sl.slotId;
                             const isEditingJobCode =
                               editingKyujinField?.companyId === comp.id &&
                               editingKyujinField?.slotId === sl.slotId &&
@@ -15792,11 +16325,29 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               editingKyujinField?.companyId === comp.id &&
                               editingKyujinField?.slotId === sl.slotId &&
                               editingKyujinField?.field === 'shiftTime';
+                            const isEditingOvertime =
+                              editingKyujinField?.companyId === comp.id &&
+                              editingKyujinField?.slotId === sl.slotId &&
+                              editingKyujinField?.field === 'overtimeHours';
+                            const isEditingHolidays =
+                              editingKyujinField?.companyId === comp.id &&
+                              editingKyujinField?.slotId === sl.slotId &&
+                              editingKyujinField?.field === 'holidays';
+
+                            const areaRaw = String(sl.area || '').trim();
+                            const hasAreaWarning =
+                              !areaRaw ||
+                              /^(?:全国|要確認|未定|未設定|候補店舗[）)]?|-+)$/.test(areaRaw) ||
+                              /全国|候補店舗/.test(areaRaw);
+                            const overtimeRaw = String(sl.overtimeHours || '').trim();
+                            const hasOvertimeWarning =
+                              !overtimeRaw ||
+                              /はあるか|あれば何時間|いくらか|未記載|要確認|^-+$/.test(overtimeRaw);
 
                             return (
                               <div
                                 key={sl.slotId}
-                                className={`rounded-md border p-3 transition-colors ${
+                                className={`rounded-md border px-3 py-2 space-y-1.5 transition-colors ${
                                   sl.recruitmentStatus === '募集終了'
                                     ? 'border-rose-200 bg-rose-50/50 opacity-85'
                                     : isBaito
@@ -15804,23 +16355,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     : 'border-[#E2E8F0] bg-[#F8FAFC]'
                                 }`}
                               >
-                                <div className="mb-2 flex items-start justify-between gap-2">
-                                  <div className="flex flex-wrap items-center gap-2">
+                                {/* ROW 1: Identity & FB Status (Single horizontal bar) */}
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                     <input
                                       type="checkbox"
                                       checked={isChecked}
                                       onChange={() => toggleSelectSlot(sl.slotId)}
                                       className="h-4 w-4 rounded border-[#CBD5E1] bg-white accent-[#16A34A] cursor-pointer"
                                     />
-                                    <span
-                                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                                        isBaito
-                                          ? 'bg-sky-100 text-sky-800'
-                                          : 'bg-emerald-100 text-emerald-800'
-                                      }`}
-                                    >
-                                      {empType}
-                                    </span>
                                     {isEditingJobCode ? (
                                       <input
                                         type="text"
@@ -15853,16 +16396,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             editingKyujinField.value
                                           )
                                         }
-                                        className="w-28 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 font-mono text-xs font-bold text-[#0F172A] outline-none"
+                                        className="w-24 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 font-mono text-xs font-bold text-[#0F172A] outline-none"
                                       />
                                     ) : (
                                       <button
                                         type="button"
-                                        title={
-                                          uiLang === 'jp'
-                                            ? 'クリックして求人番号を編集'
-                                            : 'Bấm để sửa mã đơn'
-                                        }
+                                        title={uiLang === 'jp' ? 'クリックして求人番号を編集' : 'Bấm để sửa mã đơn'}
                                         onClick={() =>
                                           setEditingKyujinField({
                                             companyId: comp.id,
@@ -15871,14 +16410,21 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             value: String(sl.jobCode || '').replace(/^#+/, ''),
                                           })
                                         }
-                                        className="group inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                                        className="group inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
                                       >
                                         <span>{formatAnonymousJobCodeBadge(comp, sl)}</span>
-                                        <span className="text-[10px] opacity-60 group-hover:opacity-100">
-                                          ✎
-                                        </span>
+                                        <span className="text-[10px] opacity-60 group-hover:opacity-100">✎</span>
                                       </button>
                                     )}
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold whitespace-nowrap ${
+                                        isBaito
+                                          ? 'bg-sky-100 text-sky-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {empType}
+                                    </span>
                                     {isEditingArea ? (
                                       <input
                                         type="text"
@@ -15910,11 +16456,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             editingKyujinField.value
                                           )
                                         }
-                                        className="w-32 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 text-xs font-semibold text-[#334155] outline-none"
+                                        className="w-40 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 text-xs font-semibold text-[#334155] outline-none"
                                       />
                                     ) : (
                                       <button
                                         type="button"
+                                        title={
+                                          hasAreaWarning
+                                            ? '勤務地が曖昧または要確認のためクリックして詳細を入力'
+                                            : 'クリックして勤務地を編集'
+                                        }
                                         onClick={() =>
                                           setEditingKyujinField({
                                             companyId: comp.id,
@@ -15923,29 +16474,32 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             value: sl.area || '',
                                           })
                                         }
-                                        className="group inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs font-semibold text-[#334155] hover:bg-slate-200/70 cursor-pointer"
+                                        className={`group inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-bold whitespace-nowrap cursor-pointer ${
+                                          hasAreaWarning
+                                            ? 'border-rose-400 bg-rose-100 text-rose-900 hover:bg-rose-200/80'
+                                            : 'border-transparent bg-white/80 text-[#0F172A] hover:bg-slate-200/70'
+                                        }`}
                                       >
                                         <span>
-                                          {formatPublicArea(sl.area) || sl.area || 'Nhật Bản'}
+                                          {hasAreaWarning ? '⚠️ 勤務地: ' : '📍 '}
+                                          {formatPublicArea(sl.area) || sl.area || '要確認'}
                                         </span>
-                                        <span className="text-[10px] opacity-60 group-hover:opacity-100">
-                                          ✎
-                                        </span>
+                                        <span className="text-[10px] opacity-60 group-hover:opacity-100">✎</span>
                                       </button>
                                     )}
                                     {sl.facilityName && (
-                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                                         🏢 {sl.facilityName}
                                       </span>
                                     )}
                                     {sl.facilityType && (
-                                      <span className="text-[11px] font-semibold text-purple-700">
+                                      <span className="text-[11px] font-semibold text-purple-700 whitespace-nowrap">
                                         · {sl.facilityType}
                                       </span>
                                     )}
                                   </div>
 
-                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <div className="flex flex-wrap items-center gap-1 shrink-0">
                                     {(() => {
                                       const dates = Array.isArray(sl.fbPostedDates) ? sl.fbPostedDates : [];
                                       const lastDate = sl.lastFbPostedDate || dates[dates.length - 1] || '';
@@ -15953,30 +16507,30 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                       if (!lastDate || postCount === 0) {
                                         return (
                                           <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 whitespace-nowrap">
-                                            🆕 FB未投稿（優先）
+                                            🆕 FB未投稿
                                           </span>
                                         );
                                       }
                                       const mmdd = String(lastDate).slice(5, 10).replace('-', '/');
                                       return (
                                         <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 whitespace-nowrap">
-                                          ✅ FB投稿済（最終 {mmdd}・計{postCount}回）
+                                          ✅ FB済({mmdd}·{postCount}回)
                                         </span>
                                       );
                                     })()}
                                     <button
                                       type="button"
                                       onClick={() => openFbPostPreviewModal(comp, sl)}
-                                      className="rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
+                                      className="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap cursor-pointer"
                                     >
-                                      👁️ 投稿文プレビュー
+                                      👁️ プレビュー
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => handleMarkKyujinFbPosted(comp.id, sl.slotId)}
-                                      className="rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                                      className="rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
                                     >
-                                      📢 FB投稿済みにする
+                                      📢 投稿済みにする
                                     </button>
                                     <button
                                       type="button"
@@ -15984,15 +16538,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         setPreviewModal({ company: comp, slot: sl });
                                         setPreviewTargetCandidateId('');
                                       }}
-                                      className="rounded bg-[#16A34A] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
+                                      className="rounded bg-[#16A34A] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#15803D] whitespace-nowrap shrink-0 cursor-pointer"
                                     >
                                       {t.kyujin.exportAnon}
                                     </button>
                                   </div>
                                 </div>
 
-                                {/* Shift Time / Holidays / Overtime / Annual Salary Metadata Strip */}
-                                <div className="mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px]">
+                                {/* ROW 2: Working Conditions (Shift / Holidays / Overtime) & Salary/Net */}
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px]">
                                   {isEditingShift ? (
                                     <input
                                       type="text"
@@ -16025,7 +16579,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                           editingKyujinField.value
                                         )
                                       }
-                                      className="min-w-[220px] flex-1 rounded border border-[#16A34A] bg-white px-2 py-0.5 font-mono text-[11px] text-[#0F172A] outline-none"
+                                      className="min-w-[200px] rounded border border-[#16A34A] bg-white px-2 py-0.5 font-mono text-[11px] text-[#0F172A] outline-none"
                                     />
                                   ) : (
                                     <button
@@ -16038,18 +16592,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                           value: sl.shiftTime || '',
                                         })
                                       }
-                                      className={`group inline-flex items-center gap-1 rounded px-1 py-0.5 text-left font-medium cursor-pointer ${
+                                      className={`group inline-flex items-center gap-1 rounded px-1 py-0.5 font-medium cursor-pointer ${
                                         sl.shiftTime
                                           ? 'text-sky-800 hover:bg-sky-50'
-                                          : 'text-amber-800 bg-amber-50 hover:bg-amber-100'
+                                          : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
                                       }`}
                                     >
-                                      <span>
-                                        🕒 {sl.shiftTime || (uiLang === 'jp' ? '⚠️ 勤務時間: 要確認' : '⚠️ Giờ làm: Cần xác nhận')}
-                                      </span>
-                                      <span className="text-[10px] opacity-60 group-hover:opacity-100">
-                                        ✎
-                                      </span>
+                                      <span>🕒 {sl.shiftTime || '⚠️ 勤務時間: 要確認'}</span>
+                                      <span className="text-[10px] opacity-60 group-hover:opacity-100">✎</span>
                                     </button>
                                   )}
                                   {resolvedShiftType && (
@@ -16057,425 +16607,513 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                       {resolvedShiftType}
                                     </span>
                                   )}
-                                  {sl.holidays && (
-                                    <span className="text-[#475569]">
-                                      📅 {uiLang === 'jp' ? '休日' : 'Nghỉ'}: {sl.holidays}
-                                    </span>
-                                  )}
-                                  {sl.overtimeHours && (
-                                    <span className="text-[#475569]">
-                                      ⏱ {uiLang === 'jp' ? '残業' : 'OT'}: {sl.overtimeHours}
-                                    </span>
-                                  )}
-                                  {sl.annualSalary && (
-                                    <span className="font-mono font-semibold text-emerald-700">
-                                      💴 {uiLang === 'jp' ? '想定年収' : 'Thu nhập năm'}: {sl.annualSalary}
-                                    </span>
-                                  )}
-                                  {sl.recruitCount && (
-                                    <span className="text-[#475569]">
-                                      👥 {sl.recruitCount}
-                                    </span>
-                                  )}
-                                  {sl.interviewProcess && (
-                                    <span className="text-[#64748B]">
-                                      🎯 {sl.interviewProcess}
-                                    </span>
-                                  )}
-                                  {sl.specialBenefits && (
-                                    <span className="text-emerald-700">
-                                      ✨ {sl.specialBenefits}
-                                    </span>
-                                  )}
-                                </div>
 
-                              {/* Compensation & Experience Strip */}
-                              {(() => {
-                                const salaryMeta = getKyujinSlotSalaryDisplayMeta(sl, empType);
-                                const isEditingThisSalary =
-                                  editingKyujinSalary?.companyId === comp.id &&
-                                  editingKyujinSalary?.slotId === sl.slotId;
+                                  {isEditingHolidays ? (
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={editingKyujinField.value}
+                                      placeholder="例: 年間休日110日 / 週休2日"
+                                      onChange={(e) =>
+                                        setEditingKyujinField((prev) =>
+                                          prev ? { ...prev, value: e.target.value } : null
+                                        )
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          handleSaveInlineKyujinField(
+                                            comp.id,
+                                            sl.slotId,
+                                            'holidays',
+                                            editingKyujinField.value
+                                          );
+                                        } else if (e.key === 'Escape') {
+                                          setEditingKyujinField(null);
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        handleSaveInlineKyujinField(
+                                          comp.id,
+                                          sl.slotId,
+                                          'holidays',
+                                          editingKyujinField.value
+                                        )
+                                      }
+                                      className="w-36 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 text-[11px] outline-none"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingKyujinField({
+                                          companyId: comp.id,
+                                          slotId: sl.slotId,
+                                          field: 'holidays',
+                                          value: sl.holidays || '',
+                                        })
+                                      }
+                                      className="group inline-flex items-center gap-1 rounded px-1 py-0.5 text-[#334155] hover:bg-slate-100 cursor-pointer"
+                                    >
+                                      <span>📅 休日: {sl.holidays || '要確認'}</span>
+                                      <span className="text-[10px] opacity-60 group-hover:opacity-100">✎</span>
+                                    </button>
+                                  )}
 
-                                return (
-                                  <div className="mb-2 flex flex-wrap items-center gap-2.5 text-xs">
-                                    {isEditingThisSalary ? (
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="font-mono text-[11px] font-semibold text-[#64748B]">
-                                          {salaryMeta.labelPrefix}:
-                                        </span>
-                                        <input
-                                          type="text"
-                                          autoFocus
-                                          value={editingKyujinSalary.value}
-                                          placeholder="VD: 230,000円 hoặc 1,250円"
-                                          onChange={(e) =>
-                                            setEditingKyujinSalary((prev) =>
-                                              prev ? { ...prev, value: e.target.value } : null
-                                            )
-                                          }
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
-                                              e.preventDefault();
-                                              handleSaveInlineKyujinSalary(
-                                                comp.id,
-                                                sl.slotId,
-                                                editingKyujinSalary.value
-                                              );
-                                            } else if (e.key === 'Escape') {
-                                              e.preventDefault();
-                                              salaryEditCommitLockRef.current = `${comp.id}::${sl.slotId}`;
-                                              setEditingKyujinSalary(null);
-                                            }
-                                          }}
-                                          onBlur={() =>
+                                  {isEditingOvertime ? (
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={editingKyujinField.value}
+                                      placeholder="例: 月平均15時間"
+                                      onChange={(e) =>
+                                        setEditingKyujinField((prev) =>
+                                          prev ? { ...prev, value: e.target.value } : null
+                                        )
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          handleSaveInlineKyujinField(
+                                            comp.id,
+                                            sl.slotId,
+                                            'overtimeHours',
+                                            editingKyujinField.value
+                                          );
+                                        } else if (e.key === 'Escape') {
+                                          setEditingKyujinField(null);
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        handleSaveInlineKyujinField(
+                                          comp.id,
+                                          sl.slotId,
+                                          'overtimeHours',
+                                          editingKyujinField.value
+                                        )
+                                      }
+                                      className="w-40 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 text-[11px] outline-none"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      title="クリックして残業時間を修正"
+                                      onClick={() =>
+                                        setEditingKyujinField({
+                                          companyId: comp.id,
+                                          slotId: sl.slotId,
+                                          field: 'overtimeHours',
+                                          value: sl.overtimeHours || '',
+                                        })
+                                      }
+                                      className={`group inline-flex items-center gap-1 rounded border px-1.5 py-0.5 cursor-pointer ${
+                                        hasOvertimeWarning
+                                          ? 'border-amber-400 bg-amber-100 font-bold text-amber-950 hover:bg-amber-200/80'
+                                          : 'border-transparent text-[#475569] hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      <span>
+                                        {hasOvertimeWarning ? '⚠️ ' : '⏱ '}
+                                        残業: {sl.overtimeHours || '未記載'}
+                                      </span>
+                                      <span className="text-[10px] opacity-60 group-hover:opacity-100">✎</span>
+                                    </button>
+                                  )}
+
+                                  <span className="text-[#CBD5E1]">|</span>
+
+                                  {isEditingThisSalary ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        value={editingKyujinSalary.value}
+                                        placeholder="VD: 230,000円"
+                                        onChange={(e) =>
+                                          setEditingKyujinSalary((prev) =>
+                                            prev ? { ...prev, value: e.target.value } : null
+                                          )
+                                        }
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
                                             handleSaveInlineKyujinSalary(
                                               comp.id,
                                               sl.slotId,
                                               editingKyujinSalary.value
-                                            )
+                                            );
+                                          } else if (e.key === 'Escape') {
+                                            e.preventDefault();
+                                            salaryEditCommitLockRef.current = `${comp.id}::${sl.slotId}`;
+                                            setEditingKyujinSalary(null);
                                           }
-                                          className="w-48 rounded border border-[#16A34A] bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#0F172A] outline-none ring-1 ring-emerald-200"
-                                        />
-                                        <span className="text-[10px] text-[#64748B]">
-                                          {t.kyujin.enterToSave}
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleStartInlineKyujinSalaryEdit(
+                                        }}
+                                        onBlur={() =>
+                                          handleSaveInlineKyujinSalary(
                                             comp.id,
                                             sl.slotId,
-                                            salaryMeta.editInitialValue
+                                            editingKyujinSalary.value
                                           )
                                         }
-                                        className={`group inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 font-mono font-bold tabular-nums transition-colors ${
-                                          salaryMeta.isMissing
-                                            ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                                            : salaryMeta.isHourly
-                                            ? 'text-sky-700 hover:bg-sky-50'
-                                            : 'text-emerald-700 hover:bg-emerald-50'
-                                        }`}
-                                      >
-                                        <span>
-                                          {salaryMeta.labelPrefix}: {salaryMeta.displayValue}
-                                        </span>
-                                        {sl.salaryManuallyEdited && (
-                                          <span className="text-[10px] opacity-80">🔒</span>
-                                        )}
-                                        <span className="text-[10px] opacity-0 transition-opacity group-hover:opacity-80">
-                                          ✎
-                                        </span>
-                                      </button>
-                                    )}
-
-                                    {isBaito ? (
-                                      <>
-                                        {sl.commuteAllowance && (
-                                          <span className="text-[#64748B]">
-                                            {uiLang === 'jp' ? '交通費' : 'Đi lại'}: {sl.commuteAllowance}
-                                          </span>
-                                        )}
-                                        {sl.shiftsPerWeek && (
-                                          <span className="text-[#64748B]">
-                                            {uiLang === 'jp' ? 'シフト' : 'Ca'}: {sl.shiftsPerWeek}
-                                          </span>
-                                        )}
-                                      </>
-                                    ) : (
-                                      <>
-                                        {sl.estimatedNetSalary && (
-                                          <span className="font-mono text-[11px] font-medium text-sky-700">
-                                            {uiLang === 'jp' ? '手取り' : 'Thực nhận'}: {sl.estimatedNetSalary}
-                                          </span>
-                                        )}
-                                        {sl.nightShiftAllowance && (
-                                          <span className="text-[11px] text-[#64748B]">
-                                            {uiLang === 'jp' ? '夜勤手当' : 'Ca đêm'}: {sl.nightShiftAllowance}
-                                          </span>
-                                        )}
-                                        {sl.bonus === '賞与あり' && (
-                                          <span className="font-semibold text-amber-700">
-                                            {uiLang === 'jp' ? '賞与' : 'Thưởng'}
-                                            {sl.bonusDetail ? ` (${sl.bonusDetail})` : ''}
-                                          </span>
-                                        )}
-                                      </>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-
-                              {sl.experienceRequirement && (
-                                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                                  <span
-                                    className={`rounded px-1.5 py-0.5 font-semibold ${
-                                      /未経験/.test(sl.experienceRequirement)
-                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                        : 'bg-amber-50 text-amber-800 border border-amber-300'
-                                    }`}
-                                  >
-                                    {sl.experienceRequirement}
-                                  </span>
-                                  {sl.experienceDetail && (
-                                    <span className="text-[#64748B]">{sl.experienceDetail}</span>
-                                  )}
-                                </div>
-                              )}
-
-                              <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px]">
-                                <span className="font-semibold text-[#475569]">
-                                  {uiLang === 'jp' ? '🪪 対象ビザ:' : '🪪 Visa tuyển:'}
-                                </span>
-                                {(() => {
-                                  const activeVisas = resolveKyujinSlotAcceptedVisas(comp, sl);
-                                  return KYUJIN_TARGET_VISA_OPTIONS.map((vOpt) => {
-                                    const checked = activeVisas.includes(vOpt);
-                                    const shortLbl =
-                                      vOpt === '技術・人文知識・国際業務（技人国）'
-                                        ? '技人国'
-                                        : vOpt;
-                                    return (
-                                      <button
-                                        key={vOpt}
-                                        type="button"
-                                        title={vOpt}
-                                        onClick={() =>
-                                          handleToggleSlotAcceptedVisa(comp.id, sl.slotId, vOpt)
-                                        }
-                                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold transition-colors cursor-pointer ${
-                                          checked
-                                            ? vOpt === '介護（介護福祉士）'
-                                              ? 'border-purple-300 bg-purple-100 text-purple-900'
-                                              : vOpt === '技術・人文知識・国際業務（技人国）'
-                                              ? 'border-sky-300 bg-sky-100 text-sky-900'
-                                              : 'border-emerald-300 bg-emerald-100 text-emerald-900'
-                                            : 'border-[#E2E8F0] bg-white text-[#64748B] hover:border-slate-300'
-                                        }`}
-                                      >
-                                        <span>{checked ? '☑' : '☐'}</span>
-                                        <span>{shortLbl}</span>
-                                      </button>
-                                    );
-                                  });
-                                })()}
-                                {(sl.requiredConditions || []).map((reqTag) => (
-                                  <span
-                                    key={reqTag}
-                                    className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700"
-                                  >
-                                    ✓ {reqTag}
-                                  </span>
-                                ))}
-                                {(sl.ngConditions || []).map((ngTag) => (
-                                  <span
-                                    key={ngTag}
-                                    className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700"
-                                  >
-                                    🚫 {ngTag}
-                                  </span>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setKyujinConditionModal({
-                                      companyId: comp.id,
-                                      slotId: sl.slotId,
-                                      companyName: comp.companyName,
-                                      excludedNationalitiesText: (
-                                        sl.excludedNationalities || []
-                                      ).join(', '),
-                                      excludedGenders: sl.excludedGenders || [],
-                                      requiresInJapan: Boolean(sl.requiresInJapan),
-                                      requiresTokutei: Boolean(sl.requiresTokutei),
-                                      acceptedVisas: resolveKyujinSlotAcceptedVisas(comp, sl),
-                                      extraRequiredText: (sl.requiredConditions || []).join(', '),
-                                      extraNgText: (sl.ngConditions || []).join(', '),
-                                    })
-                                  }
-                                  className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 font-semibold text-[#64748B] hover:border-[#16A34A] hover:text-[#16A34A] cursor-pointer"
-                                >
-                                  ✎ {t.kyujinConds.editNgBtn}
-                                </button>
-                              </div>
-
-                              <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                                <select
-                                  value={sl.recruitmentStatus}
-                                  onChange={(e) =>
-                                    handleQuickUpdateSlotField(
-                                      comp.id,
-                                      sl.slotId,
-                                      'recruitmentStatus',
-                                      e.target.value
-                                    )
-                                  }
-                                  className={`rounded border px-2 py-1 text-[11px] font-semibold ${
-                                    sl.recruitmentStatus === '募集終了'
-                                      ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                  }`}
-                                >
-                                  <option value="募集中">{t.kyujin.recruitingOpt}</option>
-                                  <option value="募集終了">{t.kyujin.closedOpt}</option>
-                                </select>
-
-                                <select
-                                  value={empType}
-                                  onChange={(e) =>
-                                    handleQuickUpdateSlotField(
-                                      comp.id,
-                                      sl.slotId,
-                                      'employmentType',
-                                      e.target.value
-                                    )
-                                  }
-                                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-sky-700"
-                                >
-                                  {EMPLOYMENT_TYPES.map((emp) => (
-                                    <option key={emp} value={emp}>
-                                      {emp}
-                                    </option>
-                                  ))}
-                                </select>
-
-                                <select
-                                  value={sl.industry || comp.industry || '特定技能'}
-                                  onChange={(e) =>
-                                    handleQuickUpdateSlotField(
-                                      comp.id,
-                                      sl.slotId,
-                                      'industry',
-                                      e.target.value
-                                    )
-                                  }
-                                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
-                                >
-                                  {INDUSTRIES.map((ind) => (
-                                    <option key={ind} value={ind}>
-                                      {ind}
-                                    </option>
-                                  ))}
-                                  <option value="特定技能">特定技能</option>
-                                </select>
-
-                                <select
-                                  value={sl.minJlpt || '要確認'}
-                                  onChange={(e) =>
-                                    handleQuickUpdateSlotField(
-                                      comp.id,
-                                      sl.slotId,
-                                      'minJlpt',
-                                      e.target.value
-                                    )
-                                  }
-                                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
-                                >
-                                  {JLPT_LEVELS.map((lvl) => (
-                                    <option key={lvl} value={lvl}>
-                                      JLPT: {lvl}
-                                    </option>
-                                  ))}
-                                </select>
-
-                                <select
-                                  value={sl.housingSupport || '⚠️ 要確認'}
-                                  onChange={(e) =>
-                                    handleQuickUpdateSlotField(
-                                      comp.id,
-                                      sl.slotId,
-                                      'housingSupport',
-                                      e.target.value
-                                    )
-                                  }
-                                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
-                                >
-                                  <option value="🏠 自社寮あり">
-                                    {uiLang === 'jp' ? '🏠 自社寮あり' : '🏠 KTX công ty'}
-                                  </option>
-                                  <option value="🏠 借上げ宿舎あり">
-                                    {uiLang === 'jp' ? '🏠 借上げ宿舎あり' : '🏠 Nhà thuê hỗ trợ'}
-                                  </option>
-                                  <option value="🏠 寮・社宅あり">
-                                    {uiLang === 'jp' ? '🏠 寮・社宅あり' : '🏠 Có KTX/Nhà ở'}
-                                  </option>
-                                  <option value="❌ 提供無">
-                                    {uiLang === 'jp' ? '❌ 提供無' : '❌ Tự túc nhà'}
-                                  </option>
-                                  <option value="⚠️ 要確認">
-                                    {uiLang === 'jp' ? '⚠️ 住居要確認' : '⚠️ Nhà: Cần xác nhận'}
-                                  </option>
-                                </select>
-                              </div>
-
-                              {sl.jobDescription && (
-                                <p className="text-xs leading-relaxed text-[#475569]">
-                                  {sl.jobDescription}
-                                </p>
-                              )}
-
-                              {/* Market Competitiveness Benchmark & 1-Click Diagnosis Report */}
-                              <div className="mt-2.5 rounded-md border border-[#E2E8F0] bg-white p-2.5 space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span
-                                      className={`rounded border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
-                                        slotBenchmark.rank === 'S' || slotBenchmark.rank === 'A'
-                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                          : slotBenchmark.rank === 'B'
-                                          ? 'border-amber-300 bg-amber-50 text-amber-900'
-                                          : 'border-rose-300 bg-rose-50 text-rose-800'
+                                        className="w-36 rounded border border-[#16A34A] bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0F172A] outline-none"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartInlineKyujinSalaryEdit(
+                                          comp.id,
+                                          sl.slotId,
+                                          salaryMeta.editInitialValue
+                                        )
+                                      }
+                                      className={`group inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 font-mono font-bold tabular-nums ${
+                                        salaryMeta.isMissing
+                                          ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                          : salaryMeta.isHourly
+                                          ? 'text-sky-700 hover:bg-sky-50'
+                                          : 'text-emerald-700 hover:bg-emerald-50'
                                       }`}
                                     >
-                                      {slotBenchmark.rankBadgeText} ({slotBenchmark.score}点)
+                                      <span>
+                                        💴 {salaryMeta.labelPrefix}: {salaryMeta.displayValue}
+                                      </span>
+                                      {sl.salaryManuallyEdited && <span className="text-[10px]">🔒</span>}
+                                      <span className="text-[10px] opacity-0 group-hover:opacity-80">✎</span>
+                                    </button>
+                                  )}
+
+                                  {!isBaito && sl.estimatedNetSalary && (
+                                    <span className="font-mono font-semibold text-sky-700">
+                                      手取り: {sl.estimatedNetSalary}
                                     </span>
-                                  </div>
+                                  )}
+                                  {sl.annualSalary && (
+                                    <span className="font-mono text-emerald-700">
+                                      年収: {sl.annualSalary}
+                                    </span>
+                                  )}
+                                  {sl.bonus === '賞与あり' && (
+                                    <span className="font-semibold text-amber-700">
+                                      賞与{sl.bonusDetail ? `(${sl.bonusDetail})` : ''}
+                                    </span>
+                                  )}
+                                  {sl.experienceRequirement && (
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        /未経験/.test(sl.experienceRequirement)
+                                          ? 'bg-emerald-50 text-emerald-700'
+                                          : 'bg-amber-50 text-amber-800'
+                                      }`}
+                                    >
+                                      {sl.experienceRequirement}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* ROW 3: 5 Quick-Edit Controls on ONE Horizontal Flex Row */}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    value={sl.recruitmentStatus}
+                                    onChange={(e) =>
+                                      handleQuickUpdateSlotField(
+                                        comp.id,
+                                        sl.slotId,
+                                        'recruitmentStatus',
+                                        e.target.value
+                                      )
+                                    }
+                                    className={`rounded border px-2 py-1 text-[11px] font-semibold ${
+                                      sl.recruitmentStatus === '募集終了'
+                                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                        : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                    }`}
+                                  >
+                                    <option value="募集中">{t.kyujin.recruitingOpt}</option>
+                                    <option value="募集終了">{t.kyujin.closedOpt}</option>
+                                  </select>
+
+                                  <select
+                                    value={empType}
+                                    onChange={(e) =>
+                                      handleQuickUpdateSlotField(
+                                        comp.id,
+                                        sl.slotId,
+                                        'employmentType',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-sky-700"
+                                  >
+                                    {EMPLOYMENT_TYPES.map((emp) => (
+                                      <option key={emp} value={emp}>
+                                        {emp}
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  <select
+                                    value={sl.industry || comp.industry || '特定技能'}
+                                    onChange={(e) =>
+                                      handleQuickUpdateSlotField(
+                                        comp.id,
+                                        sl.slotId,
+                                        'industry',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
+                                  >
+                                    {INDUSTRIES.map((ind) => (
+                                      <option key={ind} value={ind}>
+                                        {ind}
+                                      </option>
+                                    ))}
+                                    <option value="特定技能">特定技能</option>
+                                  </select>
+
+                                  <select
+                                    value={sl.minJlpt || '要確認'}
+                                    onChange={(e) =>
+                                      handleQuickUpdateSlotField(
+                                        comp.id,
+                                        sl.slotId,
+                                        'minJlpt',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
+                                  >
+                                    {JLPT_LEVELS.map((lvl) => (
+                                      <option key={lvl} value={lvl}>
+                                        JLPT: {lvl}
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  <select
+                                    value={sl.housingSupport || '⚠️ 要確認'}
+                                    onChange={(e) =>
+                                      handleQuickUpdateSlotField(
+                                        comp.id,
+                                        sl.slotId,
+                                        'housingSupport',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
+                                  >
+                                    <option value="🏠 自社寮あり">
+                                      {uiLang === 'jp' ? '🏠 自社寮あり' : '🏠 KTX công ty'}
+                                    </option>
+                                    <option value="🏠 借上げ宿舎あり">
+                                      {uiLang === 'jp' ? '🏠 借上げ宿舎あり' : '🏠 Nhà thuê hỗ trợ'}
+                                    </option>
+                                    <option value="🏠 寮・社宅あり">
+                                      {uiLang === 'jp' ? '🏠 寮・社宅あり' : '🏠 Có KTX/Nhà ở'}
+                                    </option>
+                                    <option value="❌ 提供無">
+                                      {uiLang === 'jp' ? '❌ 提供無' : '❌ Tự túc nhà'}
+                                    </option>
+                                    <option value="⚠️ 要確認">
+                                      {uiLang === 'jp' ? '⚠️ 住居要確認' : '⚠️ Nhà: Cần xác nhận'}
+                                    </option>
+                                  </select>
+
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setKyujinDiagnosisModal(buildKyujinDiagnosisReport(comp, sl))
+                                      setKyujinConditionModal({
+                                        companyId: comp.id,
+                                        slotId: sl.slotId,
+                                        companyName: comp.companyName,
+                                        excludedNationalitiesText: (
+                                          sl.excludedNationalities || []
+                                        ).join(', '),
+                                        excludedGenders: sl.excludedGenders || [],
+                                        requiresInJapan: Boolean(sl.requiresInJapan),
+                                        requiresTokutei: Boolean(sl.requiresTokutei),
+                                        acceptedVisas: resolveKyujinSlotAcceptedVisas(comp, sl),
+                                        extraRequiredText: (sl.requiredConditions || []).join(', '),
+                                        extraNgText: (sl.ngConditions || []).join(', '),
+                                      })
                                     }
-                                    className="rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[10px] font-semibold text-[#475569] hover:border-[#16A34A] hover:text-[#16A34A] whitespace-nowrap cursor-pointer"
                                   >
-                                    🔍 採用難の理由診断・企業提出用改善提案
+                                    🪪 ビザ・{t.kyujinConds.editNgBtn}
                                   </button>
                                 </div>
 
-                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-5">
-                                  {slotBenchmark.metrics.map((m) => (
-                                    <div
-                                      key={m.key}
-                                      title={`${m.benchmarkText}\n${m.noteJa}`}
-                                      className={`rounded border px-2 py-1 text-[10px] ${
-                                        m.status === 'pass'
-                                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                                          : m.status === 'warn'
-                                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                                          : 'border-rose-200 bg-rose-50/80 text-rose-900'
-                                      }`}
+                                {/* ROW 4: 1-Line Market Benchmark Bar + Collapsible 5-Detail Accordion */}
+                                <div className="rounded border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedBenchmarkSlotIds((prev) =>
+                                          prev.includes(sl.slotId)
+                                            ? prev.filter((id) => id !== sl.slotId)
+                                            : [...prev, sl.slotId]
+                                        )
+                                      }
+                                      className="flex flex-wrap items-center gap-1.5 text-left cursor-pointer"
                                     >
-                                      <div className="flex items-center justify-between gap-1 font-bold">
-                                        <span className="truncate">
-                                          {uiLang === 'jp' ? m.labelJa : m.labelVi}
-                                        </span>
-                                        <span>
-                                          {m.status === 'pass' ? '○' : m.status === 'warn' ? '△' : '✕'}
-                                        </span>
+                                      <span
+                                        className={`rounded border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                          slotBenchmark.rank === 'S' || slotBenchmark.rank === 'A'
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                            : slotBenchmark.rank === 'B'
+                                            ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                            : 'border-rose-300 bg-rose-50 text-rose-800'
+                                        }`}
+                                      >
+                                        {slotBenchmark.rank === 'S' || slotBenchmark.rank === 'A'
+                                          ? '🔥'
+                                          : slotBenchmark.rank === 'B'
+                                          ? '⚖️'
+                                          : '⚠️'}{' '}
+                                        採用力 {slotBenchmark.rank}（{slotBenchmark.score}点）
+                                      </span>
+                                      {slotBenchmark.metrics.map((m) => {
+                                        const shortMetricLbl =
+                                          m.key === 'salary'
+                                            ? '給与'
+                                            : m.key === 'holidays'
+                                            ? '休日'
+                                            : m.key === 'housing'
+                                            ? '住居'
+                                            : m.key === 'requirements'
+                                            ? '要件'
+                                            : '記載';
+                                        const icon =
+                                          m.status === 'pass'
+                                            ? '○'
+                                            : m.status === 'warn'
+                                            ? '△'
+                                            : '✕';
+                                        return (
+                                          <span
+                                            key={m.key}
+                                            title={`${m.labelJa}: ${m.actualText} / ${m.noteJa}`}
+                                            className={`rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                              m.status === 'pass'
+                                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                                : m.status === 'warn'
+                                                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                                            }`}
+                                          >
+                                            {shortMetricLbl}
+                                            {icon}
+                                          </span>
+                                        );
+                                      })}
+                                      <span className="ml-1 text-[10px] font-semibold text-[#64748B]">
+                                        {isAccordionOpen ? '詳細を閉じる ▲' : '詳細を見る ▼'}
+                                      </span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setKyujinDiagnosisModal(buildKyujinDiagnosisReport(comp, sl))
+                                      }
+                                      className="rounded border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                                    >
+                                      🔍 診断・改善提案
+                                    </button>
+                                  </div>
+
+                                  {isAccordionOpen && (
+                                    <div className="mt-2 space-y-2 border-t border-[#E2E8F0] pt-2">
+                                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-5">
+                                        {slotBenchmark.metrics.map((m) => (
+                                          <div
+                                            key={m.key}
+                                            title={`${m.benchmarkText}\n${m.noteJa}`}
+                                            className={`rounded border px-2 py-1 text-[10px] ${
+                                              m.status === 'pass'
+                                                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                                : m.status === 'warn'
+                                                ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                                                : 'border-rose-200 bg-rose-50/80 text-rose-900'
+                                            }`}
+                                          >
+                                            <div className="flex items-center justify-between gap-1 font-bold">
+                                              <span className="truncate">
+                                                {uiLang === 'jp' ? m.labelJa : m.labelVi}
+                                              </span>
+                                              <span>
+                                                {m.status === 'pass' ? '○' : m.status === 'warn' ? '△' : '✕'}
+                                              </span>
+                                            </div>
+                                            <div className="truncate font-mono text-[9.5px] font-semibold">
+                                              {m.actualText}
+                                            </div>
+                                            <div className="truncate text-[9px] opacity-85">{m.noteJa}</div>
+                                          </div>
+                                        ))}
                                       </div>
-                                      <div className="truncate font-mono text-[9.5px] font-semibold">
-                                        {m.actualText}
+
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                        <span className="font-semibold text-[#475569]">🪪 対象ビザ:</span>
+                                        {(() => {
+                                          const activeVisas = resolveKyujinSlotAcceptedVisas(comp, sl);
+                                          return KYUJIN_TARGET_VISA_OPTIONS.map((vOpt) => {
+                                            const checked = activeVisas.includes(vOpt);
+                                            const shortLbl =
+                                              vOpt === '技術・人文知識・国際業務（技人国）' ? '技人国' : vOpt;
+                                            return (
+                                              <button
+                                                key={vOpt}
+                                                type="button"
+                                                onClick={() =>
+                                                  handleToggleSlotAcceptedVisa(comp.id, sl.slotId, vOpt)
+                                                }
+                                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold cursor-pointer ${
+                                                  checked
+                                                    ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                                    : 'border-[#E2E8F0] bg-white text-[#64748B]'
+                                                }`}
+                                              >
+                                                <span>{checked ? '☑' : '☐'}</span>
+                                                <span>{shortLbl}</span>
+                                              </button>
+                                            );
+                                          });
+                                        })()}
+                                        {(sl.requiredConditions || []).map((reqTag) => (
+                                          <span
+                                            key={reqTag}
+                                            className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700"
+                                          >
+                                            ✓ {reqTag}
+                                          </span>
+                                        ))}
+                                        {(sl.ngConditions || []).map((ngTag) => (
+                                          <span
+                                            key={ngTag}
+                                            className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700"
+                                          >
+                                            🚫 {ngTag}
+                                          </span>
+                                        ))}
                                       </div>
-                                      <div className="truncate text-[9px] opacity-85">{m.noteJa}</div>
+
+                                      {sl.jobDescription && (
+                                        <p className="text-[11px] leading-relaxed text-[#475569]">
+                                          {sl.jobDescription}
+                                        </p>
+                                      )}
                                     </div>
-                                  ))}
+                                  )}
                                 </div>
                               </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
                     );
                   })
                 )}
@@ -18735,9 +19373,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   },
                                 ] as const
                               ).map((item) => (
-                                <div
+                                <button
                                   key={item.rank}
-                                  className={`rounded-md border px-3 py-2 ${item.cls}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setKyujinStatusFilter('open');
+                                    setKyujinRankFilter(
+                                      item.rank === 'S' || item.rank === 'A' ? 'SA' : item.rank
+                                    );
+                                    setActiveTab('kyujin');
+                                  }}
+                                  className={`rounded-md border px-3 py-2 text-left transition-shadow hover:shadow-sm cursor-pointer ${item.cls}`}
                                 >
                                   <div className="flex items-center justify-between gap-1.5">
                                     <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${item.badgeCls}`}>
@@ -18748,10 +19394,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     </span>
                                   </div>
                                   <div className="mt-1 font-mono text-base font-bold tabular-nums">
-                                    {kyujinRankSummary.rankCounts[item.rank]}件
+                                    {kyujinRankSummary.rankCounts[item.rank]}件 →
                                   </div>
                                   <div className="text-[10px] opacity-85 truncate">{item.label}</div>
-                                </div>
+                                </button>
                               ))}
                             </div>
 
