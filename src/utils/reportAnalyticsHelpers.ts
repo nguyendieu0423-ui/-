@@ -21,6 +21,7 @@ import {
   extractConfirmedResidencePrefecture,
   extractDeclineReason,
   getEffectiveProposedCompany,
+  isActualProposedRecord,
   splitDesiredIndustriesSafely,
 } from './crmHelpers';
 import {
@@ -1447,9 +1448,99 @@ export function resolveReportPeriodRange(params: {
 }
 
 function isYmdInPeriod(ymd: string, range: ReportPeriodRange): boolean {
-  if (range.isAll) return true;
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+  if (range.isAll) return true;
   return ymd >= range.startYmd && ymd <= range.endYmd;
+}
+
+const MENDAN_REACHED_OR_PAST_STATUSES = new Set<string>([
+  '面談済み',
+  '履歴書作成中',
+  'オーダー開拓中（希望条件マッチ待ち）',
+  '面談済・提案不可（条件不一致・終了）',
+  '企業提案中',
+  '書類選考中',
+  '面接調整中',
+  '1次面接予定',
+  '2次面接予定',
+  '結果待ち',
+  '内定',
+  '内定承諾',
+  '入社手続き中',
+  '入社済み',
+  '入社済み（他部署引継ぎ完了）',
+  '他社内定・支援終了',
+  '不合格',
+  '面接不合格',
+  '内定辞退',
+  '選考中辞退',
+]);
+
+const INTERVIEW_STAGE_OR_PAST_STATUSES = new Set<string>([
+  '面接調整中',
+  '1次面接予定',
+  '2次面接予定',
+  '結果待ち',
+  '内定',
+  '内定承諾',
+  '入社手続き中',
+  '入社済み',
+  '入社済み（他部署引継ぎ完了）',
+  '面接不合格',
+  '内定辞退',
+]);
+
+const NAITEI_OR_JOINED_STATUSES = new Set<string>([
+  '内定',
+  '内定承諾',
+  '入社手続き中',
+  '入社済み',
+  '入社済み（他部署引継ぎ完了）',
+]);
+
+export function hasActualMendanForReport(c: Partial<Candidate>): boolean {
+  const st = String(c.progressStatus || '').trim();
+  const explicitMendanYmd = normalizeFlexibleDateToYmd(c.mendanDate);
+  const explicitIvYmd = normalizeFlexibleDateToYmd(c.interviewDate);
+  if (explicitMendanYmd || explicitIvYmd) return true;
+  if (st === '新規相談' || st === '相談終了・未推薦（相談段階見送り）') return false;
+  if (isActualProposedRecord(c)) return true;
+  return MENDAN_REACHED_OR_PAST_STATUSES.has(st);
+}
+
+export function hasActualInterviewForReport(c: Partial<Candidate>): boolean {
+  const st = String(c.progressStatus || '').trim();
+  const explicitIvYmd = normalizeFlexibleDateToYmd(c.interviewDate);
+  if (explicitIvYmd) return true;
+  if (st === '新規相談') return false;
+  if (INTERVIEW_STAGE_OR_PAST_STATUSES.has(st)) return true;
+  if (st === '不合格' || st === '選考中辞退') {
+    const ctx = `${c.memo || ''} ${c.declineReason || ''}`;
+    return /(?:1次面接|2次面接|面接実施|面接後|面接不合格|面接結果)/.test(ctx);
+  }
+  return false;
+}
+
+export function computeCanonicalFunnelCounts(candidates: Candidate[]): {
+  registeredCount: number;
+  mendanCount: number;
+  proposedCount: number;
+  interviewCount: number;
+} {
+  let mendanCount = 0;
+  let proposedCount = 0;
+  let interviewCount = 0;
+  for (const c of candidates || []) {
+    if (hasActualMendanForReport(c)) mendanCount += 1;
+    if (isActualProposedRecord(c)) proposedCount += 1;
+    if (hasActualInterviewForReport(c)) interviewCount += 1;
+  }
+  return {
+    registeredCount: (candidates || []).length,
+    mendanCount: Math.max(mendanCount, proposedCount, interviewCount),
+    proposedCount,
+    interviewCount,
+  };
 }
 
 function resolveCandidateRegistrationYmd(c: Candidate): string {
@@ -1518,6 +1609,7 @@ export function evaluateMultiMetricPeriodReport(params: {
             resolveCandidateRegistrationYmd(c),
             normalizeFlexibleDateToYmd(c.mendanDate),
             normalizeFlexibleDateToYmd(c.proposalDate),
+            normalizeFlexibleDateToYmd(c.interviewDate),
             normalizeFlexibleDateToYmd(c.naiteiAcceptedDate),
             normalizeFlexibleDateToYmd(c.expectedJoinDate),
           ].forEach((d) => {
@@ -1569,63 +1661,67 @@ export function evaluateMultiMetricPeriodReport(params: {
   for (const c of candidates) {
     const st = String(c.progressStatus || '').trim();
     const regYmd = resolveCandidateRegistrationYmd(c);
-    if (isYmdInPeriod(regYmd, range)) {
+    if (range.isAll || isYmdInPeriod(regYmd, range)) {
       registeredCount += 1;
       bumpMonth(regYmd, 'registeredCount');
     }
 
-    const mendanYmd =
-      normalizeFlexibleDateToYmd(c.mendanDate) ||
-      (['面談済み', '履歴書作成中', '面談済・提案不可（条件不一致・終了）'].includes(st)
-        ? regYmd
-        : '');
-    if (isYmdInPeriod(mendanYmd, range)) {
-      mendanCount += 1;
-      bumpMonth(mendanYmd, 'mendanCount');
-    }
-
-    const propYmd =
-      normalizeFlexibleDateToYmd(c.proposalDate) ||
-      (Array.isArray(c.proposalHistory) && c.proposalHistory.length > 0
+    const explicitMendanYmd = normalizeFlexibleDateToYmd(c.mendanDate);
+    const explicitIvYmd = normalizeFlexibleDateToYmd(c.interviewDate);
+    const latestHistoryPropYmd =
+      Array.isArray(c.proposalHistory) && c.proposalHistory.length > 0
         ? normalizeFlexibleDateToYmd(c.proposalHistory[c.proposalHistory.length - 1]?.date)
-        : '');
-    if (
-      st !== '相談終了・未推薦（相談段階見送り）' &&
-      st !== '面談済・提案不可（条件不一致・終了）' &&
-      propYmd &&
-      isYmdInPeriod(propYmd, range)
-    ) {
+        : '';
+    const explicitPropYmd = normalizeFlexibleDateToYmd(c.proposalDate) || latestHistoryPropYmd;
+    const explicitNaiteiYmd = normalizeFlexibleDateToYmd(c.naiteiAcceptedDate);
+    const explicitJoinYmd = normalizeFlexibleDateToYmd(c.expectedJoinDate);
+
+    // 1. Mendan count: requires actual mendanDate/interviewDate or status >= 面談済み (never 新規相談 without date)
+    const hasMendan = hasActualMendanForReport(c);
+    const effectiveMendanYmd =
+      explicitMendanYmd ||
+      (hasMendan ? explicitPropYmd || explicitIvYmd || explicitNaiteiYmd || regYmd : '');
+    if (hasMendan && (range.isAll || isYmdInPeriod(effectiveMendanYmd, range))) {
+      mendanCount += 1;
+      bumpMonth(effectiveMendanYmd, 'mendanCount');
+    }
+
+    // 2. Proposed count: 100% synchronized with 「推薦済み」 list (isActualProposedRecord)
+    const isProposed = isActualProposedRecord(c);
+    const effectivePropYmd =
+      explicitPropYmd ||
+      (isProposed ? explicitIvYmd || explicitNaiteiYmd || explicitMendanYmd || regYmd : '');
+    if (isProposed && (range.isAll || isYmdInPeriod(effectivePropYmd, range))) {
       proposedCount += 1;
-      bumpMonth(propYmd, 'proposedCount');
+      bumpMonth(effectivePropYmd, 'proposedCount');
     }
 
-    const ivYmd = normalizeFlexibleDateToYmd(c.interviewDate);
-    if (isYmdInPeriod(ivYmd, range)) {
-      interviewCount += 1;
-      bumpMonth(ivYmd, 'interviewCount');
-    }
-
-    const isNaiteiSt = [
-      '内定',
-      '内定承諾',
-      '入社手続き中',
-      '入社済み',
-      '入社済み（他部署引継ぎ完了）',
-    ].includes(st);
-    const naiteiYmd =
-      normalizeFlexibleDateToYmd(c.naiteiAcceptedDate) ||
-      (isNaiteiSt
-        ? normalizeFlexibleDateToYmd(c.expectedJoinDate) || propYmd || regYmd
+    // 3. Interview count: requires actual interviewDate or status >= 面接選考中 / 面接不合格 (never 新規相談 or empty interviewDate)
+    const hasInterview = hasActualInterviewForReport(c);
+    const effectiveIvYmd =
+      explicitIvYmd ||
+      (hasInterview
+        ? explicitNaiteiYmd || explicitJoinYmd || explicitPropYmd || explicitMendanYmd || regYmd
         : '');
-    if (isNaiteiSt && isYmdInPeriod(naiteiYmd, range)) {
+    if (hasInterview && (range.isAll || isYmdInPeriod(effectiveIvYmd, range))) {
+      interviewCount += 1;
+      bumpMonth(effectiveIvYmd, 'interviewCount');
+    }
+
+    // 4. Naitei count
+    const isNaiteiSt = NAITEI_OR_JOINED_STATUSES.has(st);
+    const naiteiYmd =
+      explicitNaiteiYmd ||
+      (isNaiteiSt ? explicitJoinYmd || explicitPropYmd || explicitIvYmd || regYmd : '');
+    if (isNaiteiSt && (range.isAll || isYmdInPeriod(naiteiYmd, range))) {
       naiteiCount += 1;
       bumpMonth(naiteiYmd, 'naiteiCount');
     }
 
+    // 5. Joined count
     if (st === '入社済み' || st === '入社手続き中' || st === '入社済み（他部署引継ぎ完了）') {
-      const joinYmd =
-        normalizeFlexibleDateToYmd(c.expectedJoinDate) || naiteiYmd || regYmd;
-      if (isYmdInPeriod(joinYmd, range)) {
+      const joinYmd = explicitJoinYmd || naiteiYmd || regYmd;
+      if (range.isAll || isYmdInPeriod(joinYmd, range)) {
         joinedCount += 1;
         bumpMonth(joinYmd, 'joinedCount');
         const pk = normalizePersonNameKey(c.name || c.fbName) || c.id;
@@ -1633,10 +1729,13 @@ export function evaluateMultiMetricPeriodReport(params: {
       }
     }
 
-    if (st === '相談終了・未推薦（相談段階見送り）' && isYmdInPeriod(regYmd, range)) {
+    if (st === '相談終了・未推薦（相談段階見送り）' && (range.isAll || isYmdInPeriod(regYmd, range))) {
       preProposalClosedCount += 1;
     }
-    if (st === '面談済・提案不可（条件不一致・終了）' && isYmdInPeriod(mendanYmd || regYmd, range)) {
+    if (
+      st === '面談済・提案不可（条件不一致・終了）' &&
+      (range.isAll || isYmdInPeriod(effectiveMendanYmd || regYmd, range))
+    ) {
       postMendanUnproposableCount += 1;
     }
   }
@@ -1655,8 +1754,9 @@ export function evaluateMultiMetricPeriodReport(params: {
   for (const r of resignations) {
     const rYmd =
       normalizeFlexibleDateToYmd(r.resignationDate) ||
-      normalizeFlexibleDateToYmd(r.lastWorkDate);
-    if (isYmdInPeriod(rYmd, range)) {
+      normalizeFlexibleDateToYmd(r.lastWorkDate) ||
+      normalizeFlexibleDateToYmd(r.updatedAt?.slice(0, 10));
+    if (range.isAll || isYmdInPeriod(rYmd, range)) {
       resignedCount += 1;
       bumpMonth(rYmd, 'resignedCount');
     }

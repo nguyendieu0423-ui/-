@@ -11,6 +11,7 @@ import type {
   WeeklyFollowupRecord,
 } from '../types/crm';
 import { getJstTodayYmd, normalizeFlexibleDateToYmd } from './resignationHelpers';
+import { computeCanonicalFunnelCounts } from './reportAnalyticsHelpers';
 import { computeWeeklyFollowupScheduleStatus } from './weeklyFollowupHelpers';
 
 export const KPI_PERIOD_TARGET_NAITEI = 430;
@@ -470,11 +471,10 @@ export function evaluateMonthlyKpi(params: {
 
   const simulator = buildKpiSimulatorOptions(Math.max(0, monthTarget - achievedPoints), settings);
 
-  // Funnel breakdown across entire candidate pool: 相談 → 面談予定/済 → 推薦済み → 内定応諾
-  let consultationCount = 0;
-  let mendanCount = 0;
-  let proposedCount = 0;
+  // Funnel breakdown across entire candidate pool: 相談 → 面談実施 → 企業推薦 → 内定応諾
+  const canonicalFunnel = computeCanonicalFunnelCounts(candidates);
   let droppedCount = 0;
+  let proposedCount = 0;
 
   for (const c of candidates) {
     const st = String(c.progressStatus || '').trim();
@@ -482,25 +482,14 @@ export function evaluateMonthlyKpi(params: {
       droppedCount += 1;
       continue;
     }
-    if (KPI_NAITEI_ACCEPTED_STATUSES.includes(st)) {
-      continue; // counted in periodTotalCount
-    }
-    if (
-      st === '内定' ||
-      PROPOSED_IN_PROGRESS_STATUSES.includes(st) ||
-      Boolean(c.proposedCompany && c.proposedCompany.trim())
-    ) {
+    if (!KPI_NAITEI_ACCEPTED_STATUSES.includes(st) && (st === '内定' || PROPOSED_IN_PROGRESS_STATUSES.includes(st))) {
       proposedCount += 1;
-    } else if (['面談調整中', '面談済み', '履歴書作成中'].includes(st)) {
-      mendanCount += 1;
-    } else {
-      consultationCount += 1;
     }
   }
 
   const totalPool = candidates.length || 1;
-  const reachedMendanOrBeyond = mendanCount + proposedCount + periodTotalCount;
-  const reachedProposedOrBeyond = proposedCount + periodTotalCount;
+  const reachedProposedOrBeyond = Math.max(canonicalFunnel.proposedCount, periodTotalCount);
+  const reachedMendanOrBeyond = Math.max(canonicalFunnel.mendanCount, reachedProposedOrBeyond);
 
   const funnelSteps: FunnelStepStat[] = [
     {

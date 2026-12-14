@@ -700,3 +700,331 @@ export function buildShortageEigyoRequestMessage(params: {
     'すでに履歴書作成・面談済みの即推薦可能な候補者も多数待機しておりますので、該当企業様の新規開拓・条件追加がございましたらぜひご共有ください。よろしくお願いいたします！',
   ].join('\n');
 }
+
+export interface KyujinEvaluatedItem {
+  company: KyujinCompany;
+  slot: KyujinSlot;
+  evaluation: KyujinSlotBenchmarkResult;
+  jobCodeTag: string;
+  issueSummaryJa: string;
+}
+
+export interface KyujinRankSummary {
+  totalOpenSlots: number;
+  avgScore: number;
+  rankCounts: Record<KyujinBenchmarkRank, number>;
+  rankPcts: Record<KyujinBenchmarkRank, number>;
+  priorityItems: KyujinEvaluatedItem[];
+  cRankItems: KyujinEvaluatedItem[];
+}
+
+export interface KyujinAggregateReportResult {
+  titleJa: string;
+  subtitleJa: string;
+  targetCount: number;
+  avgScore: number;
+  avgRank: KyujinBenchmarkRank;
+  reportTextJa: string;
+  nippoSummaryTextJa: string;
+}
+
+function formatKyujinJobCodeTag(slot: KyujinSlot): string {
+  const clean = String(slot.jobCode || '')
+    .replace(/^#+/, '')
+    .trim();
+  if (clean) return `#${clean}`;
+  const tail = String(slot.slotId || '').slice(-4).trim();
+  return tail ? `#${tail}` : '#案件';
+}
+
+function scoreToBenchmarkRank(score: number): KyujinBenchmarkRank {
+  if (score >= 86) return 'S';
+  if (score >= 72) return 'A';
+  if (score >= 52) return 'B';
+  return 'C';
+}
+
+function summarizeSlotIssuesJa(evaluation: KyujinSlotBenchmarkResult): string {
+  const nonPass = evaluation.metrics.filter((m) => m.status !== 'pass');
+  if (nonPass.length === 0) {
+    return '市場相場水準を満たす好条件（SNS露出強化推奨）';
+  }
+  return nonPass
+    .map((m) => {
+      if (m.key === 'salary') return `給与相場割れ(${m.actualText})`;
+      if (m.key === 'holidays') return `休日不足(${m.actualText})`;
+      if (m.key === 'housing') return '社宅・住居支援なし';
+      if (m.key === 'requirements') return `要件厳格(${m.noteJa})`;
+      return `記載不備/FB未投稿(${m.noteJa})`;
+    })
+    .join('／');
+}
+
+function buildSection2ProposalsFromBottlenecks(
+  bottleneckCounts: Record<KyujinBottleneckKey, number>
+): string[] {
+  const lines: string[] = [];
+  if (bottleneckCounts.low_salary > 0) {
+    lines.push(
+      `・【給与・手取り水準の見直し（該当 ${bottleneckCounts.low_salary}件）】基本給または固定手当を月額＋1万〜2万円ほど引き上げ、月給21〜23万円以上・手取り17.5万〜19.5万円水準をご提示いただけますと書類応募数・内定承諾率が大きく改善いたします。`
+    );
+  }
+  if (bottleneckCounts.low_holidays > 0) {
+    lines.push(
+      `・【年間休日数の改善（該当 ${bottleneckCounts.low_holidays}件）】年間休日を最低96日〜業界標準の105日以上へ引き上げるか、シフト調整による連休取得可・有給取得実績の明記をご検討ください。`
+    );
+  }
+  if (bottleneckCounts.no_housing > 0) {
+    lines.push(
+      `・【社宅・住居サポートの追加（該当 ${bottleneckCounts.no_housing}件）】転職希望者の約70%が寮・社宅を希望しております。借上げ社宅（自己負担3〜4万円台目安）または住宅手当（月1〜2万円）の新設をご相談いただけますと全国からの推薦が可能になります。`
+    );
+  }
+  if (bottleneckCounts.high_reqs > 0) {
+    lines.push(
+      `・【応募要件（日本語・経験・資格）の緩和（該当 ${bottleneckCounts.high_reqs}件）】現在求職者プールの約75〜80%がN4/JFT/N3・未経験層のため、N4〜N3水準・未経験可・国籍制限緩和へ条件を広げていただくことで紹介母数を3〜4倍に拡大できます。`
+    );
+  }
+  if (bottleneckCounts.poor_listing > 0) {
+    lines.push(
+      `・【求人票の記載補足・FB集客強化（該当 ${bottleneckCounts.poor_listing}件）】「勤務地＝全国」や残業時間未記入・JLPT表記揺れを企業様へ確認のうえ詳細化し、Facebook求人投稿を定期実施して露出を強化いたします。`
+    );
+  }
+  if (lines.length === 0) {
+    lines.push(
+      '・現在の募集条件は市場相場を概ね満たしております。高待遇ポイント（給与・休日・住宅支援）を訴求したSNS定期投稿と、書類提出後3日以内の迅速な面接設定により早期決定を狙えます。'
+    );
+  }
+  return lines;
+}
+
+export function aggregateKyujinRankSummary(kyujins: KyujinCompany[]): KyujinRankSummary {
+  const rankCounts: Record<KyujinBenchmarkRank, number> = { S: 0, A: 0, B: 0, C: 0 };
+  const evaluatedOpen: KyujinEvaluatedItem[] = [];
+  let scoreSum = 0;
+
+  (kyujins || []).forEach((company) => {
+    if (company.recruitmentStatus === '募集終了') return;
+    (company.areaBreakdown || []).forEach((slot) => {
+      if (slot.recruitmentStatus === '募集終了') return;
+      const evaluation = evaluateKyujinMarketBenchmark(company, slot);
+      rankCounts[evaluation.rank] += 1;
+      scoreSum += evaluation.score;
+      evaluatedOpen.push({
+        company,
+        slot,
+        evaluation,
+        jobCodeTag: formatKyujinJobCodeTag(slot),
+        issueSummaryJa: summarizeSlotIssuesJa(evaluation),
+      });
+    });
+  });
+
+  const totalOpenSlots = evaluatedOpen.length;
+  const avgScore = totalOpenSlots > 0 ? Math.round(scoreSum / totalOpenSlots) : 0;
+  const rankPcts: Record<KyujinBenchmarkRank, number> = {
+    S: totalOpenSlots > 0 ? Math.round((rankCounts.S / totalOpenSlots) * 100) : 0,
+    A: totalOpenSlots > 0 ? Math.round((rankCounts.A / totalOpenSlots) * 100) : 0,
+    B: totalOpenSlots > 0 ? Math.round((rankCounts.B / totalOpenSlots) * 100) : 0,
+    C: totalOpenSlots > 0 ? Math.round((rankCounts.C / totalOpenSlots) * 100) : 0,
+  };
+
+  const sortedByUrgency = [...evaluatedOpen].sort((a, b) => {
+    if (a.evaluation.score !== b.evaluation.score) {
+      return a.evaluation.score - b.evaluation.score;
+    }
+    return b.evaluation.bottlenecks.length - a.evaluation.bottlenecks.length;
+  });
+
+  const cRankItems = sortedByUrgency.filter((it) => it.evaluation.rank === 'C');
+  const priorityItems = sortedByUrgency.filter(
+    (it) =>
+      it.evaluation.rank === 'C' ||
+      it.evaluation.bottlenecks.includes('poor_listing') ||
+      it.evaluation.bottlenecks.length >= 2
+  );
+
+  return {
+    totalOpenSlots,
+    avgScore,
+    rankCounts,
+    rankPcts,
+    priorityItems,
+    cRankItems,
+  };
+}
+
+export function buildCompanyKyujinAggregateReport(
+  comp: KyujinCompany
+): KyujinAggregateReportResult {
+  const compName = String(comp.companyName || '対象企業様').trim();
+  const openSlots = (comp.areaBreakdown || []).filter(
+    (sl) => sl.recruitmentStatus !== '募集終了'
+  );
+  const targetSlots = openSlots.length > 0 ? openSlots : comp.areaBreakdown || [];
+  const usingOpenOnly = openSlots.length > 0;
+
+  const evaluated = targetSlots.map((slot) => {
+    const evaluation = evaluateKyujinMarketBenchmark(comp, slot);
+    return {
+      company: comp,
+      slot,
+      evaluation,
+      jobCodeTag: formatKyujinJobCodeTag(slot),
+      issueSummaryJa: summarizeSlotIssuesJa(evaluation),
+    };
+  });
+
+  const targetCount = evaluated.length;
+  const avgScore =
+    targetCount > 0
+      ? Math.round(evaluated.reduce((sum, it) => sum + it.evaluation.score, 0) / targetCount)
+      : 0;
+  const avgRank = scoreToBenchmarkRank(avgScore);
+
+  const rankCounts: Record<KyujinBenchmarkRank, number> = { S: 0, A: 0, B: 0, C: 0 };
+  const bottleneckCounts: Record<KyujinBottleneckKey, number> = {
+    low_salary: 0,
+    low_holidays: 0,
+    no_housing: 0,
+    high_reqs: 0,
+    poor_listing: 0,
+  };
+
+  evaluated.forEach((it) => {
+    rankCounts[it.evaluation.rank] += 1;
+    it.evaluation.bottlenecks.forEach((bk) => {
+      bottleneckCounts[bk] += 1;
+    });
+  });
+
+  const slotLines = evaluated
+    .sort((a, b) => a.evaluation.score - b.evaluation.score)
+    .map((it) => {
+      const ind = it.slot.industry || comp.industry || '特定技能';
+      const area = it.slot.area || 'エリア要確認';
+      const facility = it.slot.facilityName ? `（${it.slot.facilityName}）` : '';
+      return `・${it.jobCodeTag} [${it.evaluation.rank}ランク/${it.evaluation.score}点] ${ind} · ${area}${facility}\n　課題：${it.issueSummaryJa}`;
+    });
+
+  const proposalLines = buildSection2ProposalsFromBottlenecks(bottleneckCounts);
+  const rankBreakdownText = `S:${rankCounts.S}件 / A:${rankCounts.A}件 / B:${rankCounts.B}件 / C:${rankCounts.C}件`;
+
+  const reportTextJa = [
+    `【企業別 採用力診断・条件改善ご提案レポート】`,
+    `対象企業：${compName}`,
+    `集計対象：${usingOpenOnly ? '募集中案件' : '登録案件'} ${targetCount}件 ／ 平均採用力スコア：${avgScore}点（${avgRank}ランク相当 · ${rankBreakdownText}）`,
+    '',
+    `① 現状分析（市場相場との比較）`,
+    ...slotLines,
+    '',
+    `② 採用率向上に向けた条件改善のご提案（営業確認・企業提出用）`,
+    ...proposalLines,
+  ].join('\n');
+
+  const topWeaknessNames = Object.entries(bottleneckCounts)
+    .filter(([, cnt]) => cnt > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, cnt]) => `${KYUJIN_BOTTLENECK_META[k as KyujinBottleneckKey].labelJa}(${cnt}件)`)
+    .join('、');
+
+  const nippoSummaryTextJa = `・【求人条件分析】${compName}（対象${targetCount}件・平均${avgScore}点/${avgRank}ランク）：${topWeaknessNames || '市場標準水準'}`;
+
+  return {
+    titleJa: `📊 企業別改善レポート｜${compName}`,
+    subtitleJa: `${usingOpenOnly ? '募集中' : '全枠'} ${targetCount}件 · 平均スコア ${avgScore}点（${avgRank}ランク · ${rankBreakdownText}）`,
+    targetCount,
+    avgScore,
+    avgRank,
+    reportTextJa,
+    nippoSummaryTextJa,
+  };
+}
+
+export function buildBatchKyujinAggregateReport(
+  items: Array<{ company: KyujinCompany; slot: KyujinSlot }>,
+  contextLabelJa = '選択・絞り込み中求人'
+): KyujinAggregateReportResult {
+  const evaluated: KyujinEvaluatedItem[] = items.map(({ company, slot }) => {
+    const evaluation = evaluateKyujinMarketBenchmark(company, slot);
+    return {
+      company,
+      slot,
+      evaluation,
+      jobCodeTag: formatKyujinJobCodeTag(slot),
+      issueSummaryJa: summarizeSlotIssuesJa(evaluation),
+    };
+  });
+
+  const targetCount = evaluated.length;
+  const avgScore =
+    targetCount > 0
+      ? Math.round(evaluated.reduce((sum, it) => sum + it.evaluation.score, 0) / targetCount)
+      : 0;
+  const avgRank = scoreToBenchmarkRank(avgScore);
+
+  const rankCounts: Record<KyujinBenchmarkRank, number> = { S: 0, A: 0, B: 0, C: 0 };
+  const bottleneckCounts: Record<KyujinBottleneckKey, number> = {
+    low_salary: 0,
+    low_holidays: 0,
+    no_housing: 0,
+    high_reqs: 0,
+    poor_listing: 0,
+  };
+
+  evaluated.forEach((it) => {
+    rankCounts[it.evaluation.rank] += 1;
+    it.evaluation.bottlenecks.forEach((bk) => {
+      bottleneckCounts[bk] += 1;
+    });
+  });
+
+  const slotLines = [...evaluated]
+    .sort((a, b) => a.evaluation.score - b.evaluation.score)
+    .map((it) => {
+      const compName = it.company.companyName || '対象企業';
+      const ind = it.slot.industry || it.company.industry || '特定技能';
+      const area = it.slot.area || 'エリア要確認';
+      return `・${compName}（${it.jobCodeTag}）[${it.evaluation.rank}ランク/${it.evaluation.score}点] ${ind} · ${area}\n　弱点：${it.issueSummaryJa}`;
+    });
+
+  const proposalLines = buildSection2ProposalsFromBottlenecks(bottleneckCounts);
+  const rankBreakdownText = `S:${rankCounts.S}件 / A:${rankCounts.A}件 / B:${rankCounts.B}件 / C:${rankCounts.C}件`;
+  const companyCount = new Set(evaluated.map((it) => it.company.id || it.company.companyName)).size;
+
+  const bottleneckStatLine =
+    (Object.keys(bottleneckCounts) as KyujinBottleneckKey[])
+      .filter((k) => bottleneckCounts[k] > 0)
+      .sort((a, b) => bottleneckCounts[b] - bottleneckCounts[a])
+      .map((k) => `${KYUJIN_BOTTLENECK_META[k].labelJa}: ${bottleneckCounts[k]}件`)
+      .join(' ／ ') || '大きな阻害要因なし';
+
+  const reportTextJa = [
+    `【求人ボトルネック一括診断・条件改善ご提案レポート（${contextLabelJa}）】`,
+    `対象件数：${companyCount}社・${targetCount}案件 ／ 平均採用力スコア：${avgScore}点（${avgRank}ランク相当 · ${rankBreakdownText}）`,
+    `主な採用難要因集計：${bottleneckStatLine}`,
+    '',
+    `① 現状分析（市場相場との比較・案件別リスト）`,
+    ...(slotLines.length > 0 ? slotLines : ['・該当求人がありません。']),
+    '',
+    `② 採用率向上に向けた条件改善のご提案（営業共有・企業交渉用）`,
+    ...proposalLines,
+  ].join('\n');
+
+  const topCodes = evaluated
+    .slice(0, 5)
+    .map((it) => `${it.company.companyName}${it.jobCodeTag}`)
+    .join('、');
+
+  const nippoSummaryTextJa = `・【要条件改善求人（${contextLabelJa} ${targetCount}件・平均${avgScore}点）】${bottleneckStatLine}${topCodes ? `（例：${topCodes}）` : ''}`;
+
+  return {
+    titleJa: `📝 一括条件改善レポート（${contextLabelJa}）`,
+    subtitleJa: `${companyCount}社 · ${targetCount}案件 · 平均スコア ${avgScore}点（${avgRank}ランク）`,
+    targetCount,
+    avgScore,
+    avgRank,
+    reportTextJa,
+    nippoSummaryTextJa,
+  };
+}
+

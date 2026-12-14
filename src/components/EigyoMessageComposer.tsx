@@ -247,12 +247,43 @@ export const EigyoMessageComposer: React.FC<EigyoMessageComposerProps> = ({
       )}
 
       {/* Editable Preview Textarea */}
-      <textarea
-        rows={rows}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-emerald-200 bg-white p-2.5 text-xs leading-relaxed text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
-      />
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold text-emerald-900">
+          <span>
+            ✏️{' '}
+            {isJp
+              ? '送信前に内容を直接編集できます（下の枠内をクリックして修正可能）'
+              : 'Có thể đọc lại và chỉnh sửa trực tiếp từng chữ trong khung bên dưới trước khi bấm Copy'}
+          </span>
+          <span className="font-mono text-[#64748B] tabular-nums">
+            {value.length}文字
+          </span>
+        </div>
+        <textarea
+          rows={Math.max(rows, 8)}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full rounded-lg border border-emerald-300 bg-white p-2.5 text-xs leading-relaxed text-[#0F172A] focus:border-[#16A34A] focus:ring-2 focus:ring-emerald-200 focus:outline-none"
+        />
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+              justCopied
+                ? 'bg-emerald-700 text-white'
+                : 'bg-[#16A34A] text-white hover:bg-[#15803D]'
+            }`}
+          >
+            {justCopied ? (
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {justCopied ? '✅ コピーしました' : '📋 コピーする'}
+          </button>
+        </div>
+      </div>
 
       {/* Custom Instruction AI Rewrite Bar */}
       <div className="rounded-lg border border-indigo-200 bg-white p-2.5 space-y-1.5">

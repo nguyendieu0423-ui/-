@@ -592,8 +592,9 @@ export const IndustryMomComparisonChart: React.FC<{
 export const SupplyDemandComparisonChart: React.FC<{
   gaps: SupplyDemandGapItem[];
   uiLang: 'vi' | 'jp';
+  selectedIndustry?: string;
   onCopyShortageEigyo?: (gap: SupplyDemandGapItem, mode: 'standard' | 'short') => void;
-}> = ({ gaps, uiLang, onCopyShortageEigyo }) => {
+}> = ({ gaps, uiLang, selectedIndustry, onCopyShortageEigyo }) => {
   const isJp = uiLang === 'jp';
   const rows = gaps.slice(0, 6);
   const maxVal = Math.max(
@@ -642,6 +643,7 @@ export const SupplyDemandComparisonChart: React.FC<{
             const isShortage =
               g.status === 'need_more_jobs' ||
               (g.candidateDemand > g.openKyujinSlots && g.gap >= 3);
+            const isSelected = Boolean(selectedIndustry && selectedIndustry === g.industry);
             const candWidthPct =
               g.candidateDemand > 0
                 ? Math.max(6, Math.round((g.candidateDemand / maxVal) * 100))
@@ -658,7 +660,7 @@ export const SupplyDemandComparisonChart: React.FC<{
                   isShortage
                     ? 'border-rose-300 bg-rose-50/70'
                     : 'border-[#E2E8F0] bg-white'
-                }`}
+                } ${isSelected ? 'ring-2 ring-rose-400/70' : ''}`}
               >
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span

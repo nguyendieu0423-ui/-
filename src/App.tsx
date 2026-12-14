@@ -233,9 +233,14 @@ import {
 } from './utils/crmHelpers';
 import {
   aggregateKyujinBottlenecks,
+  aggregateKyujinRankSummary,
+  buildBatchKyujinAggregateReport,
+  buildCompanyKyujinAggregateReport,
   buildKyujinDiagnosisReport,
   buildShortageEigyoRequestMessage,
   evaluateKyujinMarketBenchmark,
+  KYUJIN_BOTTLENECK_META,
+  type KyujinAggregateReportResult,
   type KyujinBottleneckKey,
   type KyujinDiagnosisReport,
 } from './utils/kyujinBenchmarkHelpers';
@@ -901,6 +906,11 @@ export default function App() {
   const [jobChangeReasonReportInd, setJobChangeReasonReportInd] = useState<string>('all');
   const [shortagePreviewMode, setShortagePreviewMode] = useState<'standard' | 'short'>('standard');
   const [shortageSelectedIndustry, setShortageSelectedIndustry] = useState<string>('');
+  const [shortageDraftText, setShortageDraftText] = useState<string>('');
+  const [shortageDraftEdited, setShortageDraftEdited] = useState<boolean>(false);
+  const [shortagePreviewModalOpen, setShortagePreviewModalOpen] = useState<boolean>(false);
+  const shortagePreviewBoxRef = useRef<HTMLDivElement | null>(null);
+  const shortageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [replyDiagCandidate, setReplyDiagCandidate] = useState<{
     person: Candidate;
     isSchool: boolean;
@@ -1071,6 +1081,10 @@ export default function App() {
   >('all');
   const [kyujinDiagnosisModal, setKyujinDiagnosisModal] =
     useState<KyujinDiagnosisReport | null>(null);
+  const [kyujinAggregateReportModal, setKyujinAggregateReportModal] = useState<{
+    report: KyujinAggregateReportResult;
+    editedText: string;
+  } | null>(null);
   const [selectedSlotIds, setSelectedSlotIds] = useState<string[]>([]);
   const [editingKyujinSalary, setEditingKyujinSalary] = useState<{
     companyId: string;
@@ -7728,6 +7742,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     [kyujins]
   );
 
+  const kyujinRankSummary = useMemo(
+    () => aggregateKyujinRankSummary(kyujins),
+    [kyujins]
+  );
+
   const filteredKyujinCompanies = useMemo(() => {
     const q = kyujinSearch.trim().toLowerCase();
     return kyujins
@@ -8229,6 +8248,78 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const openDailyNippoModal = (overrideYmd?: string) => {
     const targetYmd = overrideYmd || getJstTodayYmd();
     setDailyNippoModal(buildNippoModalStateForDate(targetYmd));
+  };
+
+  const openKyujinAggregateModal = (report: KyujinAggregateReportResult) => {
+    setKyujinAggregateReportModal({
+      report,
+      editedText: report.reportTextJa,
+    });
+  };
+
+  const reflectKyujinReportToDailyNippo = (reportBodyText: string) => {
+    const targetYmd = dailyNippoModal?.targetYmd || getJstTodayYmd();
+    const baseState = buildNippoModalStateForDate(targetYmd);
+    const cleanBlock = String(reportBodyText || '').trim();
+    const nextText =
+      cleanBlock && !baseState.editedText.includes(cleanBlock)
+        ? `${baseState.editedText.trimEnd()}\n\n【求人条件改善・営業共有サマリー】\n${cleanBlock}`
+        : baseState.editedText;
+    setKyujinAggregateReportModal(null);
+    setKyujinDiagnosisModal(null);
+    setDailyNippoModal({
+      ...baseState,
+      editedText: nextText,
+    });
+    showToast(
+      uiLang === 'jp'
+        ? '📝 本日の業務日報に反映しました（確認・編集できます）'
+        : '📝 Đã đưa nội dung vào Báo cáo cuối ngày (日報) để xem & sửa'
+    );
+  };
+
+  const handleOpenBatchKyujinReportFromCurrentScope = () => {
+    const selectedSet = new Set(selectedSlotIds);
+    let items: Array<{ company: KyujinCompany; slot: KyujinSlot }> = [];
+    let contextLabelJa = '選択中の求人';
+
+    if (selectedSet.size > 0) {
+      kyujins.forEach((company) => {
+        (company.areaBreakdown || []).forEach((slot) => {
+          if (selectedSet.has(slot.slotId)) {
+            items.push({ company, slot });
+          }
+        });
+      });
+      contextLabelJa = `選択中の求人 ${items.length}件`;
+    } else if (kyujinBottleneckFilter !== 'all') {
+      filteredKyujinCompanies.forEach((company) => {
+        (company.areaBreakdown || []).forEach((slot) => {
+          items.push({ company, slot });
+        });
+      });
+      contextLabelJa = `${KYUJIN_BOTTLENECK_META[kyujinBottleneckFilter]?.labelJa || '絞り込み条件'} (${items.length}件)`;
+    } else {
+      filteredKyujinCompanies.forEach((company) => {
+        (company.areaBreakdown || []).forEach((slot) => {
+          if (slot.recruitmentStatus !== '募集終了') {
+            items.push({ company, slot });
+          }
+        });
+      });
+      contextLabelJa = `表示中の募集中求人 ${items.length}件`;
+    }
+
+    if (items.length === 0) {
+      showToast(
+        uiLang === 'jp'
+          ? '⚠️ レポート対象の求人が見つかりません'
+          : '⚠️ Không tìm thấy đơn tuyển nào để tổng hợp báo cáo'
+      );
+      return;
+    }
+
+    openKyujinAggregateModal(buildBatchKyujinAggregateReport(items, contextLabelJa));
   };
 
   const handleApplyQuickReplyToCandidate = (
@@ -13710,7 +13801,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           </aside>
 
           {/* CENTER MAIN PANE */}
-          <main className="min-w-0 bg-[#F8FAFC] p-5 lg:overflow-y-auto lg:border-r lg:border-[#E2E8F0] print:overflow-visible print:p-0 print:border-0">
+          <main className="min-w-0 bg-[#F8FAFC] p-5 pb-36 sm:pb-44 lg:overflow-y-auto lg:border-r lg:border-[#E2E8F0] print:overflow-visible print:p-0 print:border-0">
             {['all', 'personal', 'company', 'line', 'ptChannel', 'other', 'school', 'mendan', 'proposed'].includes(
               activeTab
             ) && (
@@ -15222,13 +15313,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       </button>
 
                       {selectedSlotIds.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleDeleteSelectedSlots}
-                          className="rounded-md bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {t.kyujin.deleteSelected(selectedSlotIds.length)}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleOpenBatchKyujinReportFromCurrentScope}
+                            className="rounded-md border border-indigo-300 bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            📝 {uiLang === 'jp'
+                              ? `選択中の求人をまとめてレポート作成 (${selectedSlotIds.length}件)`
+                              : `Tạo báo cáo gộp (${selectedSlotIds.length} đơn đã chọn)`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDeleteSelectedSlots}
+                            className="rounded-md bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {t.kyujin.deleteSelected(selectedSlotIds.length)}
+                          </button>
+                        </>
                       )}
 
                       {kyujins.length > 0 && (
@@ -15508,6 +15610,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </button>
                       );
                     })}
+                    {(selectedSlotIds.length > 0 || kyujinBottleneckFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={handleOpenBatchKyujinReportFromCurrentScope}
+                        className="ml-auto rounded border border-indigo-400 bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 whitespace-nowrap cursor-pointer"
+                      >
+                        📝 {uiLang === 'jp'
+                          ? '選択中・絞り込み中の求人をまとめてレポート作成'
+                          : 'Tổng hợp báo cáo các đơn đang lọc / đang chọn'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -15619,6 +15732,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openKyujinAggregateModal(buildCompanyKyujinAggregateReport(comp))
+                              }
+                              className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              📊 {uiLang === 'jp' ? '企業別改善レポート' : 'Báo cáo cải thiện Cty'}
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -17943,9 +18065,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             (g.candidateDemand > g.openKyujinSlots && g.gap >= 3)
                         );
                         const activeShortageGap =
-                          shortageGaps.find((g) => g.industry === shortageSelectedIndustry) ||
+                          candidateTrends.supplyDemandGaps.find(
+                            (g) => g.industry === shortageSelectedIndustry
+                          ) ||
                           shortageGaps[0] ||
                           candidateTrends.supplyDemandGaps[0];
+                        const selectorPool = (() => {
+                          const base =
+                            shortageGaps.length > 0
+                              ? [...shortageGaps]
+                              : [...candidateTrends.supplyDemandGaps.slice(0, 4)];
+                          if (
+                            activeShortageGap &&
+                            !base.some((x) => x.industry === activeShortageGap.industry)
+                          ) {
+                            base.unshift(activeShortageGap);
+                          }
+                          return base;
+                        })();
                         const fbPersonalPct =
                           periodCandidates.length > 0
                             ? Math.round(
@@ -17959,14 +18096,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               (tItem) => tItem.industry === activeShortageGap.industry
                             )
                           : undefined;
-                        const copyShortageMsg = async (
+                        const buildGapMessage = (
                           gapItem: (typeof candidateTrends.supplyDemandGaps)[number],
                           mode: 'standard' | 'short'
                         ) => {
                           const tRow = candidateTrends.industryTrends.find(
                             (it) => it.industry === gapItem.industry
                           );
-                          const msg = buildShortageEigyoRequestMessage({
+                          return buildShortageEigyoRequestMessage({
                             gapItem,
                             periodCandidates,
                             periodRangeLabel: periodRange.labelJa,
@@ -17975,14 +18112,6 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             fbPersonalSharePct: fbPersonalPct,
                             mode,
                           });
-                          const ok = await copyTextSafely(msg);
-                          showToast(
-                            ok
-                              ? uiLang === 'jp'
-                                ? `📋 「${gapItem.industry}」営業向け求人開拓依頼文をコピーしました`
-                                : `📋 Đã copy tin nhờ Eigyo mở thêm đơn「${gapItem.industry}」`
-                              : t.toasts.copyFailed
-                          );
                         };
                         const previewMsg = activeShortageGap
                           ? buildShortageEigyoRequestMessage({
@@ -17995,39 +18124,93 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               mode: shortagePreviewMode,
                             })
                           : '';
+                        const effectiveShortageText = shortageDraftEdited
+                          ? shortageDraftText
+                          : previewMsg;
+
+                        const handleSelectGapAndPreview = async (
+                          gapItem: (typeof candidateTrends.supplyDemandGaps)[number],
+                          mode: 'standard' | 'short'
+                        ) => {
+                          const msg = buildGapMessage(gapItem, mode);
+                          setShortageSelectedIndustry(gapItem.industry);
+                          setShortagePreviewMode(mode);
+                          setShortageDraftEdited(false);
+                          setShortageDraftText(msg);
+                          const ok = await copyTextSafely(msg);
+                          showToast(
+                            ok
+                              ? uiLang === 'jp'
+                                ? `📋 「${gapItem.industry}」をコピーしました（下の枠で編集・再コピー可）`
+                                : `📋 Đã copy「${gapItem.industry}」& mở khung xem trước để chỉnh sửa`
+                              : t.toasts.copyFailed
+                          );
+                          window.setTimeout(() => {
+                            shortagePreviewBoxRef.current?.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'center',
+                            });
+                            window.setTimeout(() => {
+                              shortageTextareaRef.current?.focus();
+                            }, 220);
+                          }, 40);
+                        };
+
+                        const handleCopyCurrentDraft = async (industryLabel: string) => {
+                          const textToCopy = effectiveShortageText.trim();
+                          if (!textToCopy) return;
+                          const ok = await copyTextSafely(effectiveShortageText);
+                          showToast(
+                            ok
+                              ? uiLang === 'jp'
+                                ? `📋 「${industryLabel}」営業グループ用・求人開拓依頼文をコピーしました`
+                                : `📋 Đã copy nội dung tin nhắn「${industryLabel}」`
+                              : t.toasts.copyFailed
+                          );
+                        };
 
                         return (
                           <div className="space-y-3">
                             <SupplyDemandComparisonChart
                               gaps={candidateTrends.supplyDemandGaps}
                               uiLang={uiLang}
+                              selectedIndustry={activeShortageGap?.industry}
                               onCopyShortageEigyo={(gapItem, mode) => {
-                                void copyShortageMsg(gapItem, mode);
+                                void handleSelectGapAndPreview(gapItem, mode);
                               }}
                             />
 
                             {activeShortageGap && (
-                              <div className="rounded-md border border-rose-200 bg-rose-50/40 p-3 space-y-2.5">
+                              <div
+                                ref={shortagePreviewBoxRef}
+                                className="scroll-mt-6 scroll-mb-40 rounded-md border border-rose-200 bg-rose-50/40 p-3.5 pb-4 space-y-2.5"
+                              >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div>
                                     <div className="text-xs font-bold text-rose-950">
-                                      📨 {uiLang === 'jp' ? '営業グループ用・求人開拓依頼文（データ連携・自動生成）' : 'Tin nhắn nhờ team Eigyo khai thác thêm Job (Tự động ghép số liệu)'}
+                                      📨{' '}
+                                      {uiLang === 'jp'
+                                        ? '営業グループ用・求人開拓依頼文（データ連携・直接編集可）'
+                                        : 'Tin nhắn nhờ team Eigyo khai thác thêm Job (Xem trước & Sửa trực tiếp)'}
                                     </div>
                                     <div className="text-[11px] text-[#64748B]">
                                       {uiLang === 'jp'
-                                        ? `集計期間（${periodRange.labelJa}）・前月比・FB個人比率(${fbPersonalPct}%)を自動反映`
-                                        : `Tự điền số liệu kỳ ${periodRange.labelVi}, tăng/giảm tháng trước & tỷ trọng FB個人 (${fbPersonalPct}%)`}
+                                        ? `集計期間（${periodRange.labelJa}）・前月比・FB個人比率(${fbPersonalPct}%)を自動反映 — 下の枠内で文字編集してからコピーできます`
+                                        : `Tự điền số liệu kỳ ${periodRange.labelVi}, tăng/giảm tháng trước & tỷ trọng FB個人 (${fbPersonalPct}%) — Sửa trực tiếp từng chữ rồi bấm Copy`}
                                     </div>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    {(shortageGaps.length > 0
-                                      ? shortageGaps
-                                      : candidateTrends.supplyDemandGaps.slice(0, 4)
-                                    ).map((sg) => (
+                                    {selectorPool.map((sg) => (
                                       <button
                                         key={sg.industry}
                                         type="button"
-                                        onClick={() => setShortageSelectedIndustry(sg.industry)}
+                                        onClick={() => {
+                                          setShortageSelectedIndustry(sg.industry);
+                                          setShortageDraftEdited(false);
+                                          setShortageDraftText(
+                                            buildGapMessage(sg, shortagePreviewMode)
+                                          );
+                                        }}
                                         className={`rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
                                           activeShortageGap.industry === sg.industry
                                             ? 'border-rose-600 bg-rose-600 text-white'
@@ -18044,7 +18227,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   <div className="inline-flex rounded border border-rose-200 bg-white p-0.5 text-[11px] font-semibold">
                                     <button
                                       type="button"
-                                      onClick={() => setShortagePreviewMode('standard')}
+                                      onClick={() => {
+                                        setShortagePreviewMode('standard');
+                                        setShortageDraftEdited(false);
+                                        setShortageDraftText(
+                                          buildGapMessage(activeShortageGap, 'standard')
+                                        );
+                                      }}
                                       className={`rounded px-2.5 py-1 cursor-pointer ${
                                         shortagePreviewMode === 'standard'
                                           ? 'bg-[#0F172A] text-white'
@@ -18055,7 +18244,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => setShortagePreviewMode('short')}
+                                      onClick={() => {
+                                        setShortagePreviewMode('short');
+                                        setShortageDraftEdited(false);
+                                        setShortageDraftText(
+                                          buildGapMessage(activeShortageGap, 'short')
+                                        );
+                                      }}
                                       className={`rounded px-2.5 py-1 cursor-pointer ${
                                         shortagePreviewMode === 'short'
                                           ? 'bg-[#0F172A] text-white'
@@ -18066,19 +18261,178 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     </button>
                                   </div>
 
-                                  <button
-                                    type="button"
-                                    onClick={() => void copyShortageMsg(activeShortageGap, shortagePreviewMode)}
-                                    className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
-                                  >
-                                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                                    営業グループ用・求人開拓依頼文コピー
-                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {shortageDraftEdited && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setShortageDraftEdited(false);
+                                          setShortageDraftText(previewMsg);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#334155] hover:bg-slate-50 cursor-pointer"
+                                      >
+                                        🔄 {uiLang === 'jp' ? '初期文面に戻す' : 'Khôi phục bản gốc'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!shortageDraftEdited) {
+                                          setShortageDraftText(previewMsg);
+                                        }
+                                        setShortagePreviewModalOpen(true);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-50 cursor-pointer"
+                                    >
+                                      🔍 {uiLang === 'jp' ? '拡大モーダルで編集' : 'Mở rộng modal'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleCopyCurrentDraft(activeShortageGap.industry)
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                                    >
+                                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                      📋 この内容をコピー
+                                    </button>
+                                  </div>
                                 </div>
 
-                                <pre className="whitespace-pre-wrap rounded border border-rose-200 bg-white p-2.5 font-sans text-[11px] leading-relaxed text-[#0F172A]">
-                                  {previewMsg}
-                                </pre>
+                                <textarea
+                                  ref={shortageTextareaRef}
+                                  rows={shortagePreviewMode === 'short' ? 6 : 11}
+                                  value={effectiveShortageText}
+                                  onChange={(e) => {
+                                    setShortageDraftEdited(true);
+                                    setShortageDraftText(e.target.value);
+                                  }}
+                                  aria-label={
+                                    uiLang === 'jp'
+                                      ? '営業グループ用・求人開拓依頼文プレビュー'
+                                      : 'Xem trước và chỉnh sửa tin nhắn nhờ Eigyo mở thêm đơn'
+                                  }
+                                  className="w-full rounded-md border border-rose-300 bg-white p-3 font-sans text-xs leading-relaxed text-[#0F172A] focus:border-rose-500 focus:ring-2 focus:ring-rose-200 focus:outline-none"
+                                />
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                  <span className="text-[11px] text-[#64748B]">
+                                    ✏️{' '}
+                                    {uiLang === 'jp'
+                                      ? 'テキスト枠内で直接編集できます · 下部の余白でフローティングボタンに隠れません'
+                                      : 'Có thể sửa trực tiếp từng chữ trong khung trên trước khi bấm copy'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCopyCurrentDraft(activeShortageGap.industry)
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                    📋 この内容をコピー
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {shortagePreviewModalOpen && activeShortageGap && (
+                              <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
+                                <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl">
+                                  <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+                                    <div className="min-w-0">
+                                      <h3 className="truncate text-sm font-bold text-[#0F172A]">
+                                        📨 営業グループ用・求人開拓依頼文（{activeShortageGap.industry}）
+                                      </h3>
+                                      <p className="mt-0.5 truncate text-[11px] text-[#64748B]">
+                                        {uiLang === 'jp'
+                                          ? '内容を直接確認・修正してからコピーできます'
+                                          : 'Kiểm tra và chỉnh sửa trực tiếp trước khi copy'}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setShortagePreviewModalOpen(false)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#475569] hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                      {uiLang === 'jp' ? '閉じる' : 'Đóng'}
+                                    </button>
+                                  </div>
+                                  <div className="space-y-3 p-4 sm:p-5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="inline-flex rounded border border-rose-200 bg-[#F8FAFC] p-0.5 text-[11px] font-semibold">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setShortagePreviewMode('standard');
+                                            setShortageDraftEdited(false);
+                                            setShortageDraftText(
+                                              buildGapMessage(activeShortageGap, 'standard')
+                                            );
+                                          }}
+                                          className={`rounded px-2.5 py-1 cursor-pointer ${
+                                            shortagePreviewMode === 'standard'
+                                              ? 'bg-[#0F172A] text-white'
+                                              : 'text-[#475569]'
+                                          }`}
+                                        >
+                                          📄 標準レポート版
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setShortagePreviewMode('short');
+                                            setShortageDraftEdited(false);
+                                            setShortageDraftText(
+                                              buildGapMessage(activeShortageGap, 'short')
+                                            );
+                                          }}
+                                          className={`rounded px-2.5 py-1 cursor-pointer ${
+                                            shortagePreviewMode === 'short'
+                                              ? 'bg-[#0F172A] text-white'
+                                              : 'text-[#475569]'
+                                          }`}
+                                        >
+                                          ⚡ 4行短縮版
+                                        </button>
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {shortageDraftEdited && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setShortageDraftEdited(false);
+                                              setShortageDraftText(previewMsg);
+                                            }}
+                                            className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#334155] hover:bg-slate-50 cursor-pointer"
+                                          >
+                                            🔄 初期文面に戻す
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleCopyCurrentDraft(activeShortageGap.industry)
+                                          }
+                                          className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
+                                        >
+                                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                          📋 この内容をコピー
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <textarea
+                                      rows={12}
+                                      value={effectiveShortageText}
+                                      onChange={(e) => {
+                                        setShortageDraftEdited(true);
+                                        setShortageDraftText(e.target.value);
+                                      }}
+                                      className="w-full rounded-lg border border-rose-300 bg-white p-3 font-sans text-xs leading-relaxed text-[#0F172A] focus:border-rose-500 focus:ring-2 focus:ring-rose-200 focus:outline-none"
+                                    />
+                                  </div>
+                                </div>
                               </div>
                             )}
                           </div>
@@ -18163,6 +18517,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         const reportBottlenecks = aggregateKyujinBottlenecks(kyujins);
 
                         return (
+                          <>
                           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                             <div className="rounded-md border border-[#E2E8F0] bg-white p-3.5 space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -18303,6 +18658,167 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               </div>
                             </div>
                           </div>
+
+                          {/* 採用力 S/A/B/C ランク構成比 & 要優先対応Cランク求人リスト */}
+                          <div className="rounded-md border border-[#E2E8F0] bg-white p-3.5 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <h4 className="text-xs font-bold text-[#0F172A]">
+                                  🏆 {uiLang === 'jp'
+                                    ? '採用力 S / A / B / C ランク構成比 ＆ 要優先対応Cランク求人リスト'
+                                    : 'Tỷ lệ xếp hạng S / A / B / C & Danh sách đơn hạng C / thiếu thông tin cần ưu tiên xử lý'}
+                                </h4>
+                                <p className="text-[11px] text-[#64748B]">
+                                  {uiLang === 'jp'
+                                    ? `募集中 ${kyujinRankSummary.totalOpenSlots}案件の平均採用力スコア：${kyujinRankSummary.avgScore}点 / 100点 · そのまま営業確認・企業提出用レポートや日報に反映できます`
+                                    : `Điểm trung bình ${kyujinRankSummary.avgScore}/100 trên ${kyujinRankSummary.totalOpenSlots} đơn đang mở · Xuất báo cáo gửi Eigyo hoặc đưa vào Nippo cuối ngày`}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {kyujinRankSummary.priorityItems.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openKyujinAggregateModal(
+                                        buildBatchKyujinAggregateReport(
+                                          kyujinRankSummary.priorityItems.map((it) => ({
+                                            company: it.company,
+                                            slot: it.slot,
+                                          })),
+                                          '採用力Cランク・記載不備 要優先対応求人'
+                                        )
+                                      )
+                                    }
+                                    className="rounded border border-indigo-300 bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 cursor-pointer"
+                                  >
+                                    📝 {uiLang === 'jp'
+                                      ? `要優先対応 (${kyujinRankSummary.priorityItems.length}件) をまとめてレポート作成`
+                                      : `Xuất báo cáo đơn ưu tiên (${kyujinRankSummary.priorityItems.length} đơn)`}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openDailyNippoModal()}
+                                  className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                                >
+                                  📝 {uiLang === 'jp' ? '本日の業務日報を開く' : 'Mở Nippo cuối ngày'}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                              {(
+                                [
+                                  {
+                                    rank: 'S' as const,
+                                    label: 'Sランク (好条件・即決定圏)',
+                                    cls: 'border-emerald-300 bg-emerald-50 text-emerald-900',
+                                    badgeCls: 'bg-emerald-600 text-white',
+                                  },
+                                  {
+                                    rank: 'A' as const,
+                                    label: 'Aランク (優先集客推奨)',
+                                    cls: 'border-sky-300 bg-sky-50 text-sky-900',
+                                    badgeCls: 'bg-sky-600 text-white',
+                                  },
+                                  {
+                                    rank: 'B' as const,
+                                    label: 'Bランク (市場標準水準)',
+                                    cls: 'border-amber-300 bg-amber-50 text-amber-900',
+                                    badgeCls: 'bg-amber-600 text-white',
+                                  },
+                                  {
+                                    rank: 'C' as const,
+                                    label: 'Cランク (採用難・条件改善要)',
+                                    cls: 'border-rose-300 bg-rose-50 text-rose-900',
+                                    badgeCls: 'bg-rose-600 text-white',
+                                  },
+                                ] as const
+                              ).map((item) => (
+                                <div
+                                  key={item.rank}
+                                  className={`rounded-md border px-3 py-2 ${item.cls}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${item.badgeCls}`}>
+                                      {item.rank}
+                                    </span>
+                                    <span className="font-mono text-xs font-bold tabular-nums">
+                                      {kyujinRankSummary.rankPcts[item.rank]}%
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 font-mono text-base font-bold tabular-nums">
+                                    {kyujinRankSummary.rankCounts[item.rank]}件
+                                  </div>
+                                  <div className="text-[10px] opacity-85 truncate">{item.label}</div>
+                                </div>
+                              ))}
+                            </div>
+
+                            {kyujinRankSummary.priorityItems.length > 0 && (
+                              <div className="space-y-1.5 border-t border-[#E2E8F0] pt-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-rose-900">
+                                  <span>
+                                    ⚠️ {uiLang === 'jp'
+                                      ? `要優先対応リスト（Cランク・記載不備 上位 ${Math.min(6, kyujinRankSummary.priorityItems.length)} / ${kyujinRankSummary.priorityItems.length}件）`
+                                      : `Top đơn ưu tiên xử lý (Hạng C / Thiếu thông tin: hiển thị ${Math.min(6, kyujinRankSummary.priorityItems.length)} / ${kyujinRankSummary.priorityItems.length})`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setKyujinStatusFilter('open');
+                                      setKyujinBottleneckFilter('poor_listing');
+                                      setActiveTab('kyujin');
+                                    }}
+                                    className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                                  >
+                                    {uiLang === 'jp' ? '記載不備の求人を求人一覧で見る →' : 'Xem đơn thiếu thông tin ở DS Kyujin →'}
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                                  {kyujinRankSummary.priorityItems.slice(0, 6).map((it) => (
+                                    <div
+                                      key={`${it.company.id}_${it.slot.slotId}`}
+                                      className="flex flex-col justify-between gap-1.5 rounded border border-rose-200 bg-rose-50/40 p-2.5 text-[11px]"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                        <div className="flex min-w-0 items-center gap-1.5">
+                                          <span
+                                            className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${
+                                              it.evaluation.rank === 'C' ? 'bg-rose-600' : 'bg-amber-600'
+                                            }`}
+                                          >
+                                            {it.evaluation.rank} ({it.evaluation.score}点)
+                                          </span>
+                                          <span className="rounded bg-white border border-rose-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0F172A]">
+                                            {it.jobCodeTag}
+                                          </span>
+                                          <span className="truncate font-bold text-[#0F172A]">
+                                            {it.company.companyName}
+                                          </span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openKyujinAggregateModal(
+                                              buildCompanyKyujinAggregateReport(it.company)
+                                            )
+                                          }
+                                          className="shrink-0 rounded border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                                        >
+                                          📊 企業レポート
+                                        </button>
+                                      </div>
+                                      <div className="text-[11px] text-rose-900 leading-snug">
+                                        {it.slot.industry || it.company.industry} · {it.slot.area || 'エリア要確認'} — {it.issueSummaryJa}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          </>
                         );
                       })()}
 
@@ -22954,6 +23470,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </button>
               <button
                 type="button"
+                onClick={() => reflectKyujinReportToDailyNippo(kyujinDiagnosisModal.fullCopyText)}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+              >
+                📝 本日の業務日報に反映
+              </button>
+              <button
+                type="button"
                 onClick={async () => {
                   const ok = await copyTextSafely(kyujinDiagnosisModal.fullCopyText);
                   showToast(
@@ -22966,6 +23489,103 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               >
                 <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 📋 レポート全文をコピー（1＋2）
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5B-3: EDITABLE COMPANY / BATCH KYUJIN AGGREGATE IMPROVEMENT REPORT */}
+      {kyujinAggregateReportModal && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-[#0F172A] shadow-2xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  {kyujinAggregateReportModal.report.titleJa}
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  {kyujinAggregateReportModal.report.subtitleJa} ·{' '}
+                  {uiLang === 'jp'
+                    ? '営業確認・企業提案・日報共有用に下のテキストを自由に編集できます'
+                    : 'Xem trước và chỉnh sửa trực tiếp từng chữ trước khi copy gửi Eigyo / đưa vào Nippo'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKyujinAggregateReportModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-xs font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+              >
+                {t.close}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-2">
+              <span className="text-[11px] font-semibold text-indigo-950">
+                ① 現状分析（市場相場との比較） ＋ ② 採用率向上に向けた条件改善のご提案
+              </span>
+              {kyujinAggregateReportModal.editedText !==
+                kyujinAggregateReportModal.report.reportTextJa && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setKyujinAggregateReportModal((prev) =>
+                      prev
+                        ? { ...prev, editedText: prev.report.reportTextJa }
+                        : prev
+                    )
+                  }
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-[#334155] hover:bg-slate-50 cursor-pointer"
+                >
+                  🔄 初期文面に戻す
+                </button>
+              )}
+            </div>
+
+            <textarea
+              rows={16}
+              value={kyujinAggregateReportModal.editedText}
+              onChange={(e) =>
+                setKyujinAggregateReportModal((prev) =>
+                  prev ? { ...prev, editedText: e.target.value } : prev
+                )
+              }
+              className="w-full rounded-lg border border-indigo-300 bg-white p-3 font-sans text-xs leading-relaxed text-[#0F172A] focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+              <button
+                type="button"
+                onClick={() => setKyujinAggregateReportModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
+              >
+                {t.close}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  reflectKyujinReportToDailyNippo(
+                    kyujinAggregateReportModal.editedText
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-3.5 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+              >
+                📝 本日の業務日報に反映
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafely(kyujinAggregateReportModal.editedText);
+                  showToast(
+                    ok
+                      ? '📋 改善レポートをコピーしました'
+                      : t.toasts.copyFailed
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                📋 この内容をコピー
               </button>
             </div>
           </div>

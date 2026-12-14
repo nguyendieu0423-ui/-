@@ -13,6 +13,7 @@ import {
   normalizeKyujinCompanyName,
 } from './crmHelpers';
 import { toUppercaseUnaccentedName } from './dailySpeedupHelpers';
+import { aggregateKyujinRankSummary } from './kyujinBenchmarkHelpers';
 import { getJstTodayYmd, normalizeFlexibleDateToYmd } from './resignationHelpers';
 
 export interface DailyNippoSummaryStats {
@@ -554,6 +555,8 @@ export function buildDailyNippoReport(params: {
     .map(([lbl, cnt]) => `${lbl} ${cnt}名`)
     .join('、');
 
+  const kyujinRankSummary = aggregateKyujinRankSummary(params.kyujins || []);
+
   lines.push('');
   lines.push('その他');
   lines.push(
@@ -575,6 +578,23 @@ export function buildDailyNippoReport(params: {
   lines.push(
     `・募集企業名：${postedCompanyNames.length > 0 ? postedCompanyNames.join('、') : '該当なし'}`
   );
+  if (kyujinRankSummary.totalOpenSlots > 0) {
+    const rc = kyujinRankSummary.rankCounts;
+    lines.push(
+      `・保有求人採用力ランク集計（募集中 ${kyujinRankSummary.totalOpenSlots}件・平均${kyujinRankSummary.avgScore}点）：S ${rc.S}件 / A ${rc.A}件 / B ${rc.B}件 / C ${rc.C}件`
+    );
+    const urgentList = kyujinRankSummary.priorityItems.slice(0, 4).map((it) => {
+      const cleanComp =
+        sanitizeJapaneseCompanyNameForNippo(it.company.companyName) || '対象企業';
+      const cleanCode = it.jobCodeTag;
+      return `${cleanComp}${cleanCode}(${it.evaluation.rank}・${it.evaluation.score}点)`;
+    });
+    if (urgentList.length > 0) {
+      lines.push(
+        `・要優先見直し求人（Cランク・記載不備 上位）：${urgentList.join('、')}`
+      );
+    }
+  }
 
   const reportText = enforcePureJapaneseOutput(lines.join('\n'));
 
