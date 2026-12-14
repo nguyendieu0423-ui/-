@@ -29,6 +29,7 @@ import type {
   ContractChangeRecord,
   NyukanCompanyMaster,
   RegisteredSupportOrgMaster,
+  WorkplaceLocationEntry,
 } from '../types/crm';
 import {
   INDUSTRIES,
@@ -66,6 +67,7 @@ import {
 import {
   findMatchingCandidateForResignation,
   findMatchingCompanyMaster,
+  loadSavedCompanyWorkplaces,
   normalizeCompanyMatchKey,
 } from '../utils/nyukanHelpers';
 import {
@@ -219,6 +221,8 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
     changeDate: string;
     legalDeadline: string;
     procedureType: ContractChangeProcedureType;
+    visaExpiry?: string;
+    workplaces?: WorkplaceLocationEntry[];
     initialText: string;
     text: string;
     activePresetId: ContractChangeEigyoPresetId;
@@ -601,6 +605,16 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
     const peopleNames = targetRecs.map((r) => r.fullName).filter(Boolean);
     const legalDeadline =
       primary.legalDeadline || (primary.changeDate ? addDaysToYmd(primary.changeDate, 14) : '');
+    const resolvedVisaExpiry =
+      targetRecs.find((r) => r.visaExpiry)?.visaExpiry ||
+      (() => {
+        const mc = findMatchingCandidateForResignation(
+          { fullName: primary.fullName } as any,
+          candidates
+        );
+        return mc?.visaExpiry || '';
+      })();
+    const cachedWorkplaces = loadSavedCompanyWorkplaces(companyName);
     const defaultPreset: ContractChangeEigyoPresetId =
       targetRecs.length > 1 ? 'cc_batch' : 'cc_std';
     const msg = buildContractChangeEigyoMessage({
@@ -610,6 +624,8 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
       legalDeadline,
       procedureType: primary.procedureType,
       mode: defaultPreset,
+      visaExpiry: resolvedVisaExpiry,
+      workplaces: cachedWorkplaces,
     });
 
     setEigyoModal({
@@ -619,6 +635,8 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
       changeDate: primary.changeDate,
       legalDeadline,
       procedureType: primary.procedureType,
+      visaExpiry: resolvedVisaExpiry,
+      workplaces: cachedWorkplaces,
       initialText: msg,
       text: msg,
       activePresetId: defaultPreset,
@@ -2098,6 +2116,8 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
             { id: 'cc_std', label: '📄 標準依頼（1名・2週間期限）' },
             { id: 'cc_batch', label: '👥 複数名まとめ共有' },
             { id: 'cc_urgent', label: '⏰ 提出期限リマインド・至急' },
+            { id: 'cc_internal_overdue_legal_ok', label: '⚠️ 社内期限超過・法定期限内フォロー' },
+            { id: 'cc_expired_permit_collect', label: '📄 営業許可証の最新版回収依頼' },
           ]}
           onSelectPreset={(presetId) => {
             const pId = presetId as ContractChangeEigyoPresetId;
@@ -2109,6 +2129,8 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
                 changeDate: prev.changeDate,
                 legalDeadline: prev.legalDeadline,
                 procedureType: prev.procedureType,
+                visaExpiry: prev.visaExpiry,
+                workplaces: prev.workplaces,
               });
               return { ...prev, activePresetId: pId, text: nextMsg };
             });

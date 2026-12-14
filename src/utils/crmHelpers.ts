@@ -44,6 +44,91 @@ import {
 import { extractPdfWithOcrFallback } from './pdfExtractor';
 import { KYUJIN_TARGET_VISA_OPTIONS } from '../data/seedData';
 
+export const JOB_CHANGE_REASON_OPTIONS = [
+  '給与・待遇アップ（収入・生活基盤の安定のため）',
+  '契約期間満了（技能実習・前職契約満了のため）',
+  '勤務地・エリア変更（転居・通勤環境改善のため）',
+  'キャリアアップ・職種変更（取得資格・専門スキル活用のため）',
+  '会社都合・事業縮小（前職のシフト減少・事業縮小のため）',
+  '人間関係・職場環境の改善（長期就業できる環境希望のため）',
+  '在留資格変更・特定技能移行',
+  'その他',
+] as const;
+
+export const normalizeJobChangeReason = (raw = ''): string => {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (/^(?:その他|other|khác)$/i.test(s)) return 'その他';
+  // Exact match to canonical list
+  const exact = JOB_CHANGE_REASON_OPTIONS.find((opt) => opt === s);
+  if (exact) return exact;
+
+  // Map Japanese or Vietnamese hints cleanly to canonical phrasing while preserving custom details if unknown
+  if (
+    /(?:給与|手取り|収入|給料|賃金|待遇アップ|ボーナス|賞与|lương\s*(?:thấp|ít|không\s*tăng|tăng)|thu\s*nhập|chế\s*độ\s*tốt)/i.test(
+      s
+    )
+  ) {
+    return '給与・待遇アップ（収入・生活基盤の安定のため）';
+  }
+  if (
+    /(?:契約期間?満了|実習期間?満了|実習終了|技能実習.{0,8}終了|hết\s*hạn\s*(?:hợp\s*đồng|thực\s*tập|3\s*năm)|kết\s*thúc\s*hợp\s*đồng|mãn\s*hạn)/i.test(
+      s
+    )
+  ) {
+    return '契約期間満了（技能実習・前職契約満了のため）';
+  }
+  if (
+    /(?:勤務地|エリア変更|転居|引っ越し|通勤|地方|都会|chuyển\s*(?:vùng|tỉnh|khu\s*vực|chỗ\s*ở|nhà)|gần\s*gia\s*đình|đi\s*lại\s*xa)/i.test(
+      s
+    )
+  ) {
+    return '勤務地・エリア変更（転居・通勤環境改善のため）';
+  }
+  if (
+    /(?:キャリアアップ|職種変更|資格活用|スキル|専門|専門性|chuyển\s*ngành|đổi\s*ngành|phát\s*triển|thăng\s*tiến|dùng\s*bằng)/i.test(
+      s
+    )
+  ) {
+    return 'キャリアアップ・職種変更（取得資格・専門スキル活用のため）';
+  }
+  if (
+    /(?:会社都合|事業縮小|シフト減|倒産|解雇|休業|業績悪化|công\s*ty\s*(?:giảm\s*giờ|ít\s*việc|phá\s*sản|thu\s*hẹp|cho\s*nghỉ)|ít\s*tăng\s*ca)/i.test(
+      s
+    )
+  ) {
+    return '会社都合・事業縮小（前職のシフト減少・事業縮小のため）';
+  }
+  if (
+    /(?:人間関係|職場環境|パワハラ|いじめ|ストレス|長期就業|môi\s*trường\s*làm\s*việc|quan\s*hệ\s*đồng\s*nghiệp|áp\s*lực|không\s*hợp\s*sếp)/i.test(
+      s
+    )
+  ) {
+    return '人間関係・職場環境の改善（長期就業できる環境希望のため）';
+  }
+  if (
+    /(?:在留資格変更|特定技能移行|留学から|卒業.*特定技能|ビザ変更|chuyển\s*(?:đổi\s*)?visa|tốt\s*nghiệp.*tokutei|lên\s*tokutei)/i.test(
+      s
+    )
+  ) {
+    return '在留資格変更・特定技能移行';
+  }
+  return s;
+};
+
+export const mapJobChangeReasonToShortLabel = (raw = ''): string => {
+  const norm = normalizeJobChangeReason(raw);
+  if (!norm) return '';
+  if (norm.startsWith('給与・待遇アップ')) return '給与・待遇アップ';
+  if (norm.startsWith('契約期間満了')) return '契約期間満了';
+  if (norm.startsWith('勤務地・エリア変更')) return '勤務地・エリア変更';
+  if (norm.startsWith('キャリアアップ・職種変更')) return 'キャリアアップ・職種変更';
+  if (norm.startsWith('会社都合・事業縮小')) return '会社都合・事業縮小';
+  if (norm.startsWith('人間関係・職場環境の改善')) return '人間関係・職場環境改善';
+  if (norm.startsWith('在留資格変更')) return '在留資格変更・特定技能移行';
+  return norm.length > 24 ? `${norm.slice(0, 24)}…` : norm;
+};
+
 export const copyTextSafely = async (text: string): Promise<boolean> => {
   const str = String(text || '');
   if (!str) return false;
@@ -1997,20 +2082,29 @@ export const buildEigyoFollowUpCopyText = (
 };
 
 export type EigyoFollowUpPresetId =
-  | 'followup_screening'
-  | 'followup_interview_schedule'
-  | 'followup_result'
-  | 'followup_remind';
+  | 'eigyo_free_progress'
+  | 'eigyo_screening_reply'
+  | 'eigyo_interview_schedule'
+  | 'eigyo_reject_reason'
+  | 'eigyo_decline_or_naitei';
 
 export const getDefaultEigyoFollowUpPresetForCandidate = (
   person: Partial<Candidate> = {}
 ): EigyoFollowUpPresetId => {
   const status = String(person.progressStatus || '').trim();
-  const days = getEigyoProposalFollowUpDays(person);
-  if (status === '結果待ち') return 'followup_result';
-  if (status === '面接調整中') return 'followup_interview_schedule';
-  if (days >= 4) return 'followup_remind';
-  return 'followup_screening';
+  if (/内定承諾|内定獲得|辞退|入社手続き/.test(status) || Boolean(person.declineReason)) {
+    return 'eigyo_decline_or_naitei';
+  }
+  if (/不合格/.test(status)) {
+    return 'eigyo_reject_reason';
+  }
+  if (/面接調整中|面接確定/.test(status)) {
+    return 'eigyo_interview_schedule';
+  }
+  if (/フリー人材|オーダー開拓中|面談予定|新規相談/.test(status) || !getEffectiveProposedCompany(person)) {
+    return 'eigyo_free_progress';
+  }
+  return 'eigyo_screening_reply';
 };
 
 export const buildEigyoFollowUpPresetMessage = (
@@ -2023,74 +2117,177 @@ export const buildEigyoFollowUpPresetMessage = (
     : !isInvalidDisplayName(person.fbName)
     ? String(person.fbName).trim()
     : '候補者';
-  const company = getEffectiveProposedCompany(person) || 'ご提案企業';
-  const status = String(person.progressStatus || '企業提案中').trim();
+  const entryNo = String(person.kintoneId || person.id || '').trim() || '未採番';
+  const company = String(person.naiteiCompany || getEffectiveProposedCompany(person) || '').trim() || '未定（案件開拓中）';
+  const status = String(person.progressStatus || 'フリー人材').trim();
   const days = getEigyoProposalFollowUpDays(person);
   const dateStr = person.proposalDate || person.interviewDate || person.lastContactDate || '';
-  const metaLine = `・現在ステータス：${status}${dateStr ? `（更新日：${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`;
+  const desiredIndustry = String(person.desiredIndustry || '').trim() || 'ご希望職種（相談可）';
+  const desiredArea = String(person.desiredArea || '').trim() || 'ご希望エリア（全国調整可）';
+  const desiredSummary = `${desiredIndustry} ／ ${desiredArea}`;
+  const nationalityStr = String(person.nationality || '').trim() || '要確認';
+  const jobChangeReasonStr =
+    normalizeJobChangeReason(person.jobChangeReason || '') || '要確認（キャリア・待遇向上希望）';
+
+  const appealParts = [
+    person.jlpt ? `日本語:${person.jlpt}` : '',
+    person.passedExam ? `試験合格:${person.passedExam}` : '',
+    person.visaStatus ? `在留資格:${person.visaStatus}` : '',
+    person.japanExperience ? `経験:${person.japanExperience}` : '',
+  ].filter(Boolean);
+  const appealSummary =
+    appealParts.length > 0 ? appealParts.join(' ／ ') : 'コミュニケーション良好・特定技能就労意欲高い';
+
+  const headerLinesJp = [
+    `・エントリーNO：${entryNo}`,
+    `・氏名：${name} さん`,
+    `・国籍：${nationalityStr}`,
+    `・企業名：${company}`,
+    `・希望職種・エリア：${desiredSummary}`,
+    `・転職理由：${jobChangeReasonStr}`,
+    `・アピールポイント：${appealSummary}`,
+  ];
+  const headerLinesVi = [
+    `・Entry NO: ${entryNo}`,
+    `・Họ tên: ${name}`,
+    `・Quốc tịch: ${nationalityStr}`,
+    `・Công ty: ${company}`,
+    `・Ngành/Khu vực mong muốn: ${desiredSummary}`,
+    `・Lý do chuyển việc: ${jobChangeReasonStr}`,
+    `・Điểm mạnh: ${appealSummary}`,
+  ];
+
+  const isDeclined =
+    /辞退/.test(status) || Boolean(String(person.declineReason || '').trim());
+  const isNaitei = /内定承諾|内定獲得|入社/.test(status) || Boolean(String(person.naiteiCompany || '').trim());
 
   if (lang === 'vi') {
-    if (presetId === 'followup_screening') {
-      return `Chào team Eigyo, nhờ team kiểm tra giúp tiến độ duyệt hồ sơ (書類選考) của bạn ${name} tại công ty ${company}${
-        dateStr ? ` (ngày đề xuất: ${dateStr})` : ''
-      }. Khi nào công ty xem xong CV nhờ báo lại giúp mình để tiện chăm sóc ứng viên nhé!`;
+    if (presetId === 'eigyo_free_progress') {
+      return [
+        'Chào team Eigyo, đây là ứng viên フリー人材 **hiện chưa có công ty đề xuất cụ thể (まだ推薦先企業が決まっていない)**, nhờ team kiểm tra tiến độ tìm đơn / mở job mới phù hợp giúp mình nhé:',
+        ...headerLinesVi,
+        'Ứng viên có điểm mạnh về tiếng Nhật / chứng chỉ và sẵn sàng linh hoạt mở rộng khu vực hoặc ngành nghề phù hợp nếu có đơn tốt và phỏng vấn sớm. Có đơn phù hợp nhờ team chia sẻ giúp mình ạ!',
+      ].join('\n');
     }
-    if (presetId === 'followup_interview_schedule') {
-      return `Chào team Eigyo, nhờ team xác nhận giúp lịch phỏng vấn (面接日程) của bạn ${name} với công ty ${company}${
-        person.interviewDate ? ` (mốc hiện tại: ${person.interviewDate})` : ''
-      }. Nếu có khung giờ cụ thể hoặc link phỏng vấn từ công ty nhờ chia sẻ giúp mình nhé!`;
+    if (presetId === 'eigyo_screening_reply') {
+      return [
+        'Chào team Eigyo, nhờ team check giúp phản hồi duyệt hồ sơ (書類選考) từ phía công ty nhé:',
+        ...headerLinesVi,
+        `・Trạng thái hiện tại: ${status}${dateStr ? ` (ngày đề xuất: ${dateStr})` : ''}${days > 0 ? ` [${days} ngày]` : ''}`,
+        'Hiện ứng viên cũng đang có nguyện vọng xem xét song song thêm một số đơn khác để kịp tiến độ chuyển việc, nên nhờ team hỏi giúp phía công ty thời gian dự kiến có kết quả để mình giữ ứng viên nhé!',
+      ].join('\n');
     }
-    if (presetId === 'followup_result') {
-      return `Chào team Eigyo, bạn ${name} đã phỏng vấn tại công ty ${company}${
-        person.interviewDate ? ` (${person.interviewDate})` : ''
-      }. Không biết phía công ty đã có kết quả phỏng vấn chưa ạ? Nhờ team hỏi lại giúp mình nhé!`;
+    if (presetId === 'eigyo_interview_schedule') {
+      return [
+        'Chào team Eigyo, cảm ơn team đã báo tin bạn vượt qua vòng hồ sơ! Mình gửi thông tin để chốt lịch phỏng vấn với công ty:',
+        ...headerLinesVi,
+        '・Hình thức phỏng vấn mong muốn xác nhận: WEB (Online) / Trực tiếp (対面)',
+        '・3 khung giờ rảnh của ứng viên:\n  ① [Ngày ... / Giờ ...]\n  ② [Ngày ... / Giờ ...]\n  ③ [Ngày ... / Giờ ...]',
+        'Nhờ team xác nhận lại với phía công ty khung giờ phù hợp và gửi giúp link/địa điểm phỏng vấn nhé!',
+      ].join('\n');
     }
-    return `Chào team Eigyo, hồ sơ của bạn ${name} tại công ty ${company} (trạng thái: ${status}${
-      days > 0 ? `, đã qua ${days} ngày` : ''
-    }) hiện vẫn đang chờ phản hồi nên mình xin phép nhắn nhắc nhẹ lại. Nhờ team hỗ trợ check lại với phía công ty giúp mình khi tiện nhé, cảm ơn team nhiều!`;
-  }
-
-  if (presetId === 'followup_screening') {
+    if (presetId === 'eigyo_reject_reason') {
+      return [
+        'Chào team Eigyo, về kết quả không đạt (不合格) của ứng viên dưới đây, nhờ team hỏi giúp lý do cụ thể từ phía công ty nhé:',
+        ...headerLinesVi,
+        'Nhờ team chia sẻ phản hồi chi tiết (tiếng Nhật, kinh nghiệm, độ tuổi hay tiêu chí riêng của công ty) để bên mình rút kinh nghiệm và chọn công ty tiếp theo chuẩn xác hơn cho ứng viên ạ!',
+      ].join('\n');
+    }
+    // eigyo_decline_or_naitei
+    if (isDeclined) {
+      return [
+        '【BÁO CÁO KHẨN - ỨNG VIÊN XIN RÚT / TỪ CHỐI (辞退報告)】',
+        ...headerLinesVi,
+        `・Lý do từ chối: ${String(person.declineReason || '').trim() || 'Đã nhận Naitei nơi khác / Thay đổi kế hoạch cá nhân'}`,
+        'Nhờ team Eigyo báo lại khẩn cấp với phía công ty để xin lỗi và hủy lịch/quy trình tiếp theo giúp mình nhé. Xin lỗi đã làm phiền team!',
+      ].join('\n');
+    }
+    if (isNaitei) {
+      return [
+        '【XÁC NHẬN THỦ TỤC VISA SAU NAITEI (内定後ビザ手続き確認)】',
+        ...headerLinesVi,
+        `・Hạn nộp hồ sơ visa: ${person.visaSubmissionDeadline || 'Cần xác nhận'} | Ngày dự kiến vào làm: ${person.expectedJoinDate || 'Cần xác nhận'}`,
+        'Ứng viên đã xác nhận nhận Naitei (内定承諾). Nhờ team gửi giúp danh sách giấy tờ visa công ty yêu cầu và lịch bàn giao sang bộ phận Shien để mình hướng dẫn ứng viên chuẩn bị đầy đủ đúng hạn nhé!',
+      ].join('\n');
+    }
     return [
-      'お疲れ様です。',
-      '下記の候補者につきまして、先方企業様での書類選考の進捗状況はいかがでしょうか。',
-      `・候補者名：${name} さん`,
-      `・推薦先企業：${company}`,
-      metaLine,
-      '確認状況が分かり次第、ご共有いただけますと幸いです。よろしくお願いいたします。',
+      '【XÁC NHẬN RÚT HỒ SƠ HOẶC THỦ TỤC VISA SAU NAITEI】',
+      ...headerLinesVi,
+      `・Trạng thái hiện tại: ${status}`,
+      '・Nếu ứng viên xin rút (辞退): Nhờ team báo khẩn với công ty để dừng quy trình.\n・Nếu ứng viên chốt Naitei (内定承諾): Nhờ team gửi danh sách giấy tờ visa cần chuẩn bị và lịch bàn giao Shien ạ!',
     ].join('\n');
   }
 
-  if (presetId === 'followup_interview_schedule') {
+  // Japanese (default)
+  if (presetId === 'eigyo_free_progress') {
     return [
       'お疲れ様です。',
-      '下記の候補者の面接日程調整について、先方企業様からの候補日時は決まりましたでしょうか。',
-      `・候補者名：${name} さん`,
-      `・推薦先企業：${company}`,
-      person.interviewDate ? `・面接関連メモ：${person.interviewDate}` : metaLine,
-      '候補日や実施方法（オンライン／対面）が分かりましたら、お知らせいただけますと幸いです。よろしくお願いいたします。',
+      '下記【フリー人材】（まだ推薦先企業が決まっていない登録候補者）につきまして、現在進行中の案件開拓やご紹介可能な求人の進捗状況はいかがでしょうか。',
+      ...headerLinesJp,
+      'ご本人様は日本語力（N2相当・資格保有等）や実務面の強みがあり、早期のご就業に向けてご希望エリア・職種の拡大も柔軟に検討可能です。新規開拓先やマッチしそうな求人がございましたら、ぜひご提案・ご共有いただけますと幸いです。よろしくお願いいたします。',
     ].join('\n');
   }
 
-  if (presetId === 'followup_result') {
+  if (presetId === 'eigyo_screening_reply') {
     return [
       'お疲れ様です。',
-      '先日の面接を受けました下記候補者の選考結果につきまして、企業様からのご回答状況はいかがでしょうか。',
-      `・候補者名：${name} さん`,
-      `・推薦先企業：${company}`,
-      person.interviewDate ? `・面接日：${person.interviewDate}` : metaLine,
-      '合否や先方での検討状況が分かりましたら、ご共有いただけますと幸いです。よろしくお願いいたします。',
+      '下記候補者の書類選考につきまして、先方企業様からのご返答状況をご確認いただけますでしょうか。',
+      ...headerLinesJp,
+      `・現在ステータス：${status}${dateStr ? `（提案日：${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`,
+      'ご本人様は現在他社求人の検討も並行して進めている状況のため、辞退防止・歩留まり向上のためにも、おおよその結果回答予定日をご確認いただけますと大変助かります。よろしくお願いいたします。',
     ].join('\n');
   }
 
-  // followup_remind
+  if (presetId === 'eigyo_interview_schedule') {
+    return [
+      'お疲れ様です。',
+      '下記候補者の書類通過のご連絡ありがとうございます！面接日程調整のため、以下の通りご連絡いたします。',
+      ...headerLinesJp,
+      '・ご希望の実施形式の確認：WEB面接 ／ 対面面接（いずれかご教示ください）',
+      '・候補者の面接可能日時（第1〜第3希望）：\n  ① ○月○日（○）○○:○○〜○○:○○\n  ② ○月○日（○）○○:○○〜○○:○○\n  ③ ○月○日（○）○○:○○〜○○:○○',
+      '先方企業様のご都合に合う日時および面接URL（または実施場所）がお決まり次第、ご共有いただけますと幸いです。よろしくお願いいたします。',
+    ].join('\n');
+  }
+
+  if (presetId === 'eigyo_reject_reason') {
+    return [
+      'お疲れ様です。',
+      '下記候補者の先方企業様での不合格結果につきまして、今後の推薦精度向上と別求人への再提案のため、差し支えない範囲で不合格理由（フィードバック）をご確認いただけますでしょうか。',
+      ...headerLinesJp,
+      '（例：日本語会話力・職歴要件・年齢・シフト条件・採用枠充足など）',
+      '先方からのご所見が分かりましたら、ご共有のほどよろしくお願いいたします。',
+    ].join('\n');
+  }
+
+  // eigyo_decline_or_naitei
+  if (isDeclined) {
+    return [
+      'お疲れ様です。【至急・辞退のご報告】',
+      '大変恐縮ですが、下記候補者より辞退の申し出がございましたため、至急ご報告いたします。',
+      ...headerLinesJp,
+      `・辞退理由：${String(person.declineReason || '').trim() || '他社内定承諾／ご本人都合により検討終了'}`,
+      '先方企業様へのご連絡および選考キャンセルのお手続きにつきまして、大変お手数をおかけいたしますがご対応のほどよろしくお願いいたします。',
+    ].join('\n');
+  }
+
+  if (isNaitei) {
+    return [
+      'お疲れ様です。【内定承諾・ビザ手続き確認】',
+      '下記候補者が正式に内定承諾いたしましたので、今後のビザ手続きおよび支援引継ぎについてご確認をお願いいたします。',
+      ...headerLinesJp,
+      `・ビザ書類提出期限目安：${person.visaSubmissionDeadline || '未定（ご確認希望）'}`,
+      `・入社予定日：${person.expectedJoinDate || '未定（ご確認希望）'}`,
+      'ご本人様へスムーズに案内できるよう、必要書類一式リスト（追加書類の有無）および登録支援機関（Shien担当）への引継ぎスケジュールをご共有いただけますと幸いです。よろしくお願いいたします。',
+    ].join('\n');
+  }
+
   return [
-    'お疲れ様です。お忙しいところ恐れ入ります。',
-    `先般ご共有いたしました下記候補者の件${days > 0 ? `（${days}日経過）` : ''}につきまして、その後の進捗確認のため改めてご連絡いたしました。`,
-    `・候補者名：${name} さん`,
-    `・推薦先企業：${company}`,
-    metaLine,
-    'お手数をおかけいたしますが、先方企業様のご状況をご確認いただけますでしょうか。よろしくお願いいたします。',
+    'お疲れ様です。【辞退報告 ／ 内定後ビザ手続き確認】',
+    '下記候補者の今後の対応につきましてご連絡いたします。',
+    ...headerLinesJp,
+    `・現在ステータス：${status}`,
+    '【辞退の場合】大変恐れ入りますが先方企業様へ辞退連絡・選考中止のお手続きをお願いいたします。',
+    '【内定承諾の場合】ビザ申請に必要な書類リストおよび支援部門（Shien）への引継ぎスケジュールをご共有いただけますと幸いです。よろしくお願いいたします。',
   ].join('\n');
 };
 
@@ -9288,6 +9485,17 @@ export const extractRirekishoCandidatePatchFromText = (
     updates.conversionGoal = wishOrMot;
   }
 
+  const rawReasonSource = String((extracted as Record<string, unknown>).jobChangeReason || extracted.motivation || '').trim();
+  if (rawReasonSource) {
+    const inferredReason = normalizeJobChangeReason(rawReasonSource);
+    if (
+      (extracted as Record<string, unknown>).jobChangeReason ||
+      inferredReason !== rawReasonSource
+    ) {
+      updates.jobChangeReason = inferredReason;
+    }
+  }
+
   const todayIso = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const bullets = [
     updates.name ? (uiLang === 'jp' ? `• 候補者名: ${updates.name}` : `• Ứng viên: ${updates.name}`) : '',
@@ -9480,6 +9688,9 @@ export const extractCandidateViaServer = async (
     visaExpiry: rawCand.visaExpiry ? normalizeExtractedDateYmd(rawCand.visaExpiry) : '',
     birthDate: rawCand.birthDate ? normalizeExtractedDateYmd(rawCand.birthDate) : '',
     passedExam: String(rawCand.certifications || rawCand.passedExam || '').trim(),
+    jobChangeReason: normalizeJobChangeReason(
+      String((rawCand as Record<string, unknown>).jobChangeReason || '').trim()
+    ),
     conversionGoal: String(rawCand.goal || rawCand.conversionGoal || '').trim(),
     negotiationLog: String(rawCand.rawLog || rawCand.negotiationLog || '').trim(),
   };
@@ -9889,6 +10100,10 @@ const CRM_SEGMENT_LABELS_SRC = [
   '給与希望[・･]?交渉ライン',
   '給与希望',
   '希望給与',
+  '転職の?理由',
+  '退職理由',
+  '離職理由',
+  'Lý\\s*do\\s*(?:chuyển\\s*việc|nghỉ\\s*việc|đổi\\s*việc)',
   '転職[・･]在留資格変更の目的[・･]?希望条件',
   '相談[・･]条件交渉ログ(?:\\s*[（(][^）)]*[）)])?',
   '内定先企業名',
@@ -11203,7 +11418,14 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     }
   }
 
-  // 12. Conversion Goal / Need
+  // 12. Conversion Goal / Need & Job Change Reason (転職理由)
+  const explicitJobChangeReasonVal = extractLabeledValue(
+    /^(?:転職の?理由|退職理由|離職理由|lý\s*do\s*(?:chuyển\s*việc|nghỉ\s*việc|đổi\s*việc))$/i
+  );
+  if (explicitJobChangeReasonVal) {
+    updates.jobChangeReason = normalizeJobChangeReason(explicitJobChangeReasonVal);
+  }
+
   const explicitGoalVal = extractLabeledValue(
     /^(?:転職・在留資格変更の目的(?:・希望条件)?|目的|nhu\s*cầu(?:\s*&\s*mục\s*tiêu.*)?)$/i
   );
@@ -11222,6 +11444,22 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
         uiLang === 'jp'
           ? '留学生（特定技能への在留資格変更希望）'
           : 'Du học sinh tìm đơn chuyển đổi sang visa Tokutei Ginou';
+    }
+  }
+
+  if (!updates.jobChangeReason) {
+    const reasonHintSource = [
+      explicitGoalVal,
+      updates.conversionGoal,
+      ...nonStructuredCandidateLines,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (reasonHintSource) {
+      const mappedReason = normalizeJobChangeReason(reasonHintSource);
+      if (mappedReason && mappedReason !== reasonHintSource.replace(/\s+/g, ' ').trim()) {
+        updates.jobChangeReason = mappedReason;
+      }
     }
   }
 
@@ -11670,6 +11908,179 @@ export const buildSmartReplyMessages = (
       jp: `${refLabelJp}、お世話になっております！${nameJp}のお仕事探しについてご相談・ご紹介いただきありがとうございます。\n直接ご本人のご希望条件や日本語レベルを伺い最適な求人をご案内できるよう、ぜひ以下の無料オンライン面談予約リンクをご本人様へご共有いただくか、ご本人のご連絡先をお知らせいただけますでしょうか。\n👉 面談予約リンク（約15分）：${bookingUrl}`,
       en: `Hello! Thank you for reaching out on behalf of ${nameEn} regarding Tokutei Ginou job support.\nSo we can speak directly with ${nameEn} and match the best openings, please share this free 15-minute Mendan booking link directly with them (or send their direct contact info):\n👉 Mendan Booking Link: ${bookingUrl}`,
       mm: `မင်္ဂလာပါ! ${nameMm} အတွက် Tokutei အလုပ်အကိုင်ရှာဖွေရေး မိတ်ဆက်ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nကာယကံရှင်ကိုယ်တိုင်နှင့် တိုက်ရိုက်ဆွေးနွေးပြီး အသင့်တော်ဆုံးအလုပ်များ ရှာဖွေပေးနိုင်ရန် အောက်ပါ အခမဲ့ Mendan ရက်ချိန်းယူရန် Link ကို ${nameMm} ထံသို့ မျှဝေပေးပါ (သို့မဟုတ် ဖုန်းနံပါတ်/Facebook တိုက်ရိုက် ပေးပို့ပေးပါ) ခင်ဗျာ/ရှင် -\n👉 Mendan ရက်ချိန်း Link (၁၅ မိနစ်): ${bookingUrl}`,
+    };
+  }
+
+  if (scenario === 'screening_follow') {
+    if (isPtPartnerRoute) {
+      return {
+        vi: `Chào ${ptVi}! Hiện hồ sơ của bạn ${ptCandVi} tại ${proposedCompVi} vẫn đang trong quá trình xét duyệt hồ sơ (書類選考).\nDo phía công ty đang xem xét kỹ CV của các ứng viên nên có thể mất thêm vài ngày, bên mình vẫn đang theo sát và sẽ báo ngay cho ${ptVi} khi có lịch phỏng vấn. Nhờ ${ptVi} nhắn ${ptCandVi} yên tâm chờ thêm chút và giữ liên lạc giúp mình nhé!`,
+        jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の${proposedCompJp}での書類選考につきまして、現在先方にて最終確認を行っております。\n結果や面接日程のご連絡が入り次第すぐに共有いたしますので、ご本人様へも引き続き安心してお待ちいただけるようお伝えいただけますと幸いです。`,
+        en: `Hello ${ptEn}, ${ptCandEn}'s application at ${proposedCompEn} is currently under document screening. We are following up closely with the company and will notify you right away as soon as interview dates are ready. Please let ${ptCandEn} know not to worry!`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ၏ ${proposedCompMm} တွင် CV စိစစ်နေဆဲ (書類選考中) ဖြစ်ပါသည်။ ကုမ္ပဏီဘက်မှ စစ်ဆေးပြီးသည်နှင့် အင်တာဗျူးရက်ချိန်းကို ချက်ချင်း အကြောင်းကြားပေးပါမည်ဖြစ်ကြောင်း ${ptCandMm} ထံ စိတ်ချလက်ချ စောင့်ဆိုင်းပေးပါရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
+      };
+    }
+    return {
+      vi: `Chào ${nameVi}! Hồ sơ (Rirekisho) của bạn đã được gửi tới ${proposedCompVi} và hiện đang trong bước xét duyệt hồ sơ (書類選考) nhé.\nPhía công ty thường mất vài ngày để kiểm tra kỹ hồ sơ, mình vẫn đang theo sát bên công ty và sẽ báo lịch phỏng vấn cho bạn ngay khi có phản hồi. Trong lúc chờ đợi bạn cứ yên tâm giữ liên lạc, có thắc mắc gì nhắn mình nha!`,
+      jp: `${nameJp}、お疲れ様です！現在、${proposedCompJp}にて書類選考を進めております。\n先方での確認にお時間をいただいておりますが、結果や面接日程のご連絡が届き次第すぐにお知らせいたしますので、どうぞ安心してお待ちください。何かご不明な点がございましたら、いつでもご連絡くださいね！`,
+      en: `Hello ${nameEn}! Your application is currently under document screening at ${proposedCompEn}.\nThe company is carefully reviewing your resume, and I am following up closely to get interview dates for you as soon as possible. Please stay tuned and reach out anytime if you have questions!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! သင့်၏ ကိုယ်ရေးရာဇဝင် (CV) ကို ${proposedCompMm} သို့ ပေးပို့ထားပြီး လက်ရှိတွင် စာရွက်စာတမ်း စိစစ်နေဆဲ (書類選考中) ဖြစ်ပါသည်။\nကုမ္ပဏီဘက်မှ စစ်ဆေးပြီး အကြောင်းပြန်လာသည်နှင့် အင်တာဗျူးရက်ချိန်းကို ချက်ချင်း ဆက်သွယ်အကြောင်းကြားပေးပါမည်။ စိတ်ချလက်ချ စောင့်ဆိုင်းပေးပါနော်!`,
+    };
+  }
+
+  if (scenario === 'screening_passed_schedule') {
+    if (isPtPartnerRoute) {
+      return {
+        vi: `Chào ${ptVi}! Tin vui là bạn ${ptCandVi} đã ĐẬU vòng xét duyệt hồ sơ (書類通過) tại ${proposedCompVi} rồi ạ! 🎉\nNhờ ${ptVi} hỏi giúp ${ptCandVi} 3 khung giờ rảnh (ngày + giờ cụ thể) trong tuần này/tuần tới để bên mình chốt lịch phỏng vấn với công ty sớm nhất nhé!`,
+        jp: `${ptJp}、嬉しいご報告です！ご紹介いただいた${ptCandJp}が、${proposedCompJp}の書類選考を見事通過されました！🎉\nつきましては面接日程を調整したく、ご本人様のご都合が良い日時を【第3希望まで】お伺いできますでしょうか。よろしくお願いいたします！`,
+        en: `Hello ${ptEn}, great news! ${ptCandEn} passed the document screening at ${proposedCompEn}! 🎉\nCould you please ask ${ptCandEn} for 3 available time slots (date & time) so we can finalize the interview schedule with the company?`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ဝမ်းသာစရာ သတင်းကောင်းပါ! ${ptCandMm} သည် ${proposedCompMm} ၏ CV စိစစ်ခြင်း (書類選考) ကို အောင်မြင်သွားပါပြီ! 🎉\nအင်တာဗျူးရက်ချိန်း သတ်မှတ်နိုင်ရန် ${ptCandMm} အဆင်ပြေမည့် ရက်နှင့်အချိန် ၃ ခုခန့် မေးမြန်းပေးပို့ပေးပါခင်ဗျာ/ရှင်။`,
+      };
+    }
+    return {
+      vi: `Chào ${nameVi}! Chúc mừng bạn đã ĐẬU vòng xét duyệt hồ sơ (書類通過) tại ${proposedCompVi} rồi nha! 🎉\nBước tiếp theo là phỏng vấn, bạn cho mình xin 3 khung giờ bạn rảnh (ví dụ: ngày nào, mấy giờ đến mấy giờ) trong mấy ngày tới để mình chốt lịch phỏng vấn với công ty sớm nhất nhé!`,
+      jp: `${nameJp}、おめでとうございます！${proposedCompJp}の書類選考に見事通過されました！🎉\n続いて面接の調整を行いますので、直近でご都合の良い日時を【第3希望まで（日付・時間帯）】教えていただけますでしょうか？確認でき次第すぐに先方へ調整いたします！`,
+      en: `Hello ${nameEn}! Congratulations — you passed the document screening at ${proposedCompEn}! 🎉\nTo schedule your interview as soon as possible, please reply with 3 available date and time slots over the next few days!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! ဂုဏ်ယူပါတယ်! သင်သည် ${proposedCompMm} ၏ CV စိစစ်ခြင်း (書類選考) ကို အောင်မြင်သွားပါပြီ! 🎉\nနောက်တစ်ဆင့် အင်တာဗျူးအတွက် ရက်ချိန်းညှိနှိုင်းနိုင်ရန် လာမည့်ရက်များအတွင်း သင်အဆင်ပြေမည့် ရက်နှင့်အချိန် (၃) ခုကို ရွေးချယ်ပေးပို့ပေးပါနော်!`,
+    };
+  }
+
+  if (scenario === 'rejected_alternative_jobs') {
+    const normalizedCurrent = rawComp.trim().toLowerCase();
+    const altMatches = matches.filter(
+      ({ company }) => !normalizedCurrent || company.companyName.trim().toLowerCase() !== normalizedCurrent
+    );
+    const chosenAlts = (altMatches.length > 0 ? altMatches : matches).slice(0, 3);
+
+    const altBlockVi =
+      chosenAlts.length > 0
+        ? chosenAlts
+            .map(
+              ({ company, slot, score }, i) =>
+                `--- 【Đơn dự phòng #${i + 1} | Độ khớp ${score}%】 ---\n${buildAnonymousJobPostText(company, slot, 'vi')}`
+            )
+            .join('\n\n')
+        : `Đơn ngành ${desiredIndustryVi} tại khu vực ${desiredAreaVi} lương ổn định, đang tuyển gấp.`;
+
+    const altBlockJp =
+      chosenAlts.length > 0
+        ? chosenAlts
+            .map(
+              ({ company, slot, score }, i) =>
+                `--- 【代替おすすめ求人 #${i + 1} | マッチ度 ${score}%】 ---\n${buildAnonymousJobPostText(company, slot, 'jp')}`
+            )
+            .join('\n\n')
+        : `${desiredIndustryJp}（${desiredAreaJp}）の積極採用中求人がございます。`;
+
+    const altBlockEn =
+      chosenAlts.length > 0
+        ? chosenAlts
+            .map(
+              ({ company, slot, score }, i) =>
+                `[Backup Job #${i + 1} (${score}% match)] ${slot.industry || 'Tokutei'} / Area: ${anonymizeKyujinTextForCandidate(
+                  formatPublicArea(slot.area),
+                  company,
+                  slot,
+                  'en'
+                )} / Salary: ${slot.salary || 'Negotiable'} / Housing: ${slot.housingSupport || 'Check details'}`
+            )
+            .join('\n')
+        : `We have 2-3 active openings in ${person.desiredIndustry || 'your field'} ready for immediate interview.`;
+
+    const altBlockMm =
+      chosenAlts.length > 0
+        ? chosenAlts
+            .map(
+              ({ company, slot, score }, i) =>
+                `[အစားထိုးအလုပ် #${i + 1} (${score}% ကိုက်ညီ)] ${slot.industry || 'Tokutei'} | နေရာ: ${anonymizeKyujinTextForCandidate(
+                  formatPublicArea(slot.area),
+                  company,
+                  slot,
+                  'en'
+                )} | လစာ: ${slot.salary || 'ညှိနှိုင်း'}`
+            )
+            .join('\n')
+        : `${person.desiredIndustry || 'Tokutei'} နယ်ပယ်တွင် ချက်ချင်းအင်တာဗျူးဝင်နိုင်သော အလုပ်သစ် ၂-၃ ခု ရှိပါသည်။`;
+
+    if (isPtPartnerRoute) {
+      return {
+        vi: `Chào ${ptVi}, rất tiếc là đợt này hồ sơ của bạn ${ptCandVi} chưa phù hợp duyên tại ${proposedCompVi}.\nTuy nhiên năng lực của bạn vẫn rất tốt nên mình đã lọc sẵn ngay các đơn dự phòng phù hợp bên dưới để ${ptCandVi} không bị lỡ nhịp tìm việc ạ:\n\n${altBlockVi}\n\nNhờ ${ptVi} gửi giúp bạn chọn đơn muốn ứng tuyển tiếp để mình đẩy hồ sơ ngay nhé!`,
+        jp: `${ptJp}、いつもお世話になっております。\n誠に残念ながら、${ptCandJp}の${proposedCompJp}での選考は今回ご縁に至りませんでした。\nただ、ご本人様の条件に合う別の好条件求人がすぐに複数ございますので、引き続き以下をご提案いたします：\n\n${altBlockJp}\n\nご希望の番号をお知らせいただけましたら、直ちにエントリー手続きを進めます！`,
+        en: `Hello ${ptEn}, unfortunately ${proposedCompEn} could not move forward with ${ptCandEn} this time. However, we have prepared strong alternative openings below so they can continue smoothly:\n\n${altBlockEn}\n\nPlease let us know which option ${ptCandEn} prefers!`,
+        mm: `မင်္ဂလာပါ ${ptMm}! စိတ်မကောင်းစွာဖြင့် ယခုတစ်ကြိမ် ${proposedCompMm} တွင် ${ptCandMm} နှင့် အဆင်မပြေဖြစ်ခဲ့ပါသည်။\nသို့သော် ${ptCandMm} အတွက် သင့်တော်သော အစားထိုးအလုပ်သစ်များကို အောက်ပါအတိုင်း ချက်ချင်းရွေးချယ်ထားပါသည် -\n\n${altBlockMm}\n\nဆက်လက်လျှောက်ထားလိုသော အလုပ်နံပါတ်ကို ပြန်လည်ပြောပြပေးပါခင်ဗျာ/ရှင်။`,
+      };
+    }
+
+    return {
+      vi: `Chào ${nameVi}! Rất tiếc lần này ${proposedCompVi} chưa có duyên đồng hành cùng bạn trong đợt tuyển vừa rồi.\nNhưng bạn đừng nản nhé, hồ sơ của bạn vẫn có nhiều điểm mạnh! Mình đã chọn sẵn ngay các đơn phù hợp bên dưới đang tuyển gấp để mình chuyển hồ sơ cho bạn phỏng vấn tiếp luôn:\n\n${altBlockVi}\n\nBạn xem ưng đơn số mấy nhắn mình ngay để mình tiến cử luôn nha!`,
+      jp: `${nameJp}、いつもありがとうございます。大変残念ですが、${proposedCompJp}の選考は今回ご縁がございませんでした。\nただ、${nameJp}の強みを活かせる好条件の求人が他にもございますので、すぐに次の選考へ進める求人をご提案いたします：\n\n${altBlockJp}\n\n気になる求人がございましたら番号をお知らせください。すぐにご推薦いたします！`,
+      en: `Hello ${nameEn}, thank you for your patience. Unfortunately, ${proposedCompEn} was unable to proceed this time.\nDon't be discouraged—we already selected these matching alternative openings you can apply to right away:\n\n${altBlockEn}\n\nPlease tell me which one you like so I can submit your profile immediately!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! စိတ်မကောင်းစွာဖြင့် ယခုတစ်ကြိမ် ${proposedCompMm} တွင် ရွေးချယ်ခြင်း မခံရသေးပါ။\nသို့သော် စိတ်ဓာတ်မကျပါနဲ့နော်! သင့်အတွက် အားသာချက်များစွာ ရှိနေပါသေးသည်။ ချက်ချင်း ထပ်မံလျှောက်ထားနိုင်ရန် သင့်တော်သော အစားထိုးအလုပ်များကို အောက်တွင် ရွေးချယ်ပေးထားပါသည် -\n\n${altBlockMm}\n\nနှစ်သက်ရာ အလုပ်နံပါတ်ကို ပြန်ပြောပေးပါက ချက်ချင်း တင်ပေးပါမည်နော်!`,
+    };
+  }
+
+  if (scenario === 'decline_smooth_followup') {
+    if (isPtPartnerRoute) {
+      return {
+        vi: `Chào ${ptVi}! Cảm ơn ${ptVi} đã báo sớm về việc bạn ${ptCandVi} xin rút hồ sơ / có hướng đi mới nhé. Bên mình đã cập nhật trạng thái và hỗ trợ hủy quy trình với công ty êm đẹp rồi ạ.\nChúc ${ptCandVi} mọi việc thuận lợi, rất mong tiếp tục hợp tác cùng ${ptVi} hoặc nhận thêm bạn bè cần tìm việc Tokutei do bên bạn giới thiệu sau này nhé!`,
+        jp: `${ptJp}、ご連絡ありがとうございます。\n${ptCandJp}のご辞退の件、承知いたしました。先方企業様へも円満にキャンセル手続きを進めてまいります。\nこの度はありがとうございました。また他にご紹介いただける候補者様がいらっしゃいましたら、いつでもお声がけください！`,
+        en: `Hello ${ptEn}, thank you for letting us know about ${ptCandEn}'s withdrawal. We have smoothly updated the status and cancelled the process. We wish ${ptCandEn} the best and look forward to future introductions!`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ၏ ပယ်ဖျက်မှု (辞退) ကို အကြောင်းကြားပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။ ကုမ္ပဏီဘက်သို့လည်း အဆင်ပြေချောမွေ့စွာ ပယ်ဖျက်ပေးလိုက်ပါပြီ။ နောင်တွင်လည်း မိတ်ဆွေများ ထပ်မံမိတ်ဆက်ပေးပါရန် ဖိတ်ခေါ်အပ်ပါသည်။`,
+      };
+    }
+    return {
+      vi: `Chào ${nameVi}! Cảm ơn bạn đã nhắn báo thẳng thắn với mình nhé. Mình đã xác nhận rút hồ sơ và báo lại êm đẹp với phía công ty rồi, bạn hoàn toàn yên tâm nha.\nChúc mừng hướng đi mới của bạn! Sau này nếu bạn hoặc bạn bè người quen ở Nhật cần tìm việc Tokutei lương tốt, cứ giới thiệu qua mình nhé, lúc nào mình cũng sẵn sàng hỗ trợ hết mình!`,
+      jp: `${nameJp}、丁寧にご連絡いただきありがとうございます。ご辞退の件は確かに承知いたしました。企業様へも円満にお伝えいたしますのでご安心ください。\n新天地でのご活躍を心より応援しております！また今後、ご自身やご友人でお仕事探しの機会がございましたら、いつでもお気軽にご連絡・ご紹介いただけますと嬉しいです！`,
+      en: `Hello ${nameEn}! Thank you for letting me know honestly. I have confirmed your withdrawal smoothly with the company, so please don't worry.\nWishing you every success ahead! If you or any of your friends need Tokutei job support in the future, please feel free to reach out or refer them anytime!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! ပွင့်ပွင့်လင်းလင်း အကြောင်းကြားပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။ လျှောက်လွှာပယ်ဖျက်ခြင်းကို ကုမ္ပဏီဘက်သို့လည်း အဆင်ပြေချောမွေ့စွာ အကြောင်းကြားပေးထားပါသဖြင့် စိတ်ချနိုင်ပါသည်။\nလမ်းကြောင်းအသစ်တွင် အဆင်ပြေအောင်မြင်ပါစေ! နောင်တွင် သင်ကိုယ်တိုင်ဖြစ်စေ၊ မိတ်ဆွေသူငယ်ချင်းများဖြစ်စေ အလုပ်အကိုင်ရှာဖွေလိုပါက အချိန်မရွေး ပြန်လည်ဆက်သွယ် မိတ်ဆက်ပေးနိုင်ပါသည်နော်!`,
+    };
+  }
+
+  if (scenario === 'naitei_visa_docs') {
+    const naiteiComp = String(person.naiteiCompany || rawComp || '').trim();
+    const naiteiCompVi = naiteiComp || 'công ty mới';
+    const naiteiCompJp = naiteiComp || '内定先企業様';
+    const naiteiCompEn = naiteiComp || 'the company';
+    const naiteiCompMm = naiteiComp || 'ကုမ္ပဏီ';
+    const deadlineTextVi = person.visaSubmissionDeadline || 'càng sớm càng tốt trong tuần này';
+    const deadlineTextJp = person.visaSubmissionDeadline || '今週中（お早め）';
+    const deadlineTextEn = person.visaSubmissionDeadline || 'as soon as possible this week';
+    const deadlineTextMm = person.visaSubmissionDeadline || 'ယခုအပတ်အတွင်း အမြန်ဆုံး';
+    const joinTextVi = person.expectedJoinDate || 'theo lịch dự kiến đã trao đổi';
+    const joinTextJp = person.expectedJoinDate || 'ご予定日';
+    const joinTextEn = person.expectedJoinDate || 'your scheduled start date';
+    const joinTextMm = person.expectedJoinDate || 'သတ်မှတ်ထားသော အလုပ်ဝင်မည့်ရက်';
+
+    if (isPtPartnerRoute) {
+      return {
+        vi: `Chào ${ptVi}! Chúc mừng bạn ${ptCandVi} đã chính thức nhận Naitei (内定承諾) tại ${naiteiCompVi} (dự kiến nhập công ty: ${joinTextVi})! 🎉\nĐể kịp làm hồ sơ xin/chuyển visa trước hạn ${deadlineTextVi}, nhờ ${ptVi} nhắc ${ptCandVi} chuẩn bị & gửi giúp bên mình bản chụp rõ nét các giấy tờ sau nhé:\n・Thẻ ngoại kiều 2 mặt (在留カード両面)\n・Hộ chiếu (パスポート)\n・Ảnh thẻ (証明写真)\nLưu ý: Đã chốt Naitei rồi nên nhờ nhắc bạn tập trung chuẩn bị hồ sơ và không ứng tuyển thêm công ty khác để tránh rắc rối thủ tục visa nhé!`,
+        jp: `${ptJp}、いつもお世話になっております！\n${ptCandJp}の${naiteiCompJp}での内定承諾（入社予定日：${joinTextJp}）誠におめでとうございます！🎉\nビザ申請書類の提出期限（${deadlineTextJp}）に間に合わせるため、恐れ入りますがご本人様へ以下書類のご提出をお声がけいただけますでしょうか：\n・在留カード（両面）\n・パスポート\n・証明写真データ\n※すでに内定承諾済みのため、ビザ手続き完了まで他社への並行応募はお控えいただくようお伝えいただけますと幸いです。`,
+        en: `Hello ${ptEn}, congratulations on ${ptCandEn}'s Naitei at ${naiteiCompEn} (expected start: ${joinTextEn})! 🎉\nTo meet the visa submission deadline (${deadlineTextEn}), please remind ${ptCandEn} to send clear copies of:\n・Residence Card (both sides)\n・Passport\n・ID photo\nAlso please advise them not to apply elsewhere now that the offer is accepted.`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} သည် ${naiteiCompMm} တွင် အလုပ်ခန့်စာ (Naitei) ရရှိသွားပြီဖြစ်၍ ဂုဏ်ယူဝမ်းမြောက်ပါတယ် (အလုပ်ဝင်ရန်ခန့်မှန်းရက်: ${joinTextMm})! 🎉\nဗီဇာစာရွက်စာတမ်း တင်သွင်းရမည့် နောက်ဆုံးရက် (${deadlineTextMm}) အမီ ပြင်ဆင်နိုင်ရန် အောက်ပါစာရွက်စာတမ်းများကို ပေးပို့ပေးပါရန် ${ptCandMm} ထံ ပြောကြားပေးပါ -\n・နေထိုင်ခွင့်ကတ် (အရှေ့/အနောက်)\n・ပတ်စ်ပို့ (Passport)\n・ပတ်စ်ပို့ဓာတ်ပုံ\n※ Naitei လက်ခံပြီးဖြစ်သဖြင့် ဗီဇာလုပ်ငန်းစဉ် ပြီးစီးသည်အထိ အခြားကုမ္ပဏီများသို့ ထပ်မံလျှောက်ထားခြင်း မပြုရန်လည်း သတိပေးပေးပါခင်ဗျာ/ရှင်။`,
+      };
+    }
+    return {
+      vi: `Chào ${nameVi}! Chúc mừng bạn đã chính thức chốt Naitei tại ${naiteiCompVi} (dự kiến nhập công ty: ${joinTextVi}) nhé! 🎉\nĐể kịp nộp hồ sơ xin visa trước hạn ${deadlineTextVi}, bạn chuẩn bị và chụp rõ nét gửi mình ngay các giấy tờ sau nha:\n・Thẻ ngoại kiều 2 mặt (在留カード両面)\n・Hộ chiếu (パスポート)\n・Ảnh thẻ nền trắng (証明写真)\n⚠️ Lưu ý quan trọng: Vì mình đã đồng ý nhận Naitei và đang lên hồ sơ visa với công ty rồi, bạn nhớ KHÔNG ứng tuyển thêm công ty khác nữa để tránh ảnh hưởng tới thủ tục visa và uy tín hồ sơ nhé!`,
+      jp: `${nameJp}、${naiteiCompJp}での内定承諾（入社予定日：${joinTextJp}）本当におめでとうございます！🎉\nビザ申請書類の提出期限（${deadlineTextJp}）に間に合うよう、以下の書類をお早めにご準備・ご提出をお願いいたします：\n・在留カード（両面）\n・パスポート\n・証明写真\n⚠️ 【大切なお願い】すでに内定承諾・ビザ申請準備に入っておりますので、他社様への追加応募はなさらないようお願いいたします。引き続き入社までしっかりサポートいたします！`,
+      en: `Hello ${nameEn}! Congratulations on accepting your Naitei offer at ${naiteiCompEn} (expected start: ${joinTextEn})! 🎉\nTo submit your visa documents by ${deadlineTextEn}, please prepare and send clear photos of:\n・Residence Card (front & back)\n・Passport\n・ID photo\n⚠️ Important: Now that your offer is confirmed and visa processing is underway, please refrain from applying to other companies.`,
+      mm: `မင်္ဂလာပါ ${nameMm}! ${naiteiCompMm} တွင် အလုပ်ခန့်စာ (Naitei) လက်ခံရရှိသွားသည့်အတွက် ဂုဏ်ယူဝမ်းမြောက်ပါတယ် (အလုပ်ဝင်ရန် ခန့်မှန်းရက်: ${joinTextMm})! 🎉\nဗီဇာစာရွက်စာတမ်း တင်သွင်းရမည့် နောက်ဆုံးရက် (${deadlineTextMm}) အမီ ပြင်ဆင်နိုင်ရန် အောက်ပါစာရွက်စာတမ်းများကို ကြည်လင်စွာ ဓာတ်ပုံရိုက်ပြီး ပေးပို့ပေးပါနော် -\n・နေထိုင်ခွင့်ကတ် (အရှေ့နှင့် အနောက်)\n・ပတ်စ်ပို့ (Passport)\n・ပတ်စ်ပို့ဓာတ်ပုံ\n⚠️ အရေးကြီးသတိပြုရန်: Naitei လက်ခံပြီး ဗီဇာလုပ်ငန်းစဉ် စတင်နေပြီဖြစ်သောကြောင့် အခြားကုမ္ပဏီများသို့ ထပ်မံလျှောက်ထားခြင်း မပြုလုပ်ပါရန် မေတ္တာရပ်ခံအပ်ပါသည်။`,
+    };
+  }
+
+  if (scenario === 'expand_conditions') {
+    if (isPtPartnerRoute) {
+      return {
+        vi: `Chào ${ptVi}, hiện bên mình vẫn đang lọc đơn cho bạn ${ptCandVi}, nhưng ở khu vực ${desiredAreaVi} / ngành ${desiredIndustryVi} hiện số lượng đơn đang tuyển khá ít nên hơi chậm tiến độ ạ.\nNhờ ${ptVi} trao đổi với ${ptCandVi} xem bạn có thể mở rộng thêm khu vực lân cận hoặc cân nhắc thêm ngành Tokutei khác để có lịch phỏng vấn sớm hơn không nhé!`,
+        jp: `${ptJp}、いつもお世話になっております。\n${ptCandJp}のご希望条件（${desiredIndustryJp}／${desiredAreaJp}）にて求人をお探ししておりますが、現在該当エリア・職種の募集枠が少ない状況です。\n早期に面接へお繋ぎするため、ご本人様へ「近隣エリアへの拡大」や「他職種のご検討」が可能かご確認いただけますでしょうか。よろしくお願いいたします！`,
+        en: `Hello ${ptEn}, openings specifically in ${person.desiredIndustry || 'the requested industry'} / ${person.desiredArea || 'the requested area'} are currently limited. Could you check if ${ptCandEn} is open to nearby areas or other Tokutei industries so we can arrange interviews faster?`,
+        mm: `မင်္ဂလာပါ ${ptMm}! လက်ရှိတွင် ${ptCandMm} ၏ သတ်မှတ်ထားသော နေရာနှင့် လုပ်ငန်းအမျိုးအစား၌ အလုပ်ခေါ်စာ နည်းပါးနေပါသည်။\nအင်တာဗျူး အမြန်ဆုံး ဝင်ရောက်နိုင်ရန် အနီးပတ်ဝန်းကျင် နေရာများ သို့မဟုတ် အခြား Tokutei လုပ်ငန်းအမျိုးအစားများသို့ တိုးချဲ့စဉ်းစားနိုင်ခြင်း ရှိ/မရှိ ${ptCandMm} ထံ မေးမြန်းပေးပါခင်ဗျာ/ရှင်။`,
+      };
+    }
+    return {
+      vi: `Chào ${nameVi}! Mình vẫn đang lọc đơn hàng ngày cho bạn, nhưng hiện tại đúng ngành ${desiredIndustryVi} tại khu vực ${desiredAreaVi} đang có khá ít công ty tuyển nên sẽ hơi lâu chút.\nNếu được, bạn có sẵn sàng mở rộng thêm khu vực lân cận hoặc tham khảo thêm một ngành Tokutei khác có mức lương tốt tương đương không? Nếu bạn mở rộng thêm tiêu chí thì nhắn mình để mình gửi loạt đơn đang tuyển gấp cho bạn phỏng vấn sớm nha!`,
+      jp: `${nameJp}、お疲れ様です！ご希望条件（${desiredIndustryJp}／${desiredAreaJp}）に合う求人を引き続きお探ししておりますが、現在このピンポイントの条件では募集枠が少ない状況です。\nもしよろしければ、近隣エリアへの範囲拡大や他職種（給与・条件の良い求人）もあわせてご検討いただくことは可能でしょうか？条件を少し広げられそうでしたら、すぐに面接可能な求人をご案内いたします！`,
+      en: `Hello ${nameEn}! I'm continuing to search for openings matching ${person.desiredIndustry || 'your target industry'} in ${person.desiredArea || 'your target area'}, though slots in that exact filter are currently scarce.\nWould you be open to expanding to nearby prefectures or considering another well-paid Tokutei Ginou industry so we can get you interviews sooner?`,
+      mm: `မင်္ဂလာပါ ${nameMm}! သင့်စိတ်ကြိုက် (${person.desiredIndustry || 'Tokutei'} / ${person.desiredArea || 'သတ်မှတ်နေရာ'}) နှင့် ကိုက်ညီသော အလုပ်များကို ဆက်လက်ရှာဖွေပေးနေသော်လည်း လက်ရှိတွင် ထိုနေရာ/လုပ်ငန်းအတွက် အလုပ်ခေါ်စာ နည်းပါးနေပါသည်။\nအကယ်၍ အနီးပတ်ဝန်းကျင် ခရိုင်များ သို့မဟုတ် လစာကောင်းသော အခြား Tokutei လုပ်ငန်းအမျိုးအစားများကိုပါ ထပ်တိုးစဉ်းစားနိုင်မည်ဆိုပါက ချက်ချင်း အင်တာဗျူးဝင်နိုင်မည့် အလုပ်များကို အမြန်ပို့ပေးနိုင်ပါသည်နော်!`,
     };
   }
 

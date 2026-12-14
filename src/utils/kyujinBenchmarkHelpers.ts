@@ -1,0 +1,702 @@
+import type { Candidate, KyujinCompany, KyujinSlot } from '../types/crm';
+import type { SupplyDemandGapItem } from './reportAnalyticsHelpers';
+import { extractKyujinSalaryInfo, normalizeJapaneseNumberText } from './salaryParser';
+
+export type KyujinBenchmarkRank = 'S' | 'A' | 'B' | 'C';
+export type KyujinMetricStatus = 'pass' | 'warn' | 'fail';
+export type KyujinBottleneckKey =
+  | 'low_salary'
+  | 'low_holidays'
+  | 'no_housing'
+  | 'high_reqs'
+  | 'poor_listing';
+
+export interface KyujinBenchmarkMetric {
+  key: 'salary' | 'holidays' | 'housing' | 'requirements' | 'quality';
+  labelJa: string;
+  labelVi: string;
+  actualText: string;
+  benchmarkText: string;
+  status: KyujinMetricStatus;
+  noteJa: string;
+}
+
+export interface KyujinSlotBenchmarkResult {
+  rank: KyujinBenchmarkRank;
+  score: number;
+  rankBadgeText: string;
+  metrics: KyujinBenchmarkMetric[];
+  bottlenecks: KyujinBottleneckKey[];
+}
+
+export interface KyujinBottleneckSummaryItem {
+  key: KyujinBottleneckKey;
+  labelJa: string;
+  labelVi: string;
+  count: number;
+  pct: number;
+}
+
+export interface KyujinBottleneckSummary {
+  totalOpenSlots: number;
+  items: KyujinBottleneckSummaryItem[];
+  slotKeyMap: Record<KyujinBottleneckKey, Set<string>>;
+}
+
+export interface KyujinDiagnosisReport {
+  rank: KyujinBenchmarkRank;
+  companyName: string;
+  slotTitle: string;
+  section1ReasonReportJa: string;
+  section2ProposalReportJa: string;
+  fullCopyText: string;
+}
+
+export const KYUJIN_BOTTLENECK_META: Record<
+  KyujinBottleneckKey,
+  { labelJa: string; labelVi: string }
+> = {
+  low_salary: {
+    labelJa: '給与/手取り相場割れ',
+    labelVi: 'Lương/thực nhận thấp hơn thị trường',
+  },
+  low_holidays: {
+    labelJa: '休日数不足 (<96日)',
+    labelVi: 'Ngày nghỉ ít (<96 ngày)',
+  },
+  no_housing: {
+    labelJa: '社宅/住宅支援なし',
+    labelVi: 'Không hỗ trợ nhà ở/KTX',
+  },
+  high_reqs: {
+    labelJa: '要件厳しい (N2/経験/制限)',
+    labelVi: 'Yêu cầu cao (N2/KN/hạn chế)',
+  },
+  poor_listing: {
+    labelJa: '記載不備/FB未投稿',
+    labelVi: 'Thiếu thông tin/chưa đăng FB',
+  },
+};
+
+function parseEstimatedNetYen(slot: KyujinSlot): number | null {
+  const netRaw = normalizeJapaneseNumberText(String(slot.estimatedNetSalary || '').trim());
+  if (!netRaw) return null;
+  const parsed = extractKyujinSalaryInfo(netRaw, { assumeBareNumberIsSalary: true });
+  if (parsed.salaryType === 'monthly' && parsed.numericAmount) {
+    return parsed.numericAmount;
+  }
+  const manM = netRaw.match(/(\d+(?:\.\d+)?)\s*万/);
+  if (manM) return Math.round(Number(manM[1]) * 10000);
+  const yenM = netRaw.replace(/,/g, '').match(/(\d{5,7})/);
+  if (yenM) return Number(yenM[1]);
+  return null;
+}
+
+function parseAnnualHolidaysCount(rawHolidays = '', extraText = ''): {
+  annualDays: number | null;
+  displayLabel: string;
+} {
+  const norm = normalizeJapaneseNumberText(`${rawHolidays} ${extraText}`.trim());
+  if (!norm || /^(?:要確認|未定|なし|-+)$/.test(rawHolidays.trim())) {
+    return { annualDays: null, displayLabel: rawHolidays.trim() || '要確認' };
+  }
+
+  const annualM = norm.match(/(?:年間休日|年休|年間)\s*(?:約|合計)?\s*(\d{2,3})\s*日/);
+  if (annualM) {
+    const d = Number(annualM[1]);
+    return { annualDays: d, displayLabel: `${d}日/年` };
+  }
+  const daysOnlyM = normalizeJapaneseNumberText(rawHolidays).match(/^(\d{2,3})\s*日/);
+  if (daysOnlyM) {
+    const d = Number(daysOnlyM[1]);
+    if (d >= 40 && d <= 200) {
+      return { annualDays: d, displayLabel: `${d}日/年` };
+    }
+  }
+  const monthM = norm.match(/月\s*(\d{1,2})(?:\s*[～\-]\s*(\d{1,2}))?\s*日/);
+  if (monthM) {
+    const mLow = Number(monthM[1]);
+    const mHigh = monthM[2] ? Number(monthM[2]) : mLow;
+    const avg = Math.round(((mLow + mHigh) / 2) * 12);
+    return { annualDays: avg, displayLabel: `${rawHolidays.trim() || `月${mLow}日`}（年約${avg}日）` };
+  }
+  if (/完全週休2日|完全週休二日/.test(norm)) {
+    return { annualDays: 115, displayLabel: rawHolidays.trim() || '完全週休2日（年115日前後）' };
+  }
+  if (/週休2日|週休二日/.test(norm)) {
+    return { annualDays: 105, displayLabel: rawHolidays.trim() || '週休2日（年105日前後）' };
+  }
+  if (/週休1日|週1日休/.test(norm)) {
+    return { annualDays: 52, displayLabel: rawHolidays.trim() || '週休1日（年52日相当）' };
+  }
+  return { annualDays: null, displayLabel: rawHolidays.trim() || '要確認' };
+}
+
+export function evaluateKyujinMarketBenchmark(
+  comp: Pick<
+    KyujinCompany,
+    | 'companyName'
+    | 'industry'
+    | 'employmentType'
+    | 'excludedNationalities'
+    | 'excludedGenders'
+    | 'requiredConditions'
+    | 'ngConditions'
+  >,
+  slot: KyujinSlot
+): KyujinSlotBenchmarkResult {
+  const empType = String(slot.employmentType || comp.employmentType || '').trim();
+  const isHourlyBaito =
+    /アルバイト|パート|baito/i.test(empType) &&
+    !/月給|正社員|特定技能/.test(`${slot.salary || ''} ${empType}`);
+
+  // 1. Salary vs Market Benchmark
+  const salaryInfo = extractKyujinSalaryInfo(
+    [slot.salary, slot.hourlyWage ? `時給 ${slot.hourlyWage}` : ''].filter(Boolean).join(' '),
+    { assumeBareNumberIsSalary: true }
+  );
+  const netYen = parseEstimatedNetYen(slot);
+  let salaryStatus: KyujinMetricStatus = 'warn';
+  let salaryNoteJa = '給与情報が未入力のため確認推奨';
+  let salaryActual = slot.salary || (slot.hourlyWage ? `時給 ${slot.hourlyWage}` : '要確認');
+  let salaryBenchmark = '相場: 月給21〜23万円+ / 手取り17.5〜19.5万円+';
+  let hasLowSalaryBottleneck = false;
+  let strongSalaryBonus = false;
+
+  if (isHourlyBaito || salaryInfo.salaryType === 'hourly') {
+    salaryBenchmark = '相場: 時給1,150円〜1,300円';
+    const hr = salaryInfo.numericAmount;
+    if (hr !== null) {
+      salaryActual = `時給 ${hr.toLocaleString('en-US')}円`;
+      if (hr >= 1200) {
+        salaryStatus = 'pass';
+        salaryNoteJa = '都心・近郊アルバイト相場以上';
+        if (hr >= 1350) strongSalaryBonus = true;
+      } else if (hr >= 1100) {
+        salaryStatus = 'warn';
+        salaryNoteJa = '標準水準（交通費・シフト回数で訴求補完可）';
+      } else {
+        salaryStatus = 'fail';
+        hasLowSalaryBottleneck = true;
+        salaryNoteJa = '時給相場（1,150円〜）を下回る水準';
+      }
+    }
+  } else {
+    const grossYen = salaryInfo.salaryType === 'monthly' ? salaryInfo.numericAmount : null;
+    if (netYen !== null) {
+      const netMan = (netYen / 10000).toFixed(1).replace(/\.0$/, '');
+      salaryActual = `${grossYen ? `${(grossYen / 10000).toFixed(1).replace(/\.0$/, '')}万円 / ` : ''}手取り約${netMan}万円`;
+      if (netYen < 170000) {
+        salaryStatus = 'fail';
+        hasLowSalaryBottleneck = true;
+        salaryNoteJa = `手取り${netMan}万円で17万円未満（転職者ニーズ17.5〜19.5万円割れ）`;
+      } else if (netYen < 175000) {
+        salaryStatus = 'warn';
+        salaryNoteJa = `手取り${netMan}万円で相場下限（17.5万円+で応募増）`;
+      } else {
+        salaryStatus = 'pass';
+        salaryNoteJa = '手取り17.5万円以上で競争力あり';
+        if (netYen >= 195000) strongSalaryBonus = true;
+      }
+    } else if (grossYen !== null) {
+      const grossMan = (grossYen / 10000).toFixed(1).replace(/\.0$/, '');
+      salaryActual = `月給 ${grossMan}万円${slot.bonus && !/なし|無/.test(slot.bonus) ? '（賞与あり）' : ''}`;
+      if (grossYen < 195000) {
+        salaryStatus = 'fail';
+        hasLowSalaryBottleneck = true;
+        salaryNoteJa = `月給${grossMan}万円で市場相場（21〜23万円+）を大幅に下回る`;
+      } else if (grossYen < 210000) {
+        salaryStatus = 'warn';
+        salaryNoteJa = `月給${grossMan}万円で相場（21〜23万円+）比でやや控えめ`;
+      } else {
+        salaryStatus = 'pass';
+        salaryNoteJa = '月給21万円以上で市場相場水準を満たす';
+        if (grossYen >= 230000) strongSalaryBonus = true;
+      }
+    }
+  }
+
+  // 2. Annual Holidays vs Industry Standard (105-120 days)
+  const holidayParsed = parseAnnualHolidaysCount(slot.holidays || '', slot.jobDescription || '');
+  let holidayStatus: KyujinMetricStatus = 'warn';
+  let holidayNoteJa = '年間休日数が未記載（要確認）';
+  let hasLowHolidaysBottleneck = false;
+  let strongHolidayBonus = false;
+
+  if (holidayParsed.annualDays !== null) {
+    const d = holidayParsed.annualDays;
+    if (d < 75) {
+      holidayStatus = 'fail';
+      hasLowHolidaysBottleneck = true;
+      holidayNoteJa = `年${d}日相当（52〜70日台）で業界標準105〜120日より大幅に少ない`;
+    } else if (d < 96) {
+      holidayStatus = 'fail';
+      hasLowHolidaysBottleneck = true;
+      holidayNoteJa = `年${d}日で基準96日未満（標準105〜120日に不足）`;
+    } else if (d < 105) {
+      holidayStatus = 'warn';
+      holidayNoteJa = `年${d}日で業界標準105〜120日よりやや少なめ`;
+    } else {
+      holidayStatus = 'pass';
+      holidayNoteJa = '業界標準（105〜120日/年）を満たす好条件';
+      if (d >= 115) strongHolidayBonus = true;
+    }
+  }
+
+  // 3. Housing Support vs Relocator Needs (70% require 社宅/借上げ)
+  const rawHousing = String(slot.housingSupport || '').trim();
+  const extraHousingCtx = `${rawHousing} ${slot.specialBenefits || ''} ${slot.jobDescription || ''}`;
+  let housingStatus: KyujinMetricStatus = 'pass';
+  let housingNoteJa = '社宅・寮・住宅支援あり（遠方応募可）';
+  let hasNoHousingBottleneck = false;
+
+  if (
+    !rawHousing ||
+    /^(?:要確認|無|なし|提供無|提供なし|寮なし|社宅なし|不可|未定|-+)$/i.test(rawHousing) ||
+    /寮なし|社宅なし|住宅支援なし|住居サポートなし/i.test(rawHousing)
+  ) {
+    if (/(?:社宅|社員寮|借上げ|住宅手当|家賃補助|寮あり|寮完備)/.test(extraHousingCtx)) {
+      housingStatus = 'pass';
+      housingNoteJa = '求人説明・待遇欄に寮/住宅補助の記載あり';
+    } else {
+      housingStatus = 'fail';
+      hasNoHousingBottleneck = true;
+      housingNoteJa = '社宅/住居支援なし（転職者の約70%が転居支援を希望）';
+    }
+  } else if (/相談|検討|一部|要問合せ/.test(rawHousing)) {
+    housingStatus = 'warn';
+    housingNoteJa = '住居支援は応相談（家賃目安の明記で応募率UP）';
+  }
+
+  // 4. Candidate Pool Fit vs Requirements (75-80% pool is N4/JFT/N3 without 介護福祉士)
+  const jlptReq = String(slot.minJlpt || '').trim().toUpperCase();
+  const expReq = `${slot.experienceRequirement || ''} ${slot.experienceDetail || ''}`.trim();
+  const careQualReq = String(slot.careQualification || '').trim();
+  const exclNats = Array.from(
+    new Set([...(slot.excludedNationalities || []), ...(comp.excludedNationalities || [])])
+  ).filter(Boolean);
+  const ngAndReq = [
+    ...(slot.requiredConditions || []),
+    ...(comp.requiredConditions || []),
+    ...(slot.ngConditions || []),
+    ...(comp.ngConditions || []),
+    slot.jobDescription || '',
+  ].join(' ');
+
+  const reqBarriers: string[] = [];
+  if (/\bN1\b|\bN2\b/.test(jlptReq)) {
+    reqBarriers.push(`${jlptReq}必須（N4/JFT/N3層約75〜80%が対象外）`);
+  }
+  if (/介護福祉士必須|介護福祉士限定/.test(`${careQualReq} ${ngAndReq}`)) {
+    reqBarriers.push('介護福祉士必須（無資格・初任者層を除外）');
+  }
+  if (
+    /(?:経験\s*[1-9]\s*年以上|実務経験必須|経験者のみ|経験\s*[1-3]\s*年以上)/.test(
+      `${expReq} ${ngAndReq}`
+    )
+  ) {
+    reqBarriers.push('実務経験1〜3年以上必須');
+  }
+  if (exclNats.length >= 2 || /特定国籍のみ|ベトナムのみ|ミャンマーのみ/.test(ngAndReq)) {
+    reqBarriers.push(
+      exclNats.length > 0 ? `国籍制限（${exclNats.join('・')}NG）` : '国籍限定条件あり'
+    );
+  }
+  const ageCapM = ngAndReq.match(/(?:〜?\s*(2[5-9]|3[0-5])\s*歳(?:まで|未満|以下)|年齢制限)/);
+  if (ageCapM) {
+    reqBarriers.push(ageCapM[0].includes('歳') ? `年齢制限（${ageCapM[0]}）` : '年齢制限あり');
+  }
+
+  let reqStatus: KyujinMetricStatus = 'pass';
+  let reqNoteJa = 'N4/JFT/N3・未経験層を含む幅広い母数に適合';
+  let hasHighReqsBottleneck = false;
+  if (reqBarriers.length >= 2 || /\bN1\b|\bN2\b/.test(jlptReq) || /経験者のみ|実務経験必須/.test(expReq)) {
+    reqStatus = 'fail';
+    hasHighReqsBottleneck = true;
+    reqNoteJa = reqBarriers.join(' / ');
+  } else if (reqBarriers.length === 1) {
+    reqStatus = 'warn';
+    hasHighReqsBottleneck = true;
+    reqNoteJa = reqBarriers[0];
+  }
+
+  // 5. Listing Quality & FB Promotion Status
+  const areaClean = String(slot.area || '').trim();
+  const overtimeClean = String(slot.overtimeHours || '').trim();
+  const hasAreaDefect = !areaClean || /^(?:要確認|全国|未定|-+)$/.test(areaClean);
+  const hasOvertimeDefect = !overtimeClean || /^(?:要確認|-+)$/.test(overtimeClean);
+  const descAndJlpt = `${slot.minJlpt || ''} ${slot.jobDescription || ''}`;
+  const hasConflictingJlpt =
+    /\bN4\b/i.test(descAndJlpt) && /\bN2\s*以上/i.test(descAndJlpt);
+  const isUnpostedFb =
+    (!slot.fbPostCount || slot.fbPostCount <= 0) &&
+    (!Array.isArray(slot.fbPostedDates) || slot.fbPostedDates.length === 0);
+
+  const qualityIssues: string[] = [];
+  if (hasAreaDefect) qualityIssues.push(`勤務地が「${areaClean || '未設定'}」`);
+  if (hasOvertimeDefect) qualityIssues.push('残業時間未記載');
+  if (hasConflictingJlpt) qualityIssues.push('N4とN2以上の重複記載');
+  if (isUnpostedFb) qualityIssues.push('FB未投稿');
+
+  let qualityStatus: KyujinMetricStatus = 'pass';
+  let qualityNoteJa = '記載項目充実・FB集客実施済';
+  let hasPoorListingBottleneck = false;
+  if (qualityIssues.length >= 2 || hasAreaDefect || hasConflictingJlpt) {
+    qualityStatus = 'fail';
+    hasPoorListingBottleneck = true;
+    qualityNoteJa = qualityIssues.join('・');
+  } else if (qualityIssues.length === 1) {
+    qualityStatus = 'warn';
+    hasPoorListingBottleneck = true;
+    qualityNoteJa = qualityIssues.join('・');
+  }
+
+  const metrics: KyujinBenchmarkMetric[] = [
+    {
+      key: 'salary',
+      labelJa: '給与・手取り',
+      labelVi: 'Lương/Thực nhận',
+      actualText: salaryActual,
+      benchmarkText: salaryBenchmark,
+      status: salaryStatus,
+      noteJa: salaryNoteJa,
+    },
+    {
+      key: 'holidays',
+      labelJa: '年間休日',
+      labelVi: 'Ngày nghỉ/năm',
+      actualText: holidayParsed.displayLabel,
+      benchmarkText: '業界標準: 105〜120日/年',
+      status: holidayStatus,
+      noteJa: holidayNoteJa,
+    },
+    {
+      key: 'housing',
+      labelJa: '住居サポート',
+      labelVi: 'Hỗ trợ nhà ở',
+      actualText: rawHousing || '未記載・提供無',
+      benchmarkText: '転職者の約70%が社宅/宿舎希望',
+      status: housingStatus,
+      noteJa: housingNoteJa,
+    },
+    {
+      key: 'requirements',
+      labelJa: '応募要件適合',
+      labelVi: 'Điều kiện ứng tuyển',
+      actualText:
+        [jlptReq || '日本語不問', expReq || '未経験可'].filter(Boolean).join(' · '),
+      benchmarkText: '母数75〜80%: N4/JFT/N3・無資格',
+      status: reqStatus,
+      noteJa: reqNoteJa,
+    },
+    {
+      key: 'quality',
+      labelJa: '記載品質・集客',
+      labelVi: 'Chất lượng tin & FB',
+      actualText:
+        qualityIssues.length === 0
+          ? `FB投稿${slot.fbPostCount || slot.fbPostedDates?.length || 1}回`
+          : qualityIssues.join(' / '),
+      benchmarkText: '勤務地・残業明記＋FB集客',
+      status: qualityStatus,
+      noteJa: qualityNoteJa,
+    },
+  ];
+
+  const bottlenecks: KyujinBottleneckKey[] = [];
+  if (hasLowSalaryBottleneck) bottlenecks.push('low_salary');
+  if (hasLowHolidaysBottleneck) bottlenecks.push('low_holidays');
+  if (hasNoHousingBottleneck) bottlenecks.push('no_housing');
+  if (hasHighReqsBottleneck) bottlenecks.push('high_reqs');
+  if (hasPoorListingBottleneck) bottlenecks.push('poor_listing');
+
+  // Score calculation
+  let score = 100;
+  let failCount = 0;
+  metrics.forEach((m) => {
+    if (m.status === 'fail') {
+      score -= 21;
+      failCount += 1;
+    } else if (m.status === 'warn') {
+      score -= 9;
+    }
+  });
+  if (strongSalaryBonus) score += 4;
+  if (strongHolidayBonus) score += 3;
+  score = Math.max(10, Math.min(100, score));
+
+  let rank: KyujinBenchmarkRank = 'B';
+  let rankBadgeText = '⚖️ 採用力 B（市場標準）';
+  if (score >= 86 && failCount === 0) {
+    rank = 'S';
+    rankBadgeText = '🔥 採用力 S（好条件・優先集客）';
+  } else if (score >= 72 && failCount <= 1) {
+    rank = 'A';
+    rankBadgeText = '🔥 採用力 A（好条件・優先集客）';
+  } else if (score >= 52 && failCount <= 2) {
+    rank = 'B';
+    rankBadgeText = '⚖️ 採用力 B（市場標準）';
+  } else {
+    rank = 'C';
+    rankBadgeText = '⚠️ 採用力 C（採用難・条件改善推奨）';
+  }
+
+  return {
+    rank,
+    score,
+    rankBadgeText,
+    metrics,
+    bottlenecks,
+  };
+}
+
+export function aggregateKyujinBottlenecks(
+  kyujins: KyujinCompany[]
+): KyujinBottleneckSummary {
+  const slotKeyMap: Record<KyujinBottleneckKey, Set<string>> = {
+    low_salary: new Set<string>(),
+    low_holidays: new Set<string>(),
+    no_housing: new Set<string>(),
+    high_reqs: new Set<string>(),
+    poor_listing: new Set<string>(),
+  };
+
+  let totalOpenSlots = 0;
+
+  (kyujins || []).forEach((comp) => {
+    if (comp.recruitmentStatus === '募集終了') return;
+    (comp.areaBreakdown || []).forEach((slot) => {
+      if (slot.recruitmentStatus === '募集終了') return;
+      totalOpenSlots += 1;
+      const evalRes = evaluateKyujinMarketBenchmark(comp, slot);
+      const compositeKey = `${comp.id}::${slot.slotId}`;
+      evalRes.bottlenecks.forEach((bk) => {
+        slotKeyMap[bk].add(compositeKey);
+      });
+    });
+  });
+
+  const keys: KyujinBottleneckKey[] = [
+    'low_salary',
+    'low_holidays',
+    'no_housing',
+    'high_reqs',
+    'poor_listing',
+  ];
+
+  const items: KyujinBottleneckSummaryItem[] = keys
+    .map((key) => {
+      const count = slotKeyMap[key].size;
+      const pct = totalOpenSlots > 0 ? Math.round((count / totalOpenSlots) * 100) : 0;
+      return {
+        key,
+        labelJa: KYUJIN_BOTTLENECK_META[key].labelJa,
+        labelVi: KYUJIN_BOTTLENECK_META[key].labelVi,
+        count,
+        pct,
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    totalOpenSlots,
+    items,
+    slotKeyMap,
+  };
+}
+
+export function buildKyujinDiagnosisReport(
+  comp: KyujinCompany,
+  slot: KyujinSlot
+): KyujinDiagnosisReport {
+  const evaluation = evaluateKyujinMarketBenchmark(comp, slot);
+  const compName = comp.companyName || '対象企業様';
+  const areaLabel = slot.area || 'エリア未設定';
+  const industryLabel = slot.industry || comp.industry || '特定技能';
+  const slotTitle = `${industryLabel}（${areaLabel}${slot.facilityName ? ` · ${slot.facilityName}` : ''}）`;
+
+  const issueLines: string[] = [];
+  const proposalLines: string[] = [];
+
+  evaluation.metrics.forEach((m) => {
+    if (m.key === 'salary' && m.status !== 'pass') {
+      issueLines.push(
+        `・【給与水準のギャップ】現在の提示条件（${m.actualText}）は、転職希望者が比較検討する${m.benchmarkText}と比べて見劣りしており、書類応募・面接承諾の段階で他社求人へ流れる主因となっております（${m.noteJa}）。`
+      );
+      proposalLines.push(
+        '・給与見直しのご提案：基本給または固定手当を月額＋1万〜2万円ほど引き上げ、手取り17.5万〜19.5万円水準（または賞与・処遇改善手当の明記）をご検討いただけますと応募数が大幅に増加します。'
+      );
+    }
+    if (m.key === 'holidays' && m.status !== 'pass') {
+      issueLines.push(
+        `・【年間休日のギャップ】年間休日（${m.actualText}）が業界標準の105〜120日と比較して少ないため、長期定着やワークライフバランスを重視する候補者から敬遠されやすい状況です。`
+      );
+      proposalLines.push(
+        '・休日条件改善のご提案：年間休日を最低96日〜105日以上へ引き上げるか、シフト調整による連休取得可・有給消化実績を求人票に明記いただくことをご提案いたします。'
+      );
+    }
+    if (m.key === 'housing' && m.status !== 'pass') {
+      issueLines.push(
+        `・【住居サポート不足】現在「${m.actualText}」となっており、転職希望者の約70%が希望する「社宅・借上げ宿舎」がないため、遠方からの優秀な候補者が応募を見送るケースが多発しております。`
+      );
+      proposalLines.push(
+        '・住居支援導入のご提案：借上げ社宅（自己負担3〜4万円台目安）または住宅手当（月1〜2万円）・引っ越し初期費用補助の追加をご検討いただくことで、全国からの母集団形成が可能になります。'
+      );
+    }
+    if (m.key === 'requirements' && m.status !== 'pass') {
+      issueLines.push(
+        `・【応募要件による母集団縮小】${m.noteJa}となっており、現在の特定技能人材プールの約75〜80%を占める「N4/JFT/N3・実務未経験・有資格取得前」の意欲的な層が選考対象から外れております。`
+      );
+      proposalLines.push(
+        '・応募要件緩和のご提案：日本語レベルを「N4〜N3程度（日常会話意欲重視）」へ緩和し、職種未経験可・国籍不問で門戸を広げていただくことで、推薦可能人数を3〜4倍に拡大できます。'
+      );
+    }
+    if (m.key === 'quality' && m.status !== 'pass') {
+      issueLines.push(
+        `・【求人票記載・集客面の課題】${m.noteJa}のため、候補者へ正確な勤務イメージを伝えきれていない状態です。`
+      );
+      proposalLines.push(
+        '・記載情報補足のご提案：詳細な市区町村・最寄り駅、月平均残業時間、日本語要件の統一表記をご確認いただき、SNS（Facebook等）での優先募集・露出強化を実施いたします。'
+      );
+    }
+  });
+
+  if (issueLines.length === 0) {
+    issueLines.push(
+      '・現在の募集条件は市場相場（給与・年間休日・住居支援・応募要件）をバランス良く満たしており、競争力の高い魅力的な求人となっております。'
+    );
+    proposalLines.push(
+      '・好条件ポイント（高水準の給与・休日・社宅サポート）を強調したSNS定期投稿を継続しつつ、面接日程の迅速化（書類受領後3日以内の面接実施）を図ることで更なる早期決定が見込めます。'
+    );
+  }
+
+  const section1ReasonReportJa = [
+    `【1. 市場比較に基づく採用難の理由レポート】`,
+    `対象企業：${compName}`,
+    `対象求人：${slotTitle} ／ 採用力判定：${evaluation.rank}ランク（${evaluation.score}点）`,
+    '',
+    ...issueLines,
+  ].join('\n');
+
+  const section2ProposalReportJa = [
+    `【2. 条件緩和・改善のご提案（営業交渉・企業提示用）】`,
+    ...proposalLines,
+  ].join('\n');
+
+  const fullCopyText = `${section1ReasonReportJa}\n\n${section2ProposalReportJa}`;
+
+  return {
+    rank: evaluation.rank,
+    companyName: compName,
+    slotTitle,
+    section1ReasonReportJa,
+    section2ProposalReportJa,
+    fullCopyText,
+  };
+}
+
+function getIndustryTrendGrowthNote(industry: string): string {
+  const ind = String(industry || '');
+  if (/外食/.test(ind)) {
+    return '外食特定技能試験の合格者増・飲食業の人手不足背景により、関東・関西を中心に求職者の応募意欲が非常に高い成長分野です。';
+  }
+  if (/飲食料品|食品/.test(ind)) {
+    return '食品製造分野は国内の技能実習修了生・留学生からの転籍希望が多く、未経験可・寮付き求人の反響が特に大きい分野です。';
+  }
+  if (/介護/.test(ind)) {
+    return '介護分野は初任者研修修了者や実習満了者の転職需要が安定して高く、夜勤手当や賞与・住宅支援の明確な求人に集客が集中しています。';
+  }
+  if (/宿泊/.test(ind)) {
+    return 'インバウンド回復に伴う宿泊需要の拡大により、N3〜N2層や語学力を活かしたい求職者からの問い合わせが急増中です。';
+  }
+  if (/自動車運送|ドライバー|物流/.test(ind)) {
+    return '外免切替・特定技能自動車運送業の制度開始を受け、ドライバー志望の求職者が新規流入している注目成長分野です。';
+  }
+  if (/ビルクリーニング/.test(ind)) {
+    return '都市部を中心にN4〜N3層の安定就業希望が多く、日勤中心で応募しやすい環境を求める求職者が増加しています。';
+  }
+  if (/建設/.test(ind)) {
+    return '技能実習満了後の待遇改善を目的とした建設分野へのキャリアチェンジ・転職相談が堅調に推移しています。';
+  }
+  return '該当分野の特定技能試験合格者および転籍希望の相談者数が増加しており、新規受け入れ企業の開拓ニーズが高まっています。';
+}
+
+export function buildShortageEigyoRequestMessage(params: {
+  gapItem: SupplyDemandGapItem;
+  periodCandidates: Candidate[];
+  periodRangeLabel?: string;
+  prevMonthCount?: number;
+  currentMonthCount?: number;
+  fbPersonalSharePct?: number;
+  mode?: 'standard' | 'short';
+}): string {
+  const {
+    gapItem,
+    periodCandidates,
+    periodRangeLabel = '対象期間',
+    mode = 'standard',
+  } = params;
+
+  const industry = gapItem.industry;
+  const demandCount = gapItem.candidateDemand;
+  const openSlots = gapItem.openKyujinSlots;
+  const shortageGap = Math.max(gapItem.gap, demandCount - openSlots, 0);
+
+  // Compute FB個人 share & MoM growth from matching candidates if not supplied
+  const matchedCands = (periodCandidates || []).filter((c) => {
+    const ind = String(c.desiredIndustry || '').trim();
+    return ind && (ind === industry || ind.includes(industry) || industry.includes(ind));
+  });
+  const basePool = matchedCands.length > 0 ? matchedCands : periodCandidates || [];
+  const fbPersonalCount = basePool.filter((c) => c.channel === 'personal').length;
+  const computedFbPct =
+    params.fbPersonalSharePct ??
+    (basePool.length > 0 ? Math.round((fbPersonalCount / basePool.length) * 100) : 0);
+
+  const areaCounts = new Map<string, number>();
+  basePool.forEach((c) => {
+    const areas = String(c.desiredArea || '')
+      .split(/[・、,\/／]+/)
+      .map((a) => a.trim())
+      .filter((a) => a && a !== '要確認');
+    areas.forEach((a) => areaCounts.set(a, (areaCounts.get(a) || 0) + 1));
+  });
+  const topAreas = Array.from(areaCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([a]) => a)
+    .join('・');
+
+  const momStr =
+    typeof params.prevMonthCount === 'number' && typeof params.currentMonthCount === 'number'
+      ? `（前月 ${params.prevMonthCount}名 → 当月 ${params.currentMonthCount}名）`
+      : '';
+
+  if (mode === 'short') {
+    return [
+      `【求人開拓ご協力依頼｜${industry}】`,
+      `・${periodRangeLabel}の求職者需要：${demandCount}名${momStr}（うちFB個人経由 ${computedFbPct}%）`,
+      `・現在の募集中枠：${openSlots}枠（⚠️ 約${shortageGap}名分の求人不足）`,
+      `・特に「${topAreas || '関東・関西エリア'} / 寮・社宅あり / 月給21万円〜（手取り17.5万〜）」の新規開拓をお願いいたします！`,
+    ].join('\n');
+  }
+
+  return [
+    '営業部ご担当者様',
+    '',
+    'お疲れ様です。SNS集客・CAチームです。',
+    `現在【${industry}】分野において求職者からの問い合わせが急増しており、既存求人が大幅に不足しているため、新規求人の開拓・ご共有をお願いいたします。`,
+    '',
+    `■ データ実績（${periodRangeLabel}）`,
+    `・求職者問い合わせ／希望者数：${demandCount}名${momStr}`,
+    `・集客チャネル内訳：個人Facebook経由 ${computedFbPct}%（ダイレクト獲得の意欲高い層が中心）`,
+    `・現在の募集中求人枠：${openSlots}枠（⚠️ 需給ギャップ：${shortageGap}枠不足）`,
+    ...(topAreas ? [`・希望の多い勤務エリア：${topAreas}`] : []),
+    '',
+    `■ 市場動向・開拓おすすめポイント`,
+    `・${getIndustryTrendGrowthNote(industry)}`,
+    '・早期決定しやすいターゲット条件：月給21万円以上（手取り17.5万〜）／社宅・住宅手当あり／N4〜N3・未経験可',
+    '',
+    'すでに履歴書作成・面談済みの即推薦可能な候補者も多数待機しておりますので、該当企業様の新規開拓・条件追加がございましたらぜひご共有ください。よろしくお願いいたします！',
+  ].join('\n');
+}

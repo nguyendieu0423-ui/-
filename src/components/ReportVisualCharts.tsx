@@ -592,7 +592,8 @@ export const IndustryMomComparisonChart: React.FC<{
 export const SupplyDemandComparisonChart: React.FC<{
   gaps: SupplyDemandGapItem[];
   uiLang: 'vi' | 'jp';
-}> = ({ gaps, uiLang }) => {
+  onCopyShortageEigyo?: (gap: SupplyDemandGapItem, mode: 'standard' | 'short') => void;
+}> = ({ gaps, uiLang, onCopyShortageEigyo }) => {
   const isJp = uiLang === 'jp';
   const rows = gaps.slice(0, 6);
   const maxVal = Math.max(
@@ -724,6 +725,25 @@ export const SupplyDemandComparisonChart: React.FC<{
                     </span>
                   </div>
                 </div>
+
+                {isShortage && onCopyShortageEigyo && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-rose-200/80 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => onCopyShortageEigyo(g, 'standard')}
+                      className="rounded border border-rose-300 bg-white px-2 py-1 text-[10px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                    >
+                      📨 {isJp ? '営業グループ用・求人開拓依頼文コピー' : 'Copy tin xin Job (Chuẩn)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCopyShortageEigyo(g, 'short')}
+                      className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      ⚡ {isJp ? '4行短縮版' : 'Bản ngắn 4 dòng'}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

@@ -35,7 +35,13 @@ export type ReplyScenario =
   | 'other_company_accepted'
   | 'no_response_close'
   | 'open_search_followup'
-  | 'proxy_referral';
+  | 'proxy_referral'
+  | 'screening_follow'
+  | 'screening_passed_schedule'
+  | 'rejected_alternative_jobs'
+  | 'decline_smooth_followup'
+  | 'naitei_visa_docs'
+  | 'expand_conditions';
 
 export type ContactChannelType = 'self' | 'friend_free' | 'third_party_paid' | 'pt_partner';
 export type ReplyQueueStatus = 'replied' | 'unsent' | 'waiting_reply';
@@ -85,6 +91,7 @@ export interface Candidate {
   passedExam?: string;
   japanExperience?: string;
   salaryExpectation?: string;
+  jobChangeReason?: string;
   negotiationLog?: string;
   startDate?: string;
   phone?: string;
@@ -466,6 +473,10 @@ export interface WorkplaceLocationEntry {
   storeNameTranslated: string; // 翻訳後事業所名
   addressTranslated: string; // 翻訳後所在地
   phone?: string; // 連絡先（電話番号）
+  permitType?: 'permit' | 'notification'; // 営業許可証 vs 営業届出の証明書（無期限）
+  permitNumber?: string; // 許可番号・届出受付番号
+  permitIssueDate?: string; // 交付年月日・届出受付年月日 (YYYY-MM-DD)
+  isIndefinite?: boolean; // 届出制等による無期限フラグ
   validUntil?: string; // 営業許可証 有効期間 (YYYY-MM-DD)
   permitMediaId?: string; // IndexedDB key for optional compressed permit image
 }

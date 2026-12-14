@@ -392,7 +392,8 @@ const RIREKISHO_EXTRACTION_PROMPT = `あなたは日本の特定技能人材紹�
 - dependentsCount: 扶養家族数(配偶者を除く)（例: 0人）
 - hasSpouse: 配偶者（有 / 無）
 - spouseSupportObligation: 配偶者の扶養義務（有 / 無）
-- wishes: 本人希望記入欄（希望職種・勤務地・入社可能時期など）`;
+- wishes: 本人希望記入欄（希望職種・勤務地・入社可能時期など）
+- jobChangeReason: 転職理由・退職理由（履歴書やチャットに理由が書かれている場合、可能な限り簡潔な日本語に整理して記載）`;
 
 interface ClientPart {
   text?: string;
@@ -515,6 +516,7 @@ QUY TẮC BÓC TÁCH BẮT BUỘC (TUÂN THỦ TUYỆT ĐỐI):
    - **visaType** & **visaExpiry** (在留資格 / 在留期限): Trích xuất loại visa (\`特定技能1号\`, \`特定技能2号\`, \`技術・人文知識・国際業務（技人国）\`, \`介護（介護福祉士）\`, \`技能実習\`, \`留学\`, \`特定活動\`, \`家族滞在\`, \`永住者・定住者・配偶者\`) và hạn thẻ \`YYYY-MM-DD\` nếu có (chú ý giải mã "dhs" -> \`留学\`).
    - **certifications** (合格済み試験・資格): Trích xuất bằng tay nghề Tokutei, JFT, 介護福祉士, 初任者研修, bằng lái xe... nếu có; không có thì \`""\`.
    - **phone** (電話番号 / LINE): Trích xuất số điện thoại hoặc LINE ID (hoặc cả hai, vd: \`080-1234-5678 / LINE: abc\`).
+   - **jobChangeReason** (転職理由 / Lý do chuyển việc): Nếu ứng viên nêu lý do nghỉ việc cũ hoặc muốn chuyển việc (lương thấp, hết hợp đồng, chuyển vùng, môi trường, chuyển sang Tokutei...), chuẩn hóa về tiếng Nhật chuẩn mực (ưu tiên một trong các cụm: \`給与・待遇アップ（収入・生活基盤の安定のため）\`, \`契約期間満了（技能実習・前職契約満了のため）\`, \`勤務地・エリア変更（転居・通勤環境改善のため）\`, \`キャリアアップ・職種変更（取得資格・専門スキル活用のため）\`, \`会社都合・事業縮小（前職のシフト減少・事業縮小のため）\`, \`人間関係・職場環境の改善（長期就業できる環境希望のため）\`, \`在留資格変更・特定技能移行\`). Không rõ thì \`""\`.
    - **goal** (Nhu cầu & Mục tiêu chuyển đổi): Tóm tắt ngắn gọn bằng tiếng Việt mục đích của ứng viên (bao gồm cả hình thức làm việc như Baito / Làm thêm hay Tokutei, mức lương/điều kiện của đơn mà ứng viên đang hỏi).
    - **rawLog** (Nhật ký & Tình trạng trao đổi nguyên văn): **BẮT BUỘC** trích xuất TOÀN BỘ chữ có trong ảnh (bao gồm CẢ nội dung văn bản trong ảnh bài đăng tuyển dụng mà ứng viên gửi kèm lẫn toàn bộ tin nhắn hội thoại kèm mốc giờ), giữ nguyên từng dòng không cắt bớt.
 4. CÁC TRƯỜNG BỔ SUNG (điền nếu có thực tế trong ảnh/chat; nếu không có thì trả về \`""\`, TUYỆT ĐỐI KHÔNG điền chuỗi giữ chỗ kiểu \`"(Chưa có...)"\`, \`"Chưa rõ"\`, \`"未定"\`, \`"なし"\`, và KHÔNG tự suy đoán \`mendanDate\` / \`interviewDate\` / ngành \`宿泊\` hay ngày tháng không được nhắc tới):
@@ -911,6 +913,7 @@ async function startServer() {
               passedExam: { type: Type.STRING },
               japanExperience: { type: Type.STRING },
               salaryExpectation: { type: Type.STRING },
+              jobChangeReason: { type: Type.STRING },
               rawLog: { type: Type.STRING },
               negotiationLog: { type: Type.STRING },
               startDate: { type: Type.STRING },
@@ -1046,6 +1049,7 @@ async function startServer() {
         graduationDate: cleanOptionalField(raw.graduationDate),
         japanExperience: cleanOptionalField(raw.japanExperience),
         salaryExpectation: cleanOptionalField(raw.salaryExpectation),
+        jobChangeReason: cleanOptionalField(raw.jobChangeReason),
         mendanDate: cleanOptionalField(raw.mendanDate),
         interviewDate: cleanOptionalField(raw.interviewDate),
         proposedCompany: cleanOptionalField(raw.proposedCompany),
@@ -1550,6 +1554,7 @@ async function startServer() {
               hasSpouse: { type: Type.STRING },
               spouseSupportObligation: { type: Type.STRING },
               wishes: { type: Type.STRING },
+              jobChangeReason: { type: Type.STRING },
             },
           },
         },
@@ -1819,13 +1824,30 @@ Lưu ý cực kỳ quan trọng: KHÔNG được nhầm lẫn giữa thông tin 
       };
 
       const LICENSE_PROMPT = `Bạn là chuyên gia xử lý giấy tờ Nyukan (特定技能 参考様式第1-6号別紙 Ⅱ.就業の場所の一覧).
-Hãy đọc toàn bộ ảnh/PDF 営業許可証 (Giấy phép kinh doanh ăn uống/lữ quán/bán hàng) và/hoặc nội dung file 1-6別紙 cũ được gửi kèm.
-Trích xuất TẤT CẢ các địa điểm làm việc / cửa hàng (có thể có 1 hoặc nhiều tờ giấy phép / nhiều dòng trong bảng):
+Hãy đọc toàn bộ ảnh/PDF 営業許可証 (Giấy phép kinh doanh có thời hạn) HOẶC 営業届出の証明書 / 営業届出済証 (Giấy chứng nhận đã khai báo bếp ăn tập thể 集団給食施設 trong viện dưỡng lão 介護施設 — loại không thời hạn 無期限・届出制) và/hoặc nội dung file 1-6別紙 cũ được gửi kèm.
+
+QUY TẮC PHÂN LOẠI & BÓC TÁCH BẮT BUỘC:
+1. Phân biệt rõ hai loại chứng từ:
+   - Nếu là **営業許可証** (có mục 有効期間 / 許可期限): đặt \`permitType: "permit"\`, \`isIndefinite: false\`, trích xuất ngày hết hạn vào \`validUntil\` (định dạng YYYY-MM-DD, quy đổi 令和X年 -> 2018+X).
+   - Nếu là **営業届出の証明書** / **営業届出済証** / **食品衛生法に基づく営業届出** / **集団給食施設** (như bếp ăn viện dưỡng lão, không có ngày hết hạn):
+     * ĐẶT \`permitType: "notification"\`
+     * ĐẶT \`isIndefinite: true\`
+     * ĐẶT \`validUntil: ""\` (TUYỆT ĐỐI không bịa ngày hết hạn, không lấy ngày cấp làm ngày hết hạn!)
+     * Lấy \`届出受付番号\` (ví dụ: \`2126086\`) vào \`permitNumber\`.
+     * Lấy \`届出受付年月日\` / \`交付年月日\` (ví dụ: \`令和3年11月22日\` -> \`2021-11-22\`) vào \`permitIssueDate\`.
+2. Bổ sung tên tỉnh (都道府県) nếu giấy chỉ ghi thành phố/quận:
+   - Nhìn tên cơ quan cấp ở cuối giấy (ví dụ \`川口市長\` -> bổ sung \`埼玉県\` vào đầu \`addressJa\` nếu chưa có; \`船橋市長\` -> \`千葉県\`; \`横浜市長\` / \`川崎市長\` -> \`神奈川県\`; \`豊中市長\` / \`堺市長\` -> \`大阪府\`; \`静岡市長\` -> \`静岡県\`, v.v.).
+
+Trích xuất TẤT CẢ các địa điểm làm việc / cơ sở (có thể có 1 hoặc nhiều tờ giấy / nhiều dòng trong bảng):
 Mỗi mục gồm:
-- businessOwnerName: 営業者氏名 (Tên pháp nhân / chủ hộ kinh doanh đứng tên giấy phép)
-- storeNameJa: 営業所の名称 / 事業所の名称 (CHỈ giữ tên tiếng Nhật gốc, loại bỏ mọi chú thích dịch cũ trong ngoặc nếu file cũ có sẵn)
-- addressJa: 営業の所在地 / 所在地 (CHỈ giữ địa chỉ tiếng Nhật gốc đầy đủ tỉnh/thành/quận/số nhà, loại bỏ mọi chú thích dịch cũ nếu có)
-- validUntil: Ngày hết hạn hiệu lực ghi ở mục 有効期間 (VD: từ "令和8年12月31日まで" hoặc "2026年12月31日" -> quy đổi sang chuẩn dương lịch "YYYY-MM-DD", lưu ý 令和1年=2019, 令和6年=2024, 令和7年=2025, 令和8年=2026, 令和9年=2027, 令和10年=2028... Nếu không ghi rõ trả chuỗi rỗng "").
+- permitType: "permit" hoặc "notification"
+- isIndefinite: boolean (true nếu là 営業届出の証明書 / 無期限・届出制)
+- permitNumber: 許可番号 hoặc 届出受付番号 (VD: "2126086", nếu không có trả "")
+- permitIssueDate: 交付年月日 hoặc 届出受付年月日 quy đổi sang "YYYY-MM-DD" (nếu không có trả "")
+- businessOwnerName: 営業者氏名 / 届出者氏名 (Tên pháp nhân / chủ cơ sở)
+- storeNameJa: 営業所の名称 / 施設の名称 / 事業所の名称 (CHỈ giữ tên tiếng Nhật gốc, bỏ chú thích dịch cũ trong ngoặc nếu có)
+- addressJa: 営業所の所在地 / 施設の所在地 / 所在地 (CHỈ giữ địa chỉ tiếng Nhật gốc đầy đủ tỉnh/thành/quận/số nhà)
+- validUntil: Chỉ điền khi \`permitType === "permit"\` (YYYY-MM-DD). Nếu là "notification" (無期限), BẮT BUỘC trả chuỗi rỗng "".
 - storeNameTranslated: Dịch thuần túy sang đúng ngôn ngữ đích (${targetLang}): ${langInstructionMap[targetLang]}
 - addressTranslated: Dịch/phiên âm thuần túy sang đúng ngôn ngữ đích (${targetLang}): ${langInstructionMap[targetLang]}
 
@@ -1873,6 +1895,10 @@ Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% n
                 items: {
                   type: Type.OBJECT,
                   properties: {
+                    permitType: { type: Type.STRING },
+                    isIndefinite: { type: Type.BOOLEAN },
+                    permitNumber: { type: Type.STRING },
+                    permitIssueDate: { type: Type.STRING },
                     businessOwnerName: { type: Type.STRING },
                     storeNameJa: { type: Type.STRING },
                     addressJa: { type: Type.STRING },
@@ -1903,10 +1929,18 @@ Không bịa đặt thông tin không có trong tài liệu. Đồng bộ 100% n
         return '';
       };
       const cleanEntries = Array.isArray(parsed.entries)
-        ? parsed.entries.map((entry) => ({
-            ...entry,
-            validUntil: normalizePermitYmd(entry?.validUntil),
-          }))
+        ? parsed.entries.map((entry) => {
+            const rawPermitType = String(entry?.permitType || '').trim().toLowerCase();
+            const isNotif = rawPermitType === 'notification' || Boolean(entry?.isIndefinite);
+            return {
+              ...entry,
+              permitType: isNotif ? 'notification' : 'permit',
+              isIndefinite: isNotif,
+              permitNumber: String(entry?.permitNumber || '').trim(),
+              permitIssueDate: normalizePermitYmd(entry?.permitIssueDate),
+              validUntil: isNotif ? '' : normalizePermitYmd(entry?.validUntil),
+            };
+          })
         : [];
       res.json({ entries: cleanEntries });
     } catch (err) {

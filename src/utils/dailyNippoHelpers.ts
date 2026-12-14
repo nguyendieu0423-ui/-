@@ -8,6 +8,7 @@ import type {
 import {
   getEffectiveProposedCompany,
   isActualProposedRecord,
+  mapJobChangeReasonToShortLabel,
   normalizeCandidateVisaStatus,
   normalizeKyujinCompanyName,
 } from './crmHelpers';
@@ -533,6 +534,26 @@ export function buildDailyNippoReport(params: {
     lines.push('・求人情報確認・候補者進捗管理');
   }
 
+  // 10. Summarize 転職理由 of today's inquiry & mendan candidates in pure Japanese
+  const reasonCandidatesMap = new Map<string, Candidate>();
+  [...snsInquiryPeople, ...mendanHeldPeople].forEach((c) => {
+    if (c && c.id && !reasonCandidatesMap.has(c.id)) {
+      reasonCandidatesMap.set(c.id, c);
+    }
+  });
+  const reasonCountMap = new Map<string, number>();
+  reasonCandidatesMap.forEach((c) => {
+    const rawReason = String(c.jobChangeReason || '').trim();
+    if (!rawReason) return;
+    const shortJp = mapJobChangeReasonToShortLabel(rawReason);
+    if (!shortJp || containsVietnameseContent(shortJp)) return;
+    reasonCountMap.set(shortJp, (reasonCountMap.get(shortJp) || 0) + 1);
+  });
+  const reasonBreakdown = Array.from(reasonCountMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([lbl, cnt]) => `${lbl} ${cnt}名`)
+    .join('、');
+
   lines.push('');
   lines.push('その他');
   lines.push(
@@ -547,6 +568,9 @@ export function buildDailyNippoReport(params: {
   );
   if (naiteiTodayPeople.length > 0) {
     lines.push(`・内定承諾者数：${naiteiTodayPeople.length}名（${naiteiCompact}）`);
+  }
+  if (reasonBreakdown) {
+    lines.push(`・本日の新規相談・面談者の主な転職理由：${reasonBreakdown}`);
   }
   lines.push(
     `・募集企業名：${postedCompanyNames.length > 0 ? postedCompanyNames.join('、') : '該当なし'}`

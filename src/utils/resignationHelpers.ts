@@ -795,7 +795,9 @@ export type NyukanEigyoPresetId =
   | 'nyukan_single'
   | 'nyukan_batch'
   | 'nyukan_change'
-  | 'nyukan_urgent';
+  | 'nyukan_urgent'
+  | 'nyukan_cc_internal_overdue'
+  | 'nyukan_cc_expired_permit';
 
 export function abbreviateCompanyKabushiki(name = ''): string {
   return String(name || '')

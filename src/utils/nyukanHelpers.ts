@@ -876,15 +876,26 @@ export function getBilingualLangForNationality(nationality?: string): NyukanBili
 }
 
 export interface BusinessPermitExpiryAssessment {
-  status: 'expired' | 'warning60' | 'valid' | 'none';
+  status: 'expired' | 'warning60' | 'valid' | 'indefinite' | 'none';
   daysRemaining: number | null;
   label: string;
 }
 
 export function assessBusinessPermitExpiry(
   validUntil?: string,
-  lang: 'vi' | 'jp' = 'vi'
+  lang: 'vi' | 'jp' = 'vi',
+  permitMeta?: { permitType?: 'permit' | 'notification'; isIndefinite?: boolean }
 ): BusinessPermitExpiryAssessment {
+  if (permitMeta?.permitType === 'notification' || permitMeta?.isIndefinite) {
+    return {
+      status: 'indefinite',
+      daysRemaining: null,
+      label:
+        lang === 'jp'
+          ? '✅ 営業届出済（無期限）'
+          : '✅ 営業届出済（無期限 / Không thời hạn）',
+    };
+  }
   const clean = String(validUntil || '').trim();
   if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
     return { status: 'none', daysRemaining: null, label: '' };
@@ -1722,3 +1733,50 @@ export function extractWorkplaceListFromExcelLocal(
 
   return entries;
 }
+
+const WORKPLACE_CACHE_STORAGE_KEY = 'tokutei_crm_nyukan_workplaces_v1';
+
+function normalizeWorkplaceCompanyCacheKey(companyName = ''): string {
+  return normalizeCompanyMatchKey(companyName) || String(companyName || '').trim().toLowerCase();
+}
+
+export function loadSavedCompanyWorkplaces(companyName = ''): WorkplaceLocationEntry[] {
+  if (typeof localStorage === 'undefined') return [];
+  const key = normalizeWorkplaceCompanyCacheKey(companyName);
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(WORKPLACE_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, WorkplaceLocationEntry[]>;
+    if (!parsed || typeof parsed !== 'object') return [];
+    if (Array.isArray(parsed[key])) return parsed[key];
+    // Fuzzy fallback match on stored keys
+    for (const [k, list] of Object.entries(parsed)) {
+      if ((k.includes(key) || key.includes(k)) && Array.isArray(list)) {
+        return list;
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCompanyWorkplaces(
+  companyName: string,
+  workplaces: WorkplaceLocationEntry[]
+): void {
+  if (typeof localStorage === 'undefined') return;
+  const key = normalizeWorkplaceCompanyCacheKey(companyName);
+  if (!key) return;
+  try {
+    const raw = localStorage.getItem(WORKPLACE_CACHE_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, WorkplaceLocationEntry[]>) : {};
+    const nextMap = parsed && typeof parsed === 'object' ? { ...parsed } : {};
+    nextMap[key] = workplaces;
+    localStorage.setItem(WORKPLACE_CACHE_STORAGE_KEY, JSON.stringify(nextMap));
+  } catch {
+    // ignore storage quota
+  }
+}
+

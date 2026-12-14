@@ -227,7 +227,18 @@ import {
   normalizeCandidateVisaStatus,
   resolveKyujinSlotAcceptedVisas,
   textMentionsKaigoFukushishiLicense,
+  JOB_CHANGE_REASON_OPTIONS,
+  mapJobChangeReasonToShortLabel,
+  normalizeJobChangeReason,
 } from './utils/crmHelpers';
+import {
+  aggregateKyujinBottlenecks,
+  buildKyujinDiagnosisReport,
+  buildShortageEigyoRequestMessage,
+  evaluateKyujinMarketBenchmark,
+  type KyujinBottleneckKey,
+  type KyujinDiagnosisReport,
+} from './utils/kyujinBenchmarkHelpers';
 import {
   attachRirekishoFromLocalStore,
   compressSavedRirekishoInCandidates,
@@ -885,6 +896,11 @@ export default function App() {
     `${getJstTodayYmd().slice(0, 7)}-01`
   );
   const [reportEndDateApplied, setReportEndDateApplied] = useState<string>(() => getJstTodayYmd());
+  const [jobChangeReasonReportMonth, setJobChangeReasonReportMonth] = useState<string>('all');
+  const [jobChangeReasonReportNat, setJobChangeReasonReportNat] = useState<string>('all');
+  const [jobChangeReasonReportInd, setJobChangeReasonReportInd] = useState<string>('all');
+  const [shortagePreviewMode, setShortagePreviewMode] = useState<'standard' | 'short'>('standard');
+  const [shortageSelectedIndustry, setShortageSelectedIndustry] = useState<string>('');
   const [replyDiagCandidate, setReplyDiagCandidate] = useState<{
     person: Candidate;
     isSchool: boolean;
@@ -1050,6 +1066,11 @@ export default function App() {
   const [kyujinShiftTypeFilter, setKyujinShiftTypeFilter] = useState<
     'all' | '日勤のみ' | 'シフト制' | '夜勤あり'
   >('all');
+  const [kyujinBottleneckFilter, setKyujinBottleneckFilter] = useState<
+    'all' | KyujinBottleneckKey
+  >('all');
+  const [kyujinDiagnosisModal, setKyujinDiagnosisModal] =
+    useState<KyujinDiagnosisReport | null>(null);
   const [selectedSlotIds, setSelectedSlotIds] = useState<string[]>([]);
   const [editingKyujinSalary, setEditingKyujinSalary] = useState<{
     companyId: string;
@@ -1414,6 +1435,8 @@ export default function App() {
             cleanQual && cleanQual !== '確認中' && cleanQual !== 'なし'
               ? cleanQual
               : p.passedExam,
+          jobChangeReason:
+            normalizeJobChangeReason(draft.jobChangeReason) || p.jobChangeReason,
           startDate: cleanStart || p.startDate,
           ...(registerProposed
             ? {
@@ -7700,6 +7723,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     };
   }, [kyujins]);
 
+  const kyujinBottleneckSummary = useMemo(
+    () => aggregateKyujinBottlenecks(kyujins),
+    [kyujins]
+  );
+
   const filteredKyujinCompanies = useMemo(() => {
     const q = kyujinSearch.trim().toLowerCase();
     return kyujins
@@ -7707,6 +7735,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         const matchedSlots = (comp.areaBreakdown || []).filter((sl) => {
           if (kyujinStatusFilter === 'open' && sl.recruitmentStatus === '募集終了') return false;
           if (kyujinStatusFilter === 'closed' && sl.recruitmentStatus !== '募集終了') return false;
+          if (kyujinBottleneckFilter !== 'all') {
+            if (sl.recruitmentStatus === '募集終了') return false;
+            const slotSet = kyujinBottleneckSummary.slotKeyMap[kyujinBottleneckFilter];
+            if (!slotSet?.has(`${comp.id}::${sl.slotId}`)) return false;
+          }
           if (kyujinBonusOnly && sl.bonus !== '賞与あり') return false;
 
           const slotInd = sl.industry || comp.industry || '';
@@ -7818,6 +7851,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     kyujinVisaFilter,
     kyujinFacilityFilter,
     kyujinShiftTypeFilter,
+    kyujinBottleneckFilter,
+    kyujinBottleneckSummary,
     kyujinFbFilter,
     kyujinFbRotation,
   ]);
@@ -8269,6 +8304,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       japanExperience: uiLang === 'jp' ? '職歴' : 'Kinh nghiệm',
       salaryExpectation: uiLang === 'jp' ? '給与希望' : 'Lương',
       conversionGoal: uiLang === 'jp' ? '目的' : 'Mục tiêu',
+      jobChangeReason: uiLang === 'jp' ? '転職理由' : 'Lý do chuyển việc',
       kintoneId: 'Kintone ID',
     };
     showToast(
@@ -8374,6 +8410,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       japanExperience: `職歴: ${updates.japanExperience || ''}`,
       salaryExpectation: `給与: ${updates.salaryExpectation || ''}`,
       conversionGoal: `目的: ${updates.conversionGoal || ''}`,
+      jobChangeReason: `転職理由: ${updates.jobChangeReason || ''}`,
       kintoneId: `ID: ${updates.kintoneId || ''}`,
     };
     const fieldSummary = extractedFields
@@ -9152,6 +9189,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       desiredArea: cleanStr(extracted.desiredArea) || base.desiredArea,
       passedExam: mergedExam,
       japanExperience: mergedExp,
+      jobChangeReason:
+        normalizeJobChangeReason(
+          cleanStr((extracted as Record<string, unknown>).jobChangeReason as string | undefined) ||
+            cleanStr(extracted.jobChangeReason)
+        ) || base.jobChangeReason,
       conversionGoal: cleanStr(extracted.conversionGoal) || base.conversionGoal,
       salaryExpectation: cleanStr(extracted.salaryExpectation) || base.salaryExpectation,
       startDate: cleanStr(extracted.startDate) || base.startDate,
@@ -9202,6 +9244,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       'gender',
       'passedExam',
       'japanExperience',
+      'jobChangeReason',
       'salaryExpectation',
       'startDate',
     ];
@@ -9425,6 +9468,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         })(),
         japanExperience: pickClean(fallback.japanExperience, aiExtracted?.japanExperience),
         conversionGoal: pickClean(fallback.conversionGoal, aiExtracted?.conversionGoal),
+        jobChangeReason: normalizeJobChangeReason(
+          pickClean(fallback.jobChangeReason, aiExtracted?.jobChangeReason)
+        ),
         salaryExpectation: pickClean(fallback.salaryExpectation, aiExtracted?.salaryExpectation),
         startDate: pickClean(fallback.startDate, aiExtracted?.startDate),
         graduationDate: pickClean(fallback.graduationDate, aiExtracted?.graduationDate),
@@ -9479,6 +9525,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         japanExperience: mergedPreviewData.japanExperience,
         salaryExpectation: mergedPreviewData.salaryExpectation,
         conversionGoal: mergedPreviewData.conversionGoal,
+        jobChangeReason: mergedPreviewData.jobChangeReason,
         schoolName: mergedPreviewData.schoolName,
         graduationDate: mergedPreviewData.graduationDate,
         ptPartnerName: mergedPreviewData.ptPartnerName,
@@ -11372,6 +11419,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   </span>
                 );
               })()}
+              {person.jobChangeReason && (
+                <span
+                  className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
+                  title={person.jobChangeReason}
+                >
+                  💼 転職理由：{mapJobChangeReasonToShortLabel(person.jobChangeReason)}
+                </span>
+              )}
               {isContactedToday ? (
                 <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
                   {t.contactedPrefix} {todayIso}
@@ -11669,23 +11724,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
             )}
 
-            {['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(
-              person.progressStatus || ''
-            ) && (
-              <div className="inline-flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openEigyoFollowUpModal(person)}
-                  title={
-                    uiLang === 'jp'
-                      ? '営業確認メッセージ作成 / Hỏi tiến độ Eigyo'
-                      : 'Soạn tin nhắn hỏi tiến độ Eigyo'
-                  }
-                  className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Hỏi tiến độ Eigyo'}
-                </button>
-                {(() => {
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => openEigyoFollowUpModal(person)}
+                title={
+                  uiLang === 'jp'
+                    ? '営業確認メッセージ作成 / Hỏi tiến độ Eigyo'
+                    : 'Soạn tin nhắn hỏi tiến độ Eigyo'
+                }
+                className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {uiLang === 'jp' ? '📋 営業確認・作成' : '📋 Hỏi tiến độ Eigyo'}
+              </button>
+              {(['企業提案中', '書類選考中', '面接調整中', '結果待ち'].includes(
+                person.progressStatus || ''
+              ) ||
+                (Array.isArray(person.eigyoFollowUps) && person.eigyoFollowUps.length > 0)) &&
+                (() => {
                   const logs = Array.isArray(person.eigyoFollowUps) ? person.eigyoFollowUps : [];
                   const wDays = getProposedWaitingDays(person);
                   if (logs.length >= 1) {
@@ -11710,8 +11766,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     </span>
                   );
                 })()}
-              </div>
-            )}
+            </div>
 
             <button
               type="button"
@@ -15411,6 +15466,49 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       🔄 今週未投稿 ({kyujinFbRotation.dueCount})
                     </button>
                   </div>
+
+                  {/* Market Bottleneck Quick Filter Bar (採用難の理由自動集計) */}
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[#E2E8F0] pt-2.5">
+                    <span className="text-[11px] font-bold text-[#0F172A]">
+                      📊 {uiLang === 'jp' ? '求人ボトルネック分析（募集中' : 'Phân tích điểm nghẽn đơn (Đang tuyển'} {kyujinBottleneckSummary.totalOpenSlots}
+                      {uiLang === 'jp' ? '件）:' : '):'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setKyujinBottleneckFilter('all')}
+                      className={`rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                        kyujinBottleneckFilter === 'all'
+                          ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {uiLang === 'jp' ? '全て表示' : 'Tất cả'}
+                    </button>
+                    {kyujinBottleneckSummary.items.map((item) => {
+                      const active = kyujinBottleneckFilter === item.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() =>
+                            setKyujinBottleneckFilter((prev) =>
+                              prev === item.key ? 'all' : item.key
+                            )
+                          }
+                          className={`rounded border px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors cursor-pointer ${
+                            active
+                              ? 'border-rose-600 bg-rose-600 text-white'
+                              : item.count > 0
+                              ? 'border-rose-200 bg-rose-50/70 text-rose-800 hover:bg-rose-100'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]'
+                          }`}
+                        >
+                          {uiLang === 'jp' ? item.labelJa : item.labelVi}:{' '}
+                          <strong>{item.count}</strong> ({item.pct}%)
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* 7-Day Balanced FB Posting Recommendation Banner */}
@@ -15559,6 +15657,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             const resolvedShiftType =
                               sl.shiftType ||
                               detectKyujinShiftType(sl.shiftTime, sl.jobDescription);
+                            const slotBenchmark = evaluateKyujinMarketBenchmark(comp, sl);
                             const isEditingJobCode =
                               editingKyujinField?.companyId === comp.id &&
                               editingKyujinField?.slotId === sl.slotId &&
@@ -16193,6 +16292,63 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   {sl.jobDescription}
                                 </p>
                               )}
+
+                              {/* Market Competitiveness Benchmark & 1-Click Diagnosis Report */}
+                              <div className="mt-2.5 rounded-md border border-[#E2E8F0] bg-white p-2.5 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`rounded border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                        slotBenchmark.rank === 'S' || slotBenchmark.rank === 'A'
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                          : slotBenchmark.rank === 'B'
+                                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                          : 'border-rose-300 bg-rose-50 text-rose-800'
+                                      }`}
+                                    >
+                                      {slotBenchmark.rankBadgeText} ({slotBenchmark.score}点)
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setKyujinDiagnosisModal(buildKyujinDiagnosisReport(comp, sl))
+                                    }
+                                    className="rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                                  >
+                                    🔍 採用難の理由診断・企業提出用改善提案
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-5">
+                                  {slotBenchmark.metrics.map((m) => (
+                                    <div
+                                      key={m.key}
+                                      title={`${m.benchmarkText}\n${m.noteJa}`}
+                                      className={`rounded border px-2 py-1 text-[10px] ${
+                                        m.status === 'pass'
+                                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                          : m.status === 'warn'
+                                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                                          : 'border-rose-200 bg-rose-50/80 text-rose-900'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 font-bold">
+                                        <span className="truncate">
+                                          {uiLang === 'jp' ? m.labelJa : m.labelVi}
+                                        </span>
+                                        <span>
+                                          {m.status === 'pass' ? '○' : m.status === 'warn' ? '△' : '✕'}
+                                        </span>
+                                      </div>
+                                      <div className="truncate font-mono text-[9.5px] font-semibold">
+                                        {m.actualText}
+                                      </div>
+                                      <div className="truncate text-[9px] opacity-85">{m.noteJa}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
                             </div>
                           );
                         })}
@@ -17779,11 +17935,376 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </div>
                       </div>
 
-                      {/* Visual Supply vs Demand Dual-Bar Chart */}
-                      <SupplyDemandComparisonChart
-                        gaps={candidateTrends.supplyDemandGaps}
-                        uiLang={uiLang}
-                      />
+                      {/* Visual Supply vs Demand Dual-Bar Chart + Eigyo Shortage Request Copy */}
+                      {(() => {
+                        const shortageGaps = candidateTrends.supplyDemandGaps.filter(
+                          (g) =>
+                            g.status === 'need_more_jobs' ||
+                            (g.candidateDemand > g.openKyujinSlots && g.gap >= 3)
+                        );
+                        const activeShortageGap =
+                          shortageGaps.find((g) => g.industry === shortageSelectedIndustry) ||
+                          shortageGaps[0] ||
+                          candidateTrends.supplyDemandGaps[0];
+                        const fbPersonalPct =
+                          periodCandidates.length > 0
+                            ? Math.round(
+                                (periodCandidates.filter((c) => c.channel === 'personal').length /
+                                  periodCandidates.length) *
+                                  100
+                              )
+                            : 0;
+                        const activeTrendForGap = activeShortageGap
+                          ? candidateTrends.industryTrends.find(
+                              (tItem) => tItem.industry === activeShortageGap.industry
+                            )
+                          : undefined;
+                        const copyShortageMsg = async (
+                          gapItem: (typeof candidateTrends.supplyDemandGaps)[number],
+                          mode: 'standard' | 'short'
+                        ) => {
+                          const tRow = candidateTrends.industryTrends.find(
+                            (it) => it.industry === gapItem.industry
+                          );
+                          const msg = buildShortageEigyoRequestMessage({
+                            gapItem,
+                            periodCandidates,
+                            periodRangeLabel: periodRange.labelJa,
+                            prevMonthCount: tRow?.prevMonthCount,
+                            currentMonthCount: tRow?.currentMonthCount,
+                            fbPersonalSharePct: fbPersonalPct,
+                            mode,
+                          });
+                          const ok = await copyTextSafely(msg);
+                          showToast(
+                            ok
+                              ? uiLang === 'jp'
+                                ? `📋 「${gapItem.industry}」営業向け求人開拓依頼文をコピーしました`
+                                : `📋 Đã copy tin nhờ Eigyo mở thêm đơn「${gapItem.industry}」`
+                              : t.toasts.copyFailed
+                          );
+                        };
+                        const previewMsg = activeShortageGap
+                          ? buildShortageEigyoRequestMessage({
+                              gapItem: activeShortageGap,
+                              periodCandidates,
+                              periodRangeLabel: periodRange.labelJa,
+                              prevMonthCount: activeTrendForGap?.prevMonthCount,
+                              currentMonthCount: activeTrendForGap?.currentMonthCount,
+                              fbPersonalSharePct: fbPersonalPct,
+                              mode: shortagePreviewMode,
+                            })
+                          : '';
+
+                        return (
+                          <div className="space-y-3">
+                            <SupplyDemandComparisonChart
+                              gaps={candidateTrends.supplyDemandGaps}
+                              uiLang={uiLang}
+                              onCopyShortageEigyo={(gapItem, mode) => {
+                                void copyShortageMsg(gapItem, mode);
+                              }}
+                            />
+
+                            {activeShortageGap && (
+                              <div className="rounded-md border border-rose-200 bg-rose-50/40 p-3 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <div className="text-xs font-bold text-rose-950">
+                                      📨 {uiLang === 'jp' ? '営業グループ用・求人開拓依頼文（データ連携・自動生成）' : 'Tin nhắn nhờ team Eigyo khai thác thêm Job (Tự động ghép số liệu)'}
+                                    </div>
+                                    <div className="text-[11px] text-[#64748B]">
+                                      {uiLang === 'jp'
+                                        ? `集計期間（${periodRange.labelJa}）・前月比・FB個人比率(${fbPersonalPct}%)を自動反映`
+                                        : `Tự điền số liệu kỳ ${periodRange.labelVi}, tăng/giảm tháng trước & tỷ trọng FB個人 (${fbPersonalPct}%)`}
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {(shortageGaps.length > 0
+                                      ? shortageGaps
+                                      : candidateTrends.supplyDemandGaps.slice(0, 4)
+                                    ).map((sg) => (
+                                      <button
+                                        key={sg.industry}
+                                        type="button"
+                                        onClick={() => setShortageSelectedIndustry(sg.industry)}
+                                        className={`rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                                          activeShortageGap.industry === sg.industry
+                                            ? 'border-rose-600 bg-rose-600 text-white'
+                                            : 'border-rose-200 bg-white text-rose-800 hover:bg-rose-100'
+                                        }`}
+                                      >
+                                        {sg.industry} ({sg.candidateDemand}名/{sg.openKyujinSlots}枠)
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="inline-flex rounded border border-rose-200 bg-white p-0.5 text-[11px] font-semibold">
+                                    <button
+                                      type="button"
+                                      onClick={() => setShortagePreviewMode('standard')}
+                                      className={`rounded px-2.5 py-1 cursor-pointer ${
+                                        shortagePreviewMode === 'standard'
+                                          ? 'bg-[#0F172A] text-white'
+                                          : 'text-[#475569]'
+                                      }`}
+                                    >
+                                      📄 {uiLang === 'jp' ? '標準レポート版' : 'Bản tiêu chuẩn'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setShortagePreviewMode('short')}
+                                      className={`rounded px-2.5 py-1 cursor-pointer ${
+                                        shortagePreviewMode === 'short'
+                                          ? 'bg-[#0F172A] text-white'
+                                          : 'text-[#475569]'
+                                      }`}
+                                    >
+                                      ⚡ {uiLang === 'jp' ? '4行短縮版' : 'Bản ngắn 4 dòng'}
+                                    </button>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => void copyShortageMsg(activeShortageGap, shortagePreviewMode)}
+                                    className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                    営業グループ用・求人開拓依頼文コピー
+                                  </button>
+                                </div>
+
+                                <pre className="whitespace-pre-wrap rounded border border-rose-200 bg-white p-2.5 font-sans text-[11px] leading-relaxed text-[#0F172A]">
+                                  {previewMsg}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* 転職理由別集計 & 求人ボトルネックサマリー */}
+                      {(() => {
+                        const monthOptions = Array.from(
+                          new Set(
+                            allPeopleCombined
+                              .map((c) => String(c.lastContactDate || c.updatedAt || '').slice(0, 7))
+                              .filter((ym) => /^\d{4}-\d{2}$/.test(ym))
+                          )
+                        ).sort((a, b) => b.localeCompare(a));
+                        const natOptions = Array.from(
+                          new Set(
+                            allPeopleCombined
+                              .map((c) => String(c.nationality || '').trim())
+                              .filter((n) => n && n !== '国籍不明')
+                          )
+                        ).sort();
+                        const indOptions = Array.from(
+                          new Set(
+                            allPeopleCombined
+                              .flatMap((c) => splitDesiredIndustriesSafely(c.desiredIndustry || ''))
+                              .filter(Boolean)
+                          )
+                        ).sort();
+
+                        const filteredReasonPool = periodCandidates.filter((c) => {
+                          if (jobChangeReasonReportMonth !== 'all') {
+                            const ym = String(c.lastContactDate || c.updatedAt || '').slice(0, 7);
+                            if (ym !== jobChangeReasonReportMonth) return false;
+                          }
+                          if (
+                            jobChangeReasonReportNat !== 'all' &&
+                            String(c.nationality || '').trim() !== jobChangeReasonReportNat
+                          ) {
+                            return false;
+                          }
+                          if (jobChangeReasonReportInd !== 'all') {
+                            const inds = splitDesiredIndustriesSafely(c.desiredIndustry || '');
+                            if (!inds.includes(jobChangeReasonReportInd)) return false;
+                          }
+                          return true;
+                        });
+
+                        const reasonCountMap = new Map<string, number>();
+                        JOB_CHANGE_REASON_OPTIONS.forEach((opt) => reasonCountMap.set(opt, 0));
+                        let customOtherCount = 0;
+                        let recordedReasonCount = 0;
+                        filteredReasonPool.forEach((c) => {
+                          const raw = String(c.jobChangeReason || '').trim();
+                          if (!raw) return;
+                          recordedReasonCount += 1;
+                          const norm = normalizeJobChangeReason(raw);
+                          if ((JOB_CHANGE_REASON_OPTIONS as readonly string[]).includes(norm)) {
+                            reasonCountMap.set(norm, (reasonCountMap.get(norm) || 0) + 1);
+                          } else {
+                            customOtherCount += 1;
+                          }
+                        });
+                        const reasonDenom = Math.max(1, recordedReasonCount);
+                        const reasonRows = [
+                          ...JOB_CHANGE_REASON_OPTIONS.map((opt) => ({
+                            label: opt,
+                            shortLabel: mapJobChangeReasonToShortLabel(opt),
+                            count: reasonCountMap.get(opt) || 0,
+                          })),
+                          ...(customOtherCount > 0
+                            ? [
+                                {
+                                  label: 'その他・自由記入',
+                                  shortLabel: 'その他・自由記入',
+                                  count: customOtherCount,
+                                },
+                              ]
+                            : []),
+                        ].sort((a, b) => b.count - a.count);
+
+                        const reportBottlenecks = aggregateKyujinBottlenecks(kyujins);
+
+                        return (
+                          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                            <div className="rounded-md border border-[#E2E8F0] bg-white p-3.5 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h4 className="text-xs font-bold text-[#0F172A]">
+                                    💼 {uiLang === 'jp' ? '転職理由別集計' : 'Thống kê Lý do chuyển việc（転職理由別集計）'}
+                                  </h4>
+                                  <p className="text-[11px] text-[#64748B]">
+                                    {uiLang === 'jp'
+                                      ? `記入済み ${recordedReasonCount}名 / 対象 ${filteredReasonPool.length}名`
+                                      : `Đã ghi nhận ${recordedReasonCount} / ${filteredReasonPool.length} ứng viên`}
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                  <select
+                                    aria-label="月フィルタ"
+                                    value={jobChangeReasonReportMonth}
+                                    onChange={(e) => setJobChangeReasonReportMonth(e.target.value)}
+                                    className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 font-mono"
+                                  >
+                                    <option value="all">{uiLang === 'jp' ? '月: すべて' : 'Tháng: Tất cả'}</option>
+                                    {monthOptions.map((ym) => (
+                                      <option key={ym} value={ym}>
+                                        {ym}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    aria-label="国籍フィルタ"
+                                    value={jobChangeReasonReportNat}
+                                    onChange={(e) => setJobChangeReasonReportNat(e.target.value)}
+                                    className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1"
+                                  >
+                                    <option value="all">{uiLang === 'jp' ? '国籍: すべて' : 'Quốc tịch: Tất cả'}</option>
+                                    {natOptions.map((n) => (
+                                      <option key={n} value={n}>
+                                        {n}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    aria-label="職種フィルタ"
+                                    value={jobChangeReasonReportInd}
+                                    onChange={(e) => setJobChangeReasonReportInd(e.target.value)}
+                                    className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1"
+                                  >
+                                    <option value="all">{uiLang === 'jp' ? '職種: すべて' : 'Ngành: Tất cả'}</option>
+                                    {indOptions.map((ind) => (
+                                      <option key={ind} value={ind}>
+                                        {ind}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="space-y-1.5 text-xs">
+                                {reasonRows.map((row) => {
+                                  const pct =
+                                    recordedReasonCount > 0
+                                      ? Math.round((row.count / reasonDenom) * 100)
+                                      : 0;
+                                  return (
+                                    <div key={row.label} className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="truncate font-semibold text-[#0F172A]" title={row.label}>
+                                          {row.shortLabel}
+                                        </span>
+                                        <span className="shrink-0 font-mono font-bold text-indigo-700 tabular-nums">
+                                          {row.count}名 ({pct}%)
+                                        </span>
+                                      </div>
+                                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                        <div
+                                          style={{ width: `${row.count > 0 ? Math.max(4, pct) : 0}%` }}
+                                          className="h-full rounded-full bg-indigo-500"
+                                        />
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="rounded-md border border-[#E2E8F0] bg-white p-3.5 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h4 className="text-xs font-bold text-[#0F172A]">
+                                    📊 {uiLang === 'jp' ? '求人ボトルネック分析（採用難の理由自動集計）' : 'Phân tích Điểm nghẽn Tuyển dụng (Kyujin đang mở)'}
+                                  </h4>
+                                  <p className="text-[11px] text-[#64748B]">
+                                    {uiLang === 'jp'
+                                      ? `募集中 ${reportBottlenecks.totalOpenSlots}求人の課題割合 · クリックで該当求人一覧へ`
+                                      : `Tỷ lệ điểm nghẽn trên ${reportBottlenecks.totalOpenSlots} đơn đang mở · Bấm để lọc ngay`}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setKyujinStatusFilter('open');
+                                    setKyujinBottleneckFilter('all');
+                                    setActiveTab('kyujin');
+                                  }}
+                                  className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:border-[#16A34A] cursor-pointer"
+                                >
+                                  {uiLang === 'jp' ? '求人一覧を開く →' : 'Mở DS Kyujin →'}
+                                </button>
+                              </div>
+
+                              <div className="space-y-2 text-xs">
+                                {reportBottlenecks.items.map((bItem) => (
+                                  <button
+                                    key={bItem.key}
+                                    type="button"
+                                    onClick={() => {
+                                      setKyujinStatusFilter('open');
+                                      setKyujinBottleneckFilter(bItem.key);
+                                      setActiveTab('kyujin');
+                                    }}
+                                    className="block w-full rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2 text-left hover:border-rose-300 hover:bg-rose-50/50 cursor-pointer"
+                                  >
+                                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="font-bold text-[#0F172A]">
+                                        {uiLang === 'jp' ? bItem.labelJa : bItem.labelVi}
+                                      </span>
+                                      <span className="font-mono font-bold text-rose-700 tabular-nums">
+                                        {bItem.count}件 ({bItem.pct}%) →
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white">
+                                      <div
+                                        style={{ width: `${bItem.count > 0 ? Math.max(4, bItem.pct) : 0}%` }}
+                                        className="h-full rounded-full bg-rose-500"
+                                      />
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* Supply vs Demand Gap & 3 Proposals */}
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -20216,6 +20737,61 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               />
             </div>
 
+            <div className="mt-3">
+              <label className="mb-1 block font-semibold">
+                {uiLang === 'jp'
+                  ? '転職理由（定型選択または自由入力 · 企業提案・日報連携）'
+                  : 'Lý do chuyển việc (転職理由 · Đồng bộ CV / Eigyo / Báo cáo)'}
+              </label>
+              <div className="flex flex-col gap-1.5 sm:flex-row">
+                <select
+                  aria-label={uiLang === 'jp' ? '転職理由を定型から選択' : 'Chọn nhanh lý do chuyển việc'}
+                  value={
+                    (JOB_CHANGE_REASON_OPTIONS as readonly string[]).includes(
+                      editingPerson.data.jobChangeReason || ''
+                    )
+                      ? editingPerson.data.jobChangeReason || ''
+                      : ''
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setEditingPerson({
+                        ...editingPerson,
+                        data: { ...editingPerson.data, jobChangeReason: e.target.value },
+                      });
+                    }
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:w-72"
+                >
+                  <option value="">
+                    {uiLang === 'jp' ? '-- 定型理由から選択 --' : '-- Chọn nhanh lý do chuẩn --'}
+                  </option>
+                  {JOB_CHANGE_REASON_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  data-cand-field="jobChangeReason"
+                  placeholder={
+                    uiLang === 'jp'
+                      ? '例：給与・待遇アップ（収入・生活基盤の安定のため）'
+                      : 'Nhập hoặc chọn lý do chuyển việc bằng tiếng Nhật...'
+                  }
+                  value={editingPerson.data.jobChangeReason || ''}
+                  onChange={(e) =>
+                    setEditingPerson({
+                      ...editingPerson,
+                      data: { ...editingPerson.data, jobChangeReason: e.target.value },
+                    })
+                  }
+                  className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+
             <div className="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block font-semibold">
@@ -21627,6 +22203,48 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         ? '10. 友人・代理相談への案内'
                         : '10. Nhờ bạn bè kết nối trực tiếp',
                   },
+                  {
+                    id: 'screening_follow',
+                    label:
+                      uiLang === 'jp'
+                        ? '11. 書類選考中・経過フォロー'
+                        : '11. Chờ duyệt CV · Giữ chân UV',
+                  },
+                  {
+                    id: 'screening_passed_schedule',
+                    label:
+                      uiLang === 'jp'
+                        ? '12. 書類通過・面接日程調整'
+                        : '12. Đỗ vòng CV · Hẹn lịch PV',
+                  },
+                  {
+                    id: 'rejected_alternative_jobs',
+                    label:
+                      uiLang === 'jp'
+                        ? '13. 不合格連絡・別求人提案'
+                        : '13. Báo trượt khéo · Gửi đơn thay thế',
+                  },
+                  {
+                    id: 'decline_smooth_followup',
+                    label:
+                      uiLang === 'jp'
+                        ? '14. 辞退受付・円満フォロー'
+                        : '14. Xác nhận từ chối · Giữ quan hệ',
+                  },
+                  {
+                    id: 'naitei_visa_docs',
+                    label:
+                      uiLang === 'jp'
+                        ? '15. 内定後・ビザ書類準備案内'
+                        : '15. Sau Naitei · Nhắc giấy tờ Visa',
+                  },
+                  {
+                    id: 'expand_conditions',
+                    label:
+                      uiLang === 'jp'
+                        ? '16. 条件・エリア拡大の相談'
+                        : '16. Tư vấn mở rộng khu vực/ngành',
+                  },
                 ] as Array<{ id: ReplyScenario; label: string }>
               ).map((sc) => (
                 <button
@@ -21756,10 +22374,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             })
           }
           presets={[
-            { id: 'followup_screening', label: '🔍 書類選考の進捗確認' },
-            { id: 'followup_interview_schedule', label: '📅 面接日程の調整確認' },
-            { id: 'followup_result', label: '📝 面接結果の確認' },
-            { id: 'followup_remind', label: '⚡ 丁寧なリマインド（再確認）' },
+            { id: 'eigyo_free_progress', label: '🌟 1. フリー人材・案件開拓確認' },
+            { id: 'eigyo_screening_reply', label: '📄 2. 書類選考の返答確認' },
+            { id: 'eigyo_interview_schedule', label: '🗓️ 3. 書類通過・面接日程調整' },
+            { id: 'eigyo_reject_reason', label: '💡 4. 不合格理由の確認' },
+            { id: 'eigyo_decline_or_naitei', label: '⚠️ 5. 辞退報告 / 内定後ビザ手続き確認' },
           ]}
           activePresetId={eigyoFollowUpModal.activePresetId}
           onSelectPreset={(presetId) => {
@@ -22259,6 +22878,94 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 className="rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
               >
                 📋 コピーして投稿済みにする
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5B-2: KYUJIN DIAGNOSIS & PROPOSAL REPORT */}
+      {kyujinDiagnosisModal && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-[#0F172A] shadow-2xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  🔍 採用難の理由診断・企業提出用改善提案レポート
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  {kyujinDiagnosisModal.companyName} · {kyujinDiagnosisModal.slotTitle}（採用力判定：{kyujinDiagnosisModal.rank}ランク）
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKyujinDiagnosisModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-xs font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+              >
+                {t.close}
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-rose-900">1. 市場比較に基づく採用難の理由レポート</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyTextSafely(kyujinDiagnosisModal.section1ReasonReportJa);
+                    showToast(ok ? '📋 採用難の理由レポートをコピーしました' : t.toasts.copyFailed);
+                  }}
+                  className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                >
+                  📋 1のみコピー
+                </button>
+              </div>
+              <pre className="whitespace-pre-wrap font-sans leading-relaxed text-[#0F172A]">
+                {kyujinDiagnosisModal.section1ReasonReportJa}
+              </pre>
+            </div>
+
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-emerald-900">2. 条件緩和・改善のご提案（企業提出用）</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyTextSafely(kyujinDiagnosisModal.section2ProposalReportJa);
+                    showToast(ok ? '📋 改善提案をコピーしました' : t.toasts.copyFailed);
+                  }}
+                  className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                >
+                  📋 2のみコピー
+                </button>
+              </div>
+              <pre className="whitespace-pre-wrap font-sans leading-relaxed text-[#0F172A]">
+                {kyujinDiagnosisModal.section2ProposalReportJa}
+              </pre>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+              <button
+                type="button"
+                onClick={() => setKyujinDiagnosisModal(null)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
+              >
+                {t.close}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafely(kyujinDiagnosisModal.fullCopyText);
+                  showToast(
+                    ok
+                      ? '📋 2部構成レポート全文をコピーしました（営業・企業提出用）'
+                      : t.toasts.copyFailed
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                📋 レポート全文をコピー（1＋2）
               </button>
             </div>
           </div>

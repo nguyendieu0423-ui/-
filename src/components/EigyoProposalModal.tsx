@@ -11,7 +11,11 @@ import {
   type EigyoProposalDraft,
   type EigyoProposalMode,
 } from '../utils/dailySpeedupHelpers';
-import { getEffectiveProposedCompany, normalizeKyujinCompanyName } from '../utils/crmHelpers';
+import {
+  JOB_CHANGE_REASON_OPTIONS,
+  getEffectiveProposedCompany,
+  normalizeKyujinCompanyName,
+} from '../utils/crmHelpers';
 
 interface EigyoProposalModalProps {
   isOpen: boolean;
@@ -445,6 +449,40 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                   onChange={(e) => updateDraftField('desiredInterviewDate', e.target.value)}
                   className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
                 />
+              </div>
+
+              {/* 転職理由 */}
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-[11px] font-bold text-[#334155]">
+                  転職理由（入管・企業向け標準表現）
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={
+                      JOB_CHANGE_REASON_OPTIONS.some((opt) => opt === draft.jobChangeReason)
+                        ? draft.jobChangeReason
+                        : ''
+                    }
+                    onChange={(e) => {
+                      if (e.target.value) updateDraftField('jobChangeReason', e.target.value);
+                    }}
+                    className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                  >
+                    <option value="">-- 定型理由から選択 --</option>
+                    {JOB_CHANGE_REASON_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={draft.jobChangeReason}
+                    onChange={(e) => updateDraftField('jobChangeReason', e.target.value)}
+                    placeholder="例：給与・待遇アップ（収入・生活基盤の安定のため）"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs focus:border-[#16A34A] focus:outline-none"
+                  />
+                </div>
               </div>
 
               {/* Extra 希望条件 when Free Jinzai mode */}

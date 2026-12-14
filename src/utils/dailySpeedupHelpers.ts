@@ -13,6 +13,7 @@ import {
   getEffectiveProposedCompany,
   hasCandidateKaigoFukushishi,
   isPlaceholderExtractionVal,
+  normalizeJobChangeReason,
   parseChatIntoUpdates,
   parseFlexibleDateToTimestamp,
   stripRemarkParenNote,
@@ -330,6 +331,7 @@ export function parseCandidateReplyQuickPatch(
     'graduationDate',
     'japanExperience',
     'salaryExpectation',
+    'jobChangeReason',
     'conversionGoal',
     'proposedCompany',
     'proposalDate',
@@ -580,6 +582,7 @@ export function parseCandidateReplyQuickPatch(
     'startDate',
     'japanExperience',
     'salaryExpectation',
+    'jobChangeReason',
     'conversionGoal',
     'kintoneId',
   ];
@@ -999,6 +1002,7 @@ export interface EigyoProposalDraft {
   qualifications: string;
   desiredJoinDate: string;
   desiredInterviewDate: string;
+  jobChangeReason: string;
   desiredConditions: string;
 }
 
@@ -1118,6 +1122,11 @@ export function buildInitialEigyoProposalDraft(
   const cleanNationality = sanitizeEigyoJapaneseText(person.nationality || '', '要確認');
   const cleanJlpt = sanitizeEigyoJapaneseText(person.jlpt || '', '要確認');
 
+  const cleanJobChangeReason = sanitizeEigyoJapaneseText(
+    normalizeJobChangeReason(person.jobChangeReason || ''),
+    '契約期間満了・キャリア及び待遇向上のため'
+  );
+
   return {
     mode: isFree ? 'free' : 'company',
     companyName: isFree
@@ -1132,6 +1141,7 @@ export function buildInitialEigyoProposalDraft(
     qualifications: cleanQualifications || '確認中',
     desiredJoinDate: cleanJoinDate,
     desiredInterviewDate: '平日・土日ともに調整可能',
+    jobChangeReason: cleanJobChangeReason,
     desiredConditions: normalizeEigyoConditionsJapanese(person),
   };
 }
@@ -1168,6 +1178,10 @@ export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
     draft.desiredConditions,
     '希望エリア・条件に合う企業へ提案'
   );
+  const cleanJobChangeReason = sanitizeEigyoJapaneseText(
+    normalizeJobChangeReason(draft.jobChangeReason || ''),
+    ''
+  );
 
   const lines = [
     '【人材提案】',
@@ -1179,6 +1193,7 @@ export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
     `経由：${sanitizeEigyoJapaneseText(draft.sourceChannel, 'FB個人')}`,
     `日本語レベル：${cleanJlpt}`,
     `取得資格：${cleanQual}`,
+    ...(cleanJobChangeReason ? [`転職理由：${cleanJobChangeReason}`] : []),
     `入社希望日：${cleanJoinDate}`,
     `面接希望日：${cleanInterviewDate}`,
   ];

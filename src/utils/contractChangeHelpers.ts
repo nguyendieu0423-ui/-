@@ -5,6 +5,7 @@ import type {
   ContractChangeProtectedField,
   ContractChangeRecord,
   ResignationRecord,
+  WorkplaceLocationEntry,
 } from '../types/crm';
 import {
   addDaysToYmd,
@@ -19,6 +20,7 @@ import {
   type ResignationDeadlineAssessment,
 } from './resignationHelpers';
 import {
+  assessBusinessPermitExpiry,
   findMatchingCandidateForResignation,
   normalizePersonNameKey,
   parseTabSeparatedMatrix,
@@ -254,7 +256,12 @@ export function convertResignationToContractChangeRecord(
   });
 }
 
-export type ContractChangeEigyoPresetId = 'cc_std' | 'cc_batch' | 'cc_urgent';
+export type ContractChangeEigyoPresetId =
+  | 'cc_std'
+  | 'cc_batch'
+  | 'cc_urgent'
+  | 'cc_internal_overdue_legal_ok'
+  | 'cc_expired_permit_collect';
 
 export function buildContractChangeEigyoMessage(params: {
   companyName?: string;
@@ -263,6 +270,8 @@ export function buildContractChangeEigyoMessage(params: {
   legalDeadline?: string;
   procedureType?: ContractChangeProcedureType;
   mode?: ContractChangeEigyoPresetId;
+  visaExpiry?: string;
+  workplaces?: WorkplaceLocationEntry[];
 }): string {
   const rawComp =
     String(params.companyName || '')
@@ -284,11 +293,76 @@ export function buildContractChangeEigyoMessage(params: {
   const legalDisplay =
     params.legalDeadline ||
     (params.changeDate ? addDaysToYmd(params.changeDate, 14) : '変更日から14日以内');
+  const internalDeadlineDisplay = params.changeDate
+    ? addDaysToYmd(params.changeDate, -3)
+    : '変更日の3日前';
   const procLabel = getContractChangeProcedureLabel(params.procedureType, 'jp');
   const docLabel =
     params.procedureType === 'contract_change'
       ? '参考様式第3-1-1号（契約変更届）および第1-6号別紙（就業場所一覧）'
       : '参考様式第3-1-1号（特定技能雇用契約の変更・終了・締結に係る届出書）';
+
+  if (params.mode === 'cc_internal_overdue_legal_ok') {
+    const normVisaExpiry = normalizeFlexibleDateToYmd(params.visaExpiry || '');
+    const todayYmd = getJstTodayYmd();
+    const isVisaExpired = Boolean(normVisaExpiry && normVisaExpiry < todayYmd);
+
+    return [
+      '営業担当者様（※社内期限超過・法定期限内フォローのお願い）',
+      '',
+      'お疲れ様です。書類担当です。',
+      `【${comp}】様（${targetLabel}）の「${procLabel}」につきまして、`,
+      `社内準備目安（変更日の3日前：${internalDeadlineDisplay}）は経過しておりますが、`,
+      `出入国在留管理局への【法定期限：${legalDisplay}（変更日から14日以内）】にはまだ間に合う状況です。`,
+      '',
+      `・変更年月日：${changeDisplay}`,
+      `・入管届出の最終法定期限：${legalDisplay}（必着・厳守）`,
+      nameBullets,
+      '',
+      '大変お手数ですが、法定提出期限内の届出完了に向けて、企業様への提出状況のご確認・フォローをお願いいたします。',
+      ...(isVisaExpired
+        ? [
+            `※あわせて、対象者の在留期限（${normVisaExpiry}）が経過しておりますため、更新・変更後の【新しい在留カードの両面写し】の回収もよろしくお願いいたします。`,
+          ]
+        : []),
+    ]
+      .filter((l) => l !== undefined && !(l === '' && nameBullets === '' && false))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n');
+  }
+
+  if (params.mode === 'cc_expired_permit_collect') {
+    const expiredWorkplaces = (params.workplaces || []).filter((wp) => {
+      const assess = assessBusinessPermitExpiry(wp.validUntil, 'jp', {
+        permitType: wp.permitType,
+        isIndefinite: wp.isIndefinite,
+      });
+      return assess.status === 'expired';
+    });
+
+    const expiredStoreLines =
+      expiredWorkplaces.length > 0
+        ? expiredWorkplaces.map(
+            (wp, idx) =>
+              `  ${idx + 1}. ${wp.storeNameJa || '事業所名未入力'}（記載有効期限：${wp.validUntil} 切れ）`
+          )
+        : [
+            '  ※現在1-6別紙一覧にて有効期限切れが確認された店舗（例：〇〇店）の最新版写しをご確認ください。',
+            '  （※集団給食施設等の「営業届出済（無期限）」店舗は除外しております）',
+          ];
+
+    return [
+      '営業担当者様（営業許可証の最新版回収依頼）',
+      '',
+      'お疲れ様です。書類担当です。',
+      `【${comp}】様の「参考様式第1-6号別紙（就業の場所の一覧）」作成・確認にあたり、以下の店舗にて営業許可証の有効期限切れが確認されました。`,
+      '',
+      '■ 最新版 営業許可証のご回収をお願いしたい店舗',
+      ...expiredStoreLines,
+      '',
+      '恐れ入りますが、先方企業様へ更新済みの【最新営業許可証（写し・PDFまたは写真）】をご依頼・回収のうえご共有いただけますでしょうか。よろしくお願いいたします。',
+    ].join('\n');
+  }
 
   if (params.mode === 'cc_urgent') {
     return [
@@ -350,6 +424,8 @@ export function buildContractChangeEigyoPresetMessage(
     changeDate?: string;
     legalDeadline?: string;
     procedureType?: ContractChangeProcedureType;
+    visaExpiry?: string;
+    workplaces?: WorkplaceLocationEntry[];
   }
 ): string {
   return buildContractChangeEigyoMessage({

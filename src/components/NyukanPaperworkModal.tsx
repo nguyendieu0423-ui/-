@@ -39,7 +39,9 @@ import {
   findMatchingCompanyMaster,
   getBilingualLangForNationality,
   hasWrongLanguageLeak,
+  loadSavedCompanyWorkplaces,
   normalizeCompanyMatchKey,
+  saveCompanyWorkplaces,
   stripForeignAnnotationsFromJaText,
   stripPlaceholderExampleValue,
   translateWorkplaceEntryLocally,
@@ -560,7 +562,27 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         }
       }
     }
+    // Load cached 1-6 workplaces for the active company when modal opens
+    const openCompName =
+      initialMode === '3-1-1-and-1-6' && initialContractChanges.length > 0
+        ? findMatchingCompanyMaster(initialContractChanges[0].companyName, companies)?.companyName ||
+          initialContractChanges[0].companyName ||
+          ''
+        : initialMode === '3-1-2' && initialResignations.length > 0
+        ? findMatchingCompanyMaster(initialResignations[0].previousCompany, companies)?.companyName ||
+          initialResignations[0].previousCompany ||
+          ''
+        : (initialCandidate?.naiteiCompany || initialCandidate?.proposedCompany || companies[0]?.companyName || '');
+    setWorkplaces(loadSavedCompanyWorkplaces(openCompName));
   }, [isOpen, initialMode, initialResignations, initialContractChanges, initialCandidate, resignations, contractChanges, candidates, companies, supportOrgs]);
+
+  // Persist 1-6 workplaces per company whenever edited
+  useEffect(() => {
+    if (!isOpen) return;
+    const compName = String(companyFields.companyName || '').trim();
+    if (!compName || workplaces.length === 0) return;
+    saveCompanyWorkplaces(compName, workplaces);
+  }, [isOpen, companyFields.companyName, workplaces]);
 
   // Lightweight live sync when user edits Company Master inside CompanyMasterModal (never resets Support Org or other form state)
   useEffect(() => {
@@ -633,6 +655,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
             changeDate,
             procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
             mode: targetNamesList.length > 1 ? 'cc_batch' : 'cc_std',
+            visaExpiry: person.visaExpiry,
+            workplaces,
           })
         : buildEigyoResignationShareMessage({
             companyName: companyFields.companyName,
@@ -648,6 +672,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       terminationDate,
       changeDate,
       initialContractChanges,
+      person.visaExpiry,
+      workplaces,
     ]
   );
 
@@ -830,6 +856,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     const found = companies.find((c) => c.id === compId);
     if (found) {
       setCompanyFields({ ...found });
+      const cached = loadSavedCompanyWorkplaces(found.companyName);
+      if (cached.length > 0 || workplaces.length === 0) {
+        setWorkplaces(cached);
+      }
     }
   };
 
@@ -926,6 +956,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 storeNameJa?: string;
                 addressJa?: string;
                 validUntil?: string;
+                permitType?: 'permit' | 'notification';
+                permitNumber?: string;
+                permitIssueDate?: string;
+                isIndefinite?: boolean;
                 storeNameTranslated?: string;
                 addressTranslated?: string;
               }>;
@@ -938,12 +972,18 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 const fallbackTr = translateWorkplaceEntryLocally(sJa, aJa, bilingualLang);
                 const rawStoreTr = String(item.storeNameTranslated || '').trim();
                 const rawAddrTr = String(item.addressTranslated || '').trim();
+                const isNotification =
+                  item.permitType === 'notification' || Boolean(item.isIndefinite);
                 return {
                   id: `wp_ai_${Date.now()}_${idx}`,
                   businessOwnerName: String(item.businessOwnerName || '').trim(),
                   storeNameJa: sJa,
                   addressJa: aJa,
-                  validUntil: String(item.validUntil || '').trim() || undefined,
+                  permitType: isNotification ? 'notification' : 'permit',
+                  permitNumber: String(item.permitNumber || '').trim() || undefined,
+                  permitIssueDate: String(item.permitIssueDate || '').trim() || undefined,
+                  isIndefinite: isNotification,
+                  validUntil: isNotification ? undefined : String(item.validUntil || '').trim() || undefined,
                   storeNameTranslated:
                     rawStoreTr && !hasWrongLanguageLeak(rawStoreTr, bilingualLang)
                       ? rawStoreTr
@@ -2484,7 +2524,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
 
                   {/* Expiry Alert Summary Banner */}
                   {workplaces.some((wp) => {
-                    const st = assessBusinessPermitExpiry(wp.validUntil, lang).status;
+                    const st = assessBusinessPermitExpiry(wp.validUntil, lang, {
+                      permitType: wp.permitType,
+                      isIndefinite: wp.isIndefinite,
+                    }).status;
                     return st === 'expired' || st === 'warning60';
                   }) && (
                     <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
@@ -2514,15 +2557,18 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                             <th className="border-b px-2 py-1.5">所在地（日本語）</th>
                             <th className="border-b px-2 py-1.5">所在地（母国語対訳）</th>
                             <th className="border-b px-2 py-1.5 w-28">連絡先（電話番号）</th>
-                            <th className="border-b px-2 py-1.5 w-36">
-                              {isJp ? '許可証 有効期限' : 'Hạn 営業許可証'}
+                            <th className="border-b px-2 py-1.5 w-40">
+                              {isJp ? '許可証期限 / 届出区分' : 'Hạn 営業許可証 / Loại'}
                             </th>
                             <th className="border-b px-2 py-1.5 w-8"></th>
                           </tr>
                         </thead>
                         <tbody className="divide-y">
                           {workplaces.map((wp, idx) => {
-                            const permitStatus = assessBusinessPermitExpiry(wp.validUntil, lang);
+                            const permitStatus = assessBusinessPermitExpiry(wp.validUntil, lang, {
+                              permitType: wp.permitType,
+                              isIndefinite: wp.isIndefinite,
+                            });
                             return (
                               <tr key={wp.id}>
                                 <td className="px-2 py-1.5 text-[#64748B] tabular-nums">{idx + 1}</td>
@@ -2608,20 +2654,53 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                   />
                                 </td>
                                 <td className="px-1.5 py-1 space-y-1">
-                                  <input
-                                    type="date"
-                                    value={wp.validUntil || ''}
-                                    onChange={(e) =>
-                                      setWorkplaces((prev) =>
-                                        prev.map((row) =>
-                                          row.id === wp.id
-                                            ? { ...row, validUntil: e.target.value || undefined }
-                                            : row
+                                  <label className="inline-flex items-center gap-1 text-[10px] font-medium text-[#475569] cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(
+                                        wp.isIndefinite || wp.permitType === 'notification'
+                                      )}
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setWorkplaces((prev) =>
+                                          prev.map((row) =>
+                                            row.id === wp.id
+                                              ? {
+                                                  ...row,
+                                                  permitType: checked ? 'notification' : 'permit',
+                                                  isIndefinite: checked,
+                                                  validUntil: checked ? undefined : row.validUntil,
+                                                }
+                                              : row
+                                          )
+                                        );
+                                      }}
+                                      className="accent-[#16A34A]"
+                                    />
+                                    <span>{isJp ? '届出制（無期限）' : 'Khai báo (Vô hạn)'}</span>
+                                  </label>
+                                  {!(wp.isIndefinite || wp.permitType === 'notification') && (
+                                    <input
+                                      type="date"
+                                      value={wp.validUntil || ''}
+                                      onChange={(e) =>
+                                        setWorkplaces((prev) =>
+                                          prev.map((row) =>
+                                            row.id === wp.id
+                                              ? { ...row, validUntil: e.target.value || undefined }
+                                              : row
+                                          )
                                         )
-                                      )
-                                    }
-                                    className="w-full rounded border border-[#CBD5E1] px-1.5 py-0.5 text-[10px] tabular-nums"
-                                  />
+                                      }
+                                      className="w-full rounded border border-[#CBD5E1] px-1.5 py-0.5 text-[10px] tabular-nums"
+                                    />
+                                  )}
+                                  {(wp.permitNumber || wp.permitIssueDate) && (
+                                    <div className="truncate font-mono text-[9px] text-[#64748B]" title={`${wp.permitNumber || ''} ${wp.permitIssueDate || ''}`}>
+                                      {wp.permitNumber ? `№ ${wp.permitNumber}` : ''}
+                                      {wp.permitIssueDate ? ` · ${wp.permitIssueDate}` : ''}
+                                    </div>
+                                  )}
                                   {permitStatus.status !== 'none' && (
                                     <div
                                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -2640,7 +2719,13 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setWorkplaces((prev) => prev.filter((row) => row.id !== wp.id))
+                                      setWorkplaces((prev) => {
+                                        const next = prev.filter((row) => row.id !== wp.id);
+                                        if (companyFields.companyName?.trim()) {
+                                          saveCompanyWorkplaces(companyFields.companyName.trim(), next);
+                                        }
+                                        return next;
+                                      })
                                     }
                                     className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                                   >
@@ -3579,6 +3664,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                         { id: 'nyukan_change', label: '📝 契約変更届（1名・標準）' },
                         { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
                         { id: 'nyukan_urgent', label: '⚡ 至急・期限案内' },
+                        { id: 'nyukan_cc_internal_overdue', label: '⚠️ 社内期限超過・法定期限内フォロー' },
+                        { id: 'nyukan_cc_expired_permit', label: '📄 営業許可証の最新版回収依頼' },
                       ]
                     : [
                         { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
@@ -3594,7 +3681,11 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   setEigyoShareEdited(true);
                   if (mode === '3-1-1-and-1-6') {
                     const ccMode =
-                      typedId === 'nyukan_urgent'
+                      typedId === 'nyukan_cc_internal_overdue'
+                        ? 'cc_internal_overdue_legal_ok'
+                        : typedId === 'nyukan_cc_expired_permit'
+                        ? 'cc_expired_permit_collect'
+                        : typedId === 'nyukan_urgent'
                         ? 'cc_urgent'
                         : typedId === 'nyukan_batch'
                         ? 'cc_batch'
@@ -3605,6 +3696,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                       changeDate,
                       procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
                       mode: ccMode,
+                      visaExpiry: person.visaExpiry,
+                      workplaces,
                     });
                     setEigyoShareText(nextMsg);
                     return;
