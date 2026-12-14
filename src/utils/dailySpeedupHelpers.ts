@@ -230,6 +230,7 @@ export function toUppercaseUnaccentedName(raw = ''): string {
     .replace(/đ/g, 'd')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
     .replace(/[()[\]（）【】「」『』,:：;]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -357,13 +358,18 @@ export function parseCandidateReplyQuickPatch(
 
   // 1. Full Name -> UPPERCASE UNACCENTED
   let rawNameCandidate = '';
+  const cleanLabelLine = (l: string) =>
+    l
+      .replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+/, '')
+      .replace(/[\*_`【】\[\]]+/g, '')
+      .trim();
   const hasExplicitNameLabel = lines.some((l) =>
-    /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]/i.test(
-      l
+    /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]/i.test(
+      cleanLabelLine(l)
     )
   );
   for (const line of lines) {
-    const cleanLine = line.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+/, '').trim();
+    const cleanLine = cleanLabelLine(line);
     const labelM = cleanLine.match(
       /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]\s*(.+)$/i
     );
@@ -475,14 +481,22 @@ export function parseCandidateReplyQuickPatch(
     }
   }
 
-  // 4. Desired Area (respect explicit placeholder label!)
+  // 4. Desired Area (respect explicit placeholder label & avoid leaking 現住所!)
   const hasExplicitAreaLabel = lines.some((l) =>
-    /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:khu\s*vực(?:\s*mong\s*muốn)?|địa\s*điểm|tỉnh|nơi\s*làm\s*việc|希望勤務エリア|希望エリア|希望勤務地|勤務地|エリア)\s*[：:]/i.test(
-      l
+    /^(?:[-・*•\s]*)?(?:khu\s*vực(?:\s*mong\s*muốn)?|địa\s*điểm|tỉnh|nơi\s*làm\s*việc|希望勤務エリア|希望エリア|希望勤務地|勤務地|エリア)\s*[：:]/i.test(
+      cleanLabelLine(l)
     )
   );
   if (!updates.desiredArea && !hasExplicitAreaLabel) {
-    const areaFromPrefs = extractPreferredAreaFromChat(normalizedInput);
+    const areaSearchText = lines
+      .filter(
+        (l) =>
+          !/^(?:[-・*•\s]*)?(?:現住所|住居地|住所|địa\s*chỉ|前職|日本語学校|学校名)/i.test(
+            cleanLabelLine(l)
+          )
+      )
+      .join('\n');
+    const areaFromPrefs = areaSearchText ? extractPreferredAreaFromChat(areaSearchText) : '';
     if (areaFromPrefs) {
       updates.desiredArea = areaFromPrefs;
     }
@@ -533,18 +547,26 @@ export function parseCandidateReplyQuickPatch(
     'fbName',
     'fbProfileUrl',
     'channel',
+    'ptPartnerName',
+    'schoolName',
+    'graduationDate',
     'nationality',
     'birthDate',
     'gender',
     'jlpt',
     'desiredIndustry',
     'desiredArea',
+    'progressStatus',
     'visaStatus',
     'visaExpiry',
     'residenceCardNumber',
     'previousCompany',
     'address',
     'passedExam',
+    'proposedCompany',
+    'proposalDate',
+    'mendanDate',
+    'interviewDate',
     'phone',
     'email',
     'startDate',

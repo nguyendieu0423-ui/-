@@ -1083,16 +1083,18 @@ export default function App() {
   const dispatchEditingModalInputChangeEvents = () => {
     if (typeof window === 'undefined') return;
     window.requestAnimationFrame(() => {
-      const container = editingModalBodyRef.current;
-      if (!container) return;
-      const controls = container.querySelectorAll<
-        HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
-      >('[data-cand-field]');
-      controls.forEach((el) => {
-        if (el.value) {
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
+      window.requestAnimationFrame(() => {
+        const container = editingModalBodyRef.current;
+        if (!container) return;
+        const controls = container.querySelectorAll<
+          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+        >('[data-cand-field]');
+        controls.forEach((el) => {
+          if (el.value) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
       });
     });
   };
@@ -9083,7 +9085,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     const cleanBaseFb = !isInvalidDisplayName(base.fbName) ? base.fbName : '';
     const resolvedChannel = extracted.channel || base.channel;
     const resolvedPtName = String(extracted.ptPartnerName || base.ptPartnerName || '').trim();
-    const isPtRoute = resolvedChannel === 'pt' || Boolean(resolvedPtName);
+    const isPtRoute = resolvedChannel === 'pt';
     const nextContactChannelType: ContactChannelType | undefined = isPtRoute
       ? 'pt_partner'
       : extracted.channel && base.contactChannelType === 'pt_partner'
@@ -19501,6 +19503,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     <button
                       key={ch.id}
                       type="button"
+                      data-cand-channel={ch.id}
+                      aria-pressed={(editingPerson.data.channel || 'personal') === ch.id}
                       onClick={() => {
                         const d = editingPerson.data;
                         if (ch.id === 'pt') {
@@ -19547,6 +19551,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     </label>
                     <input
                       type="text"
+                      data-cand-field="ptPartnerName"
                       list="pt-partner-suggestions"
                       placeholder={t.ptPartnerPlaceholder}
                       value={editingPerson.data.ptPartnerName || ''}
@@ -19608,6 +19613,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         </select>
                         <input
                           type="text"
+                          data-cand-field="schoolName"
                           list="known-school-suggestions"
                           placeholder={
                             uiLang === 'jp'
@@ -19631,6 +19637,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       </label>
                       <input
                         type="text"
+                        data-cand-field="graduationDate"
                         placeholder="2027-03"
                         value={editingPerson.data.graduationDate || ''}
                         onChange={(e) =>
@@ -20247,6 +20254,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </label>
               <textarea
                 rows={4}
+                data-cand-field="negotiationLog"
                 value={editingPerson.data.negotiationLog || ''}
                 onChange={(e) =>
                   setEditingPerson({

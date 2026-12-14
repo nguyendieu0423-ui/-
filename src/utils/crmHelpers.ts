@@ -9804,8 +9804,12 @@ export const parseKintonePortalText = (
     /希望職種/,
     /希望エリア/,
   ];
+  const isCrmKvSheet =
+    /(?:氏名\s*[（(]本名[）)]|fbアカウント名?|facebook\s*\/?\s*messenger|流入チャネル)/i.test(
+      normalizedRaw
+    ) && !/業務管理ポータル/.test(normalizedRaw);
   const signalHits = kintoneSignals.filter((rx) => rx.test(normalizedRaw)).length;
-  if (signalHits < 2) {
+  if (signalHits < 2 || isCrmKvSheet) {
     return { isKintone: false, updates: {} };
   }
 
@@ -10101,11 +10105,13 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       const line = rawLine.trim();
       if (!line || /^(?:https?|ftp):\/\//i.test(line)) continue;
       const m = line.match(
-        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?([^\n:\t]{1,58}?)(?::|\t+)\s*(.*)$/
+        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?([^\n:\t]{1,62}?)(?::|\t+)\s*(.*)$/
       );
       if (!m) continue;
-      const lbl = m[1].trim();
-      const rawVal = m[2].trim();
+      const lbl = m[1]
+        .replace(/[\*_`【】\[\]]+/g, '')
+        .trim();
+      const rawVal = m[2].replace(/^\*+|\*+$/g, '').trim();
       if (labelRx.test(lbl)) {
         if (!sawEmpty) {
           sawEmpty = true;
@@ -10127,7 +10133,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   );
   if (explicitFbUrlField.value) {
     const labeledUrlM = explicitFbUrlField.value.match(
-      /(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|l\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
+      /(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
     );
     if (labeledUrlM) {
       updates.fbProfileUrl = normalizeSocialUrl(labeledUrlM[0]);
@@ -10137,7 +10143,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   }
   if (!updates.fbProfileUrl && !explicitFbUrlField.present) {
     const fbUrlM = text.match(
-      /(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|l\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
+      /(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
     );
     if (fbUrlM) {
       updates.fbProfileUrl = normalizeSocialUrl(fbUrlM[0]);
@@ -10177,9 +10183,14 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       }
     }
 
+    const cleanLabeledLine = line
+      .replace(/^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?/, '')
+      .replace(/[\*_`【】\[\]]+/g, '')
+      .trim();
+
     if (!updates.name) {
-      const legalLineM = line.match(
-        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*(?::|\t+)\s*(.+)$/i
+      const legalLineM = cleanLabeledLine.match(
+        /^(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*(?::|\t+)\s*(.+)$/i
       );
       if (legalLineM) {
         let candidateName = legalLineM[1].trim();
@@ -10205,11 +10216,11 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
 
     if (!updates.fbName) {
       // Never match lines labeled Link / URL / リンク
-      const labelPart = line.split(/[:\t]/)[0] || '';
+      const labelPart = cleanLabeledLine.split(/[:\t]/)[0] || '';
       const isUrlLabelLine = /(?:link|url|リンク)/i.test(labelPart);
       if (!isUrlLabelLine) {
-        const fbLineM = line.match(
-          /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)\s*(?::|\t+)\s*(.+)$/i
+        const fbLineM = cleanLabeledLine.match(
+          /^(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)\s*(?::|\t+)\s*(.+)$/i
         );
         if (fbLineM) {
           const candidateFb = fbLineM[1]
@@ -10339,11 +10350,11 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       updates.channel = 'pt';
       const parenPt = channelCheckStr.match(/[（(]([^)）]+)[)）]/);
       if (parenPt && !updates.ptPartnerName) updates.ptPartnerName = parenPt[1].trim();
-    } else if (/会社|company|fanpage|page\s*công\s*ty|fb\s*công\s*ty|公式/i.test(channelCheckStr)) {
+    } else if (/会社|company|fanpage|page\s*công\s*ty|fb\s*công\s*ty|公式|fb\s*page/i.test(channelCheckStr)) {
       updates.channel = 'company';
     } else if (/line|ライン/i.test(channelCheckStr)) {
       updates.channel = 'line';
-    } else if (/学校|school|専門|du\s*học\s*sinh|trường\s*tiếng/i.test(channelCheckStr)) {
+    } else if (/学校|school|専門|留学|du\s*học\s*sinh|trường\s*tiếng|\bdhs\b/i.test(channelCheckStr)) {
       updates.channel = 'school';
     } else if (/個人|personal|cá\s*nhân/i.test(channelCheckStr)) {
       updates.channel = 'personal';
@@ -10451,6 +10462,8 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   const explicitLineOnlyVal = extractLabeledValue(/^(?:line(?:\s*id)?|ライン)$/i);
   if (explicitPhoneField.value) {
     updates.phone = explicitPhoneField.value;
+  } else if (explicitLineOnlyVal) {
+    updates.phone = explicitLineOnlyVal.startsWith('LINE') ? explicitLineOnlyVal : `LINE: ${explicitLineOnlyVal}`;
   } else if (!explicitPhoneField.present) {
     const phoneSource = /(?:0\d{1,3}[-\s]?\d{2,4}[-\s]?\d{4}|\+?8[14][-\s]?\d{8,11})/.test(candText)
       ? candText
@@ -10466,9 +10479,8 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
           ? intlPhoneM[1].replace(/\s+/g, '')
           : '';
     const lineIdM = (candText + '\n' + text).match(/(?:line(?:\s*id)?|ライン)\s*:\s*(@?[A-Za-z0-9._-]{3,40})/i);
-    const extractedLineToken = explicitLineOnlyVal
-      ? (explicitLineOnlyVal.startsWith('LINE') ? explicitLineOnlyVal : `LINE: ${explicitLineOnlyVal}`)
-      : lineIdM && !/^(?:連絡|登録|済み|あり|ok|可)$/i.test(lineIdM[1])
+    const extractedLineToken =
+      lineIdM && !/^(?:連絡|登録|済み|あり|ok|可)$/i.test(lineIdM[1])
         ? `LINE: ${lineIdM[1]}`
         : '';
     if (extractedPhoneNum && extractedLineToken) {
@@ -10768,8 +10780,20 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     updates.desiredArea =
       extractPreferredAreaFromChat(explicitAreaField.value) || explicitAreaField.value;
   } else if (!explicitAreaField.present) {
+    const stripAddressLines = (src: string) =>
+      src
+        .split(/\r?\n/)
+        .filter(
+          (l) =>
+            !/^(?:[-・*•\s]*)?(?:現住所|住居地|住所|địa\s*chỉ|前職|日本語学校|学校名)/i.test(
+              l.trim()
+            )
+        )
+        .join('\n');
+    const areaCandText = stripAddressLines(candText);
+    const areaFullText = stripAddressLines(text);
     const extractedArea =
-      extractPreferredAreaFromChat(candText) || extractPreferredAreaFromChat(text);
+      extractPreferredAreaFromChat(areaCandText) || extractPreferredAreaFromChat(areaFullText);
     if (extractedArea) {
       updates.desiredArea = extractedArea;
     }
