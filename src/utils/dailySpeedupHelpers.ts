@@ -9,11 +9,13 @@ import {
   calcJapaneseAgeFromBirthDate,
   extractNormalizedMendanInfo,
   extractPreferredAreaFromChat,
+  extractSegmentedKeyValueFields,
   getEffectiveProposedCompany,
   hasCandidateKaigoFukushishi,
   isPlaceholderExtractionVal,
   parseChatIntoUpdates,
   parseFlexibleDateToTimestamp,
+  stripRemarkParenNote,
   textMentionsKaigoFukushishiLicense,
 } from './crmHelpers';
 import {
@@ -351,10 +353,14 @@ export function parseCandidateReplyQuickPatch(
     updates.progressStatus = kvParsed.progressStatus;
   }
 
-  const lines = normalizedInput
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const kvSegments = extractSegmentedKeyValueFields(normalizedInput);
+  const lines =
+    kvSegments.length >= 2
+      ? kvSegments.map((seg) => `${seg.label}: ${seg.rawValue}`)
+      : normalizedInput
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
 
   // 1. Full Name -> UPPERCASE UNACCENTED
   let rawNameCandidate = '';
@@ -374,7 +380,7 @@ export function parseCandidateReplyQuickPatch(
       /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]\s*(.+)$/i
     );
     if (labelM) {
-      const val = labelM[1].split(/[;,\t]/)[0].trim();
+      const val = stripRemarkParenNote(labelM[1].split(/[;,\t]/)[0].trim());
       if (val && !isPlaceholderExtractionVal(val) && !/https?:\/\//i.test(val) && !/\d{3,}/.test(val)) {
         rawNameCandidate = val;
         break;
@@ -410,8 +416,10 @@ export function parseCandidateReplyQuickPatch(
     }
   }
 
-  const finalRawName = rawNameCandidate || (kvParsed.name && !isPlaceholderExtractionVal(kvParsed.name) ? kvParsed.name : '');
-  if (finalRawName) {
+  const finalRawName = stripRemarkParenNote(
+    rawNameCandidate || (kvParsed.name && !isPlaceholderExtractionVal(kvParsed.name) ? kvParsed.name : '')
+  );
+  if (finalRawName && !isPlaceholderExtractionVal(finalRawName)) {
     const upperName = toUppercaseUnaccentedName(finalRawName);
     if (upperName && upperName.length >= 3) {
       updates.name = upperName;

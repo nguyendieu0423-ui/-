@@ -9783,6 +9783,204 @@ export const isPlaceholderExtractionVal = (val: string): boolean => {
   );
 };
 
+export const stripRemarkParenNote = (val: string): string =>
+  String(val || '')
+    .replace(/[（(]\s*[※*][^）)]*[）)]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export interface SegmentedKeyValueField {
+  label: string;
+  rawValue: string;
+  value: string;
+}
+
+const CRM_SEGMENT_LABELS_SRC = [
+  // Longest compound / full Japanese & Vietnamese labels first
+  '流入チャネル\\s*[（(][^）)]*[）)]',
+  '連絡窓口区分',
+  '窓口担当者\\s*\\/\\s*紹介者名',
+  '紹介手数料メモ\\s*\\/\\s*再開予定日',
+  '年齢\\s*[\\/／]\\s*生年月日\\s*[\\/／]\\s*性別',
+  '在留資格\\s*[\\/／]\\s*在留期限',
+  '在留カード番号\\s*[\\/／]\\s*前職企業名',
+  '電話番号\\s*[\\/／]\\s*LINE',
+  'Số\\s*điện\\s*thoại\\s*[\\/／]\\s*LINE',
+  'Facebook\\s*[\\/／]?\\s*Messenger\\s*(?:リンク|link|url)',
+  'Link\\s*Facebook\\s*[\\/／]?\\s*Messenger',
+  'Messenger\\s*(?:リンク|link|url)',
+  'Facebook\\s*(?:アカウント名?|名|url|link)',
+  'FB\\s*(?:アカウント名?|名|リンク|link|url)',
+  'Tên\\s*(?:nick\\s*)?(?:FB|Facebook|Messenger)',
+  'Nick\\s*(?:FB|Facebook)',
+  '氏名\\s*[（(]本名[）)]',
+  'Họ\\s*(?:và\\s*)?tên\\s*(?:khai\\s*sinh)?',
+  'Tên\\s*(?:khai\\s*sinh|thật|đầy\\s*đủ)',
+  'Full\\s*name',
+  'Kintone\\s*(?:管理番号|ID)',
+  'エントリー(?:NO|No|番号)',
+  'ENT番号',
+  '管理番号',
+  'PTパートナー(?:名)?',
+  'PT担当者',
+  '窓口担当者',
+  '日本語学校[・･]?専門学校名',
+  '日本語学校',
+  '専門学校名',
+  '学校名',
+  '卒業予定',
+  '日本語資格レベル',
+  '日本語レベル',
+  '日本語能力',
+  '日本語資格',
+  'Trình\\s*độ\\s*tiếng\\s*Nhật',
+  '合格済み試験[・･]?資格',
+  '合格済み試験',
+  '合格試験',
+  '資格[・･]試験',
+  '資格[・･]免許',
+  '保有資格',
+  '取得資格',
+  '免許[・･]資格',
+  'Kỳ\\s*thi\\s*[\\/／]\\s*Chứng\\s*chỉ(?:\\s*đã\\s*đỗ)?',
+  '希望勤務エリア',
+  '希望勤務地',
+  '希望エリア',
+  '希望地域',
+  'Khu\\s*vực\\s*mong\\s*muốn',
+  '希望分野',
+  '希望職種',
+  '希望業種',
+  'Ngành\\s*nghề\\s*mong\\s*muốn',
+  '進捗ステータス',
+  'Trạng\\s*thái\\s*tiến\\s*độ',
+  '在留期間\\s*[（(]満了日[）)]',
+  '在留カード期限',
+  '在留カード番号',
+  '在留資格',
+  '在留期限',
+  '在留期間',
+  'ビザ種類',
+  'ビザ期限',
+  '有効期限',
+  'Tư\\s*cách\\s*lưu\\s*trú',
+  'Hạn\\s*(?:thẻ(?:\\s*ngoại\\s*kiều)?|visa)',
+  '現住所\\s*[（(]住居地[）)]',
+  '現住所',
+  '住居地',
+  'Địa\\s*chỉ\\s*(?:hiện\\s*tại)?',
+  '前職企業名',
+  'Công\\s*ty\\s*cũ',
+  '提案先企業',
+  '提案した日',
+  '提案日',
+  '面談日時(?:\\s*[（(][^）)]*[）)])?',
+  '企業面接日時(?:\\s*[（(][^）)]*[）)])?',
+  '面接日時',
+  '電話番号',
+  '連絡先',
+  '入社可能時期',
+  '入社時期',
+  '勤務開始時期',
+  '入社希望',
+  'Thời\\s*điểm\\s*nhận\\s*việc',
+  '日本での職歴[・･]?経験[・･]?資格詳細',
+  '日本での職歴',
+  '給与希望[・･]?交渉ライン',
+  '給与希望',
+  '希望給与',
+  '転職[・･]在留資格変更の目的[・･]?希望条件',
+  '相談[・･]条件交渉ログ(?:\\s*[（(][^）)]*[）)])?',
+  '内定先企業名',
+  '入社予定日',
+  '内定応諾日',
+  'ビザ申請締切日',
+  '辞退理由',
+  '流入チャネル',
+  'チャネル',
+  '生年月日',
+  '誕生日',
+  'Ngày\\s*sinh',
+  'メールアドレス',
+  'E-?mail',
+  '国籍',
+  'Quốc\\s*tịch',
+  '年齢',
+  '性別',
+  'Giới\\s*tính',
+  '住所',
+  '電話',
+  'TEL',
+  'Phone',
+  'SĐT',
+  'SDT',
+  'JLPT',
+  'DOB',
+  '前職',
+  '職歴',
+  '目的',
+  '備考',
+  'メモ',
+  'LINE\\s*ID',
+  '(?<![\\/／(（])LINE',
+  '(?:^|\\n)\\s*(?:FB|Facebook)',
+];
+
+const CRM_SEGMENT_LABEL_RX = new RegExp(
+  `(?:^|\\s|[(\\[【*_・•|、。,;）)])((?:${CRM_SEGMENT_LABELS_SRC.join('|')}))[*_\`】\\]]*\\s*[:：]`,
+  'gim'
+);
+
+export const extractSegmentedKeyValueFields = (
+  rawText = ''
+): SegmentedKeyValueField[] => {
+  const norm = String(rawText || '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/：/g, ':')
+    .replace(/[－−―]/g, '-')
+    .trim();
+  if (!norm) return [];
+
+  const rx = new RegExp(CRM_SEGMENT_LABEL_RX.source, 'gim');
+  const hits: Array<{ label: string; matchStart: number; valueStart: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(norm)) !== null) {
+    const rawLbl = (m[1] || '').replace(/[\*_`【】\[\]\n]+/g, '').trim();
+    if (!rawLbl) continue;
+    const valueStart = m.index + m[0].length;
+    const lblOffset = m[0].indexOf(m[1]);
+    const matchStart = lblOffset >= 0 ? m.index + lblOffset : m.index;
+    if (hits.length > 0 && matchStart < hits[hits.length - 1].valueStart) continue;
+    hits.push({ label: rawLbl, matchStart, valueStart });
+  }
+
+  if (hits.length === 0) return [];
+
+  const results: SegmentedKeyValueField[] = [];
+  for (let i = 0; i < hits.length; i += 1) {
+    const start = hits[i].valueStart;
+    const end = i + 1 < hits.length ? hits[i + 1].matchStart : norm.length;
+    let slice = norm.slice(start, end).trim();
+    slice = slice
+      .replace(/^\*+|\*+$/g, '')
+      .replace(/[\*_`【\[]+$/g, '')
+      .trim();
+    if (i + 1 < hits.length) {
+      slice = slice
+        .replace(/(?:\s+[-・*•]+|\s+[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．])\s*$/, '')
+        .trim();
+    }
+    const cleanVal = isPlaceholderExtractionVal(slice) ? '' : slice;
+    results.push({
+      label: hits[i].label,
+      rawValue: slice,
+      value: cleanVal,
+    });
+  }
+  return results;
+};
+
 export const parseKintonePortalText = (
   rawText = ''
 ): { isKintone: boolean; updates: Partial<Candidate> & { memoLine?: string } } => {
@@ -10091,16 +10289,34 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     };
   }
 
+  // Segment Key-Value pairs by label position regardless of whether newlines were preserved or stripped
+  const kvSegments = extractSegmentedKeyValueFields(text);
+  const segmentedText =
+    kvSegments.length >= 2
+      ? kvSegments.map((seg) => `${seg.label}: ${seg.rawValue}`).join('\n')
+      : text;
+
   const { cleanedLines, candidateLines, detectedSpeakerFbName } =
-    extractCandidateLinesOnly(text);
+    extractCandidateLinesOnly(segmentedText);
   const candText = candidateLines.join('\n');
 
-  // Helper to read explicit "Label: Value" or "Label\tValue" from full text (with presence flag)
+  // Helper to read explicit "Label: Value" from position-segmented fields first, then line/tab fallback
   const findLabeledField = (
     labelRx: RegExp
   ): { present: boolean; raw: string; value: string } => {
     let sawEmpty = false;
     let firstRaw = '';
+    for (const seg of kvSegments) {
+      if (labelRx.test(seg.label)) {
+        if (!sawEmpty) {
+          sawEmpty = true;
+          firstRaw = seg.rawValue;
+        }
+        if (seg.value && !isPlaceholderExtractionVal(seg.value)) {
+          return { present: true, raw: seg.rawValue, value: seg.value };
+        }
+      }
+    }
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || /^(?:https?|ftp):\/\//i.test(line)) continue;
@@ -10150,15 +10366,52 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     }
   }
 
-  // 2. Legal Name vs Facebook Display Name — strict line-by-line label isolation
+  // 2. Legal Name vs Facebook Display Name — position-segmented & line-by-line label isolation
   const legalNameField = findLabeledField(
     /^(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)$/i
   );
   const fbNameField = findLabeledField(
-    /^(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)$/i
+    /^(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fb\s*アカウント名?|fb\s*名|facebook\s*アカウント名?|facebook\s*名|messenger名|アカウント名|fb|facebook)$/i
   );
 
-  for (const rawLine of text.split(/\r?\n/)) {
+  if (legalNameField.value) {
+    let candidateName = stripRemarkParenNote(legalNameField.value);
+    const inlineFbM = candidateName.match(/[（(]\s*(?:fb|facebook)[：:\s]*([^)）]+)[)）]/i);
+    if (inlineFbM) {
+      const inlineFb = inlineFbM[1].trim();
+      if (!updates.fbName && !isPlaceholderExtractionVal(inlineFb) && !isInvalidDisplayName(inlineFb) && !/https?:\/\//i.test(inlineFb)) {
+        updates.fbName = inlineFb;
+      }
+      candidateName = candidateName.replace(inlineFbM[0], '').trim();
+    }
+    candidateName = stripRemarkParenNote(candidateName.split(/[;,]/)[0].trim());
+    if (
+      !isPlaceholderExtractionVal(candidateName) &&
+      !isInvalidDisplayName(candidateName) &&
+      !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(candidateName) &&
+      !CONSULTANT_CONTENT_RX.test(candidateName)
+    ) {
+      updates.name = candidateName;
+    }
+  }
+
+  if (fbNameField.value && !updates.fbName) {
+    const candidateFb = fbNameField.value
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/[（(]\s*[)）]/g, '')
+      .split(/[;,]/)[0]
+      .trim();
+    if (
+      !isPlaceholderExtractionVal(candidateFb) &&
+      !isInvalidDisplayName(candidateFb) &&
+      !/(?:facebook\.com|fb\.com|m\.me)\//i.test(candidateFb) &&
+      !CONSULTANT_CONTENT_RX.test(candidateFb)
+    ) {
+      updates.fbName = candidateFb;
+    }
+  }
+
+  for (const rawLine of segmentedText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
 
@@ -10167,7 +10420,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
         /^([A-ZÀ-Ỹ][^\n()]{3,45})\s*\((?:fb|facebook)[：:\s]*([^)\n]+)\)/i
       );
       if (parenM) {
-        const nm = parenM[1].trim();
+        const nm = stripRemarkParenNote(parenM[1].trim());
         const fbn = parenM[2].trim();
         if (!isPlaceholderExtractionVal(nm) && !isInvalidDisplayName(nm) && !CONSULTANT_CONTENT_RX.test(nm)) {
           updates.name = nm;
@@ -10188,12 +10441,12 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       .replace(/[\*_`【】\[\]]+/g, '')
       .trim();
 
-    if (!updates.name) {
+    if (!updates.name && !legalNameField.present) {
       const legalLineM = cleanLabeledLine.match(
         /^(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*(?::|\t+)\s*(.+)$/i
       );
       if (legalLineM) {
-        let candidateName = legalLineM[1].trim();
+        let candidateName = stripRemarkParenNote(legalLineM[1].trim());
         const inlineFbM = candidateName.match(/[（(]\s*(?:fb|facebook)[：:\s]*([^)）]+)[)）]/i);
         if (inlineFbM) {
           const inlineFb = inlineFbM[1].trim();
@@ -10202,7 +10455,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
           }
           candidateName = candidateName.replace(inlineFbM[0], '').trim();
         }
-        candidateName = candidateName.split(/[;,]/)[0].trim();
+        candidateName = stripRemarkParenNote(candidateName.split(/[;,]/)[0].trim());
         if (
           !isPlaceholderExtractionVal(candidateName) &&
           !isInvalidDisplayName(candidateName) &&
@@ -10214,13 +10467,13 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       }
     }
 
-    if (!updates.fbName) {
+    if (!updates.fbName && !fbNameField.present) {
       // Never match lines labeled Link / URL / リンク
       const labelPart = cleanLabeledLine.split(/[:\t]/)[0] || '';
       const isUrlLabelLine = /(?:link|url|リンク)/i.test(labelPart);
       if (!isUrlLabelLine) {
         const fbLineM = cleanLabeledLine.match(
-          /^(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)\s*(?::|\t+)\s*(.+)$/i
+          /^(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fb\s*アカウント名?|fb\s*名|facebook\s*アカウント名?|facebook\s*名|messenger名|アカウント名|fb|facebook)\s*(?::|\t+)\s*(.+)$/i
         );
         if (fbLineM) {
           const candidateFb = fbLineM[1]

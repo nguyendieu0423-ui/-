@@ -165,6 +165,7 @@ import {
   extractRirekishoCandidatePatchFromText,
   extractRirekishoTextFromLocalFile,
   extractRirekishoViaServer,
+  extractSegmentedKeyValueFields,
   findDuplicateCandidate,
   formatAnonymousJobCodeBadge,
   formatFriendlyAiError,
@@ -1080,7 +1081,9 @@ export default function App() {
   const [editChatSnippet, setEditChatSnippet] = useState('');
   const editChatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const editingModalBodyRef = useRef<HTMLDivElement | null>(null);
-  const dispatchEditingModalInputChangeEvents = () => {
+  const dispatchEditingModalInputChangeEvents = (
+    fieldValues?: Partial<Record<keyof Candidate, string>>
+  ) => {
     if (typeof window === 'undefined') return;
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -1090,7 +1093,26 @@ export default function App() {
           HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
         >('[data-cand-field]');
         controls.forEach((el) => {
-          if (el.value) {
+          const fieldKey = el.getAttribute('data-cand-field') as keyof Candidate | null;
+          const explicitVal =
+            fieldKey && fieldValues && typeof fieldValues[fieldKey] === 'string'
+              ? fieldValues[fieldKey]!
+              : '';
+          if (explicitVal && el.value !== explicitVal) {
+            const proto =
+              el instanceof HTMLTextAreaElement
+                ? HTMLTextAreaElement.prototype
+                : el instanceof HTMLSelectElement
+                  ? HTMLSelectElement.prototype
+                  : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            if (setter) {
+              setter.call(el, explicitVal);
+            } else {
+              el.value = explicitVal;
+            }
+          }
+          if (explicitVal || el.value) {
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
           }
@@ -8327,7 +8349,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         },
       };
     });
-    dispatchEditingModalInputChangeEvents();
+    dispatchEditingModalInputChangeEvents(updates as Partial<Record<keyof Candidate, string>>);
 
     const quickFieldLabels: Record<string, string> = {
       name: `氏名: ${updates.name || ''}`,
@@ -9190,6 +9212,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   };
 
   const countStructuredKeyValueLines = (raw: string): number => {
+    const segmentedCount = extractSegmentedKeyValueFields(raw).length;
+    if (segmentedCount > 0) return segmentedCount;
     let count = 0;
     for (const line of String(raw || '').split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -9423,6 +9447,42 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         memoLine: fallback.memoLine,
       };
 
+      const mergedPreviewData = mergeExtractedCandidateData(
+        editingPerson.data,
+        mergedExtract,
+        verbatimRaw,
+        { preferIncomingKeyFields: true }
+      );
+      const mergedAppliedSnapshot: Partial<Record<keyof Candidate, string>> = {
+        kintoneId: mergedPreviewData.kintoneId,
+        name: mergedPreviewData.name,
+        fbName: mergedPreviewData.fbName,
+        fbProfileUrl: mergedPreviewData.fbProfileUrl,
+        nationality: mergedPreviewData.nationality,
+        age: mergedPreviewData.age,
+        birthDate: mergedPreviewData.birthDate,
+        gender: mergedPreviewData.gender,
+        jlpt: mergedPreviewData.jlpt,
+        desiredIndustry: mergedPreviewData.desiredIndustry,
+        desiredArea: mergedPreviewData.desiredArea,
+        progressStatus: mergedPreviewData.progressStatus,
+        visaStatus: mergedPreviewData.visaStatus,
+        visaExpiry: mergedPreviewData.visaExpiry,
+        residenceCardNumber: mergedPreviewData.residenceCardNumber,
+        previousCompany: mergedPreviewData.previousCompany,
+        address: mergedPreviewData.address,
+        passedExam: mergedPreviewData.passedExam,
+        proposedCompany: mergedPreviewData.proposedCompany,
+        proposalDate: mergedPreviewData.proposalDate,
+        phone: mergedPreviewData.phone,
+        startDate: mergedPreviewData.startDate,
+        japanExperience: mergedPreviewData.japanExperience,
+        salaryExpectation: mergedPreviewData.salaryExpectation,
+        conversionGoal: mergedPreviewData.conversionGoal,
+        schoolName: mergedPreviewData.schoolName,
+        graduationDate: mergedPreviewData.graduationDate,
+        ptPartnerName: mergedPreviewData.ptPartnerName,
+      };
       setEditingPerson((prev) => {
         if (!prev) return prev;
         const nextData = mergeExtractedCandidateData(prev.data, mergedExtract, verbatimRaw, {
@@ -9439,7 +9499,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           data: nextData,
         };
       });
-      dispatchEditingModalInputChangeEvents();
+      dispatchEditingModalInputChangeEvents(mergedAppliedSnapshot);
 
       const successText =
         uiLang === 'jp'
