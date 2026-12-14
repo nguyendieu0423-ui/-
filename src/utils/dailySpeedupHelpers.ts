@@ -11,6 +11,8 @@ import {
   extractPreferredAreaFromChat,
   getEffectiveProposedCompany,
   hasCandidateKaigoFukushishi,
+  isPlaceholderExtractionVal,
+  parseChatIntoUpdates,
   parseFlexibleDateToTimestamp,
   textMentionsKaigoFukushishiLicense,
 } from './crmHelpers';
@@ -272,7 +274,7 @@ function normalizeFullWidthDigits(s: string): string {
 
 export interface CandidateReplyQuickParseResult {
   updates: Partial<Candidate>;
-  extractedFields: Array<'name' | 'birthDate' | 'phone' | 'desiredArea' | 'startDate'>;
+  extractedFields: Array<keyof Candidate | string>;
   cleanedMemo: string;
   cleanedNegotiationLog: string;
 }
@@ -286,7 +288,7 @@ export function parseCandidateReplyQuickPatch(
 ): CandidateReplyQuickParseResult {
   const normalizedInput = normalizeFullWidthDigits(String(rawText || '').trim());
   const updates: Partial<Candidate> = {};
-  const extractedFields: Array<'name' | 'birthDate' | 'phone' | 'desiredArea' | 'startDate'> = [];
+  const extractedFields: Array<keyof Candidate | string> = [];
 
   if (!normalizedInput) {
     return {
@@ -297,6 +299,57 @@ export function parseCandidateReplyQuickPatch(
     };
   }
 
+  // Run full Key-Value parser first so ALL structured "Nhãn: Giá trị" fields are populated
+  const kvParsed = parseChatIntoUpdates(normalizedInput, 'vi');
+  const kvCopyKeys: Array<keyof Candidate> = [
+    'kintoneId',
+    'fbName',
+    'fbProfileUrl',
+    'channel',
+    'ptPartnerName',
+    'schoolName',
+    'nationality',
+    'desiredIndustry',
+    'desiredArea',
+    'visaStatus',
+    'visaExpiry',
+    'residenceCardNumber',
+    'previousCompany',
+    'postalCode',
+    'address',
+    'passedExam',
+    'phone',
+    'email',
+    'birthDate',
+    'age',
+    'gender',
+    'startDate',
+    'graduationDate',
+    'japanExperience',
+    'salaryExpectation',
+    'conversionGoal',
+    'proposedCompany',
+    'proposalDate',
+    'mendanDate',
+    'interviewDate',
+  ];
+  for (const key of kvCopyKeys) {
+    const val = kvParsed[key];
+    if (typeof val === 'string' && val.trim() && !isPlaceholderExtractionVal(val)) {
+      (updates as Record<string, unknown>)[key] = val.trim();
+    }
+  }
+  if (kvParsed.jlpt && kvParsed.jlpt !== '要確認' && !isPlaceholderExtractionVal(kvParsed.jlpt)) {
+    updates.jlpt = kvParsed.jlpt;
+  }
+  if (
+    kvParsed.progressStatus &&
+    (kvParsed.progressStatus !== '新規相談' ||
+      /^(?:進捗(?:ステータス)?|trạng\s*thái(?:\s*tiến\s*độ)?)\s*[：:]/im.test(normalizedInput))
+  ) {
+    updates.progressStatus = kvParsed.progressStatus;
+  }
+
   const lines = normalizedInput
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -304,35 +357,41 @@ export function parseCandidateReplyQuickPatch(
 
   // 1. Full Name -> UPPERCASE UNACCENTED
   let rawNameCandidate = '';
+  const hasExplicitNameLabel = lines.some((l) =>
+    /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]/i.test(
+      l
+    )
+  );
   for (const line of lines) {
     const cleanLine = line.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+/, '').trim();
     const labelM = cleanLine.match(
-      /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名|本名|お名前|名前)\s*[：:]\s*(.+)$/i
+      /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]\s*(.+)$/i
     );
     if (labelM) {
       const val = labelM[1].split(/[;,\t]/)[0].trim();
-      if (val && !/https?:\/\//i.test(val) && !/\d{3,}/.test(val)) {
+      if (val && !isPlaceholderExtractionVal(val) && !/https?:\/\//i.test(val) && !/\d{3,}/.test(val)) {
         rawNameCandidate = val;
         break;
       }
     }
   }
 
-  if (!rawNameCandidate) {
+  if (!rawNameCandidate && !hasExplicitNameLabel) {
     const introM = normalizedInput.match(
       /(?:em|mình|tôi|cháu)\s*(?:tên\s*(?:là|đầy\s*đủ\s*là|thật\s*là)?|là)\s+([A-ZÀ-ỸĐ][a-zà-ỹđA-ZÀ-ỸĐ]+(?:\s+[A-ZÀ-ỸĐ][a-zà-ỹđA-ZÀ-ỸĐ]+){1,4})/
     );
-    if (introM) {
+    if (introM && !isPlaceholderExtractionVal(introM[1])) {
       rawNameCandidate = introM[1].trim();
     }
   }
 
-  if (!rawNameCandidate) {
+  if (!rawNameCandidate && !hasExplicitNameLabel && !kvParsed.name) {
     for (const line of lines) {
       const cleanLine = line.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s-]+/, '').trim();
       if (cleanLine.length < 5 || cleanLine.length > 48) continue;
       if (/[:：?!？！]/.test(cleanLine)) continue;
       if (NON_NAME_LINE_RX.test(cleanLine)) continue;
+      if (isPlaceholderExtractionVal(cleanLine)) continue;
       const words = cleanLine.split(/\s+/);
       if (
         words.length >= 2 &&
@@ -345,112 +404,115 @@ export function parseCandidateReplyQuickPatch(
     }
   }
 
-  if (rawNameCandidate) {
-    const upperName = toUppercaseUnaccentedName(rawNameCandidate);
+  const finalRawName = rawNameCandidate || (kvParsed.name && !isPlaceholderExtractionVal(kvParsed.name) ? kvParsed.name : '');
+  if (finalRawName) {
+    const upperName = toUppercaseUnaccentedName(finalRawName);
     if (upperName && upperName.length >= 3) {
       updates.name = upperName;
-      extractedFields.push('name');
     }
   }
 
   // 2. Birth Date (+ computed age)
-  let parsedBirthDate = '';
-  for (const line of lines) {
-    const birthLabelM = line.match(
-      /(?:ngày\s*sinh|sinh\s*ngày|năm\s*sinh|dob|生年月日|誕生日)\s*[：:]?\s*(\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}日?|\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{4})/i
+  if (!updates.birthDate) {
+    let parsedBirthDate = '';
+    const hasExplicitBirthLabel = lines.some((l) =>
+      /^(?:[-・*•\s]*)?(?:ngày\s*sinh|sinh\s*ngày|năm\s*sinh|dob|生年月日|誕生日)\s*[：:]/i.test(l)
     );
-    if (birthLabelM) {
-      parsedBirthDate = normalizeBirthDateFromTokens(birthLabelM[1]);
-      if (parsedBirthDate) break;
+    for (const line of lines) {
+      const birthLabelM = line.match(
+        /(?:ngày\s*sinh|sinh\s*ngày|năm\s*sinh|dob|生年月日|誕生日)\s*[：:]?\s*(\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}日?|\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{4})/i
+      );
+      if (birthLabelM) {
+        parsedBirthDate = normalizeBirthDateFromTokens(birthLabelM[1]);
+        if (parsedBirthDate) break;
+      }
     }
-  }
-  if (!parsedBirthDate) {
-    const dateMatches = normalizedInput.match(
-      /\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}日?|\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{4}/g
-    );
-    if (dateMatches) {
-      for (const tok of dateMatches) {
-        const candidateDate = normalizeBirthDateFromTokens(tok);
-        if (candidateDate) {
-          parsedBirthDate = candidateDate;
-          break;
+    if (!parsedBirthDate && !hasExplicitBirthLabel) {
+      const dateMatches = normalizedInput.match(
+        /\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}日?|\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{4}/g
+      );
+      if (dateMatches) {
+        for (const tok of dateMatches) {
+          const candidateDate = normalizeBirthDateFromTokens(tok);
+          if (candidateDate) {
+            parsedBirthDate = candidateDate;
+            break;
+          }
         }
       }
     }
-  }
-  if (parsedBirthDate) {
-    updates.birthDate = parsedBirthDate;
-    const computedAge = calcJapaneseAgeFromBirthDate(parsedBirthDate);
+    if (parsedBirthDate) {
+      updates.birthDate = parsedBirthDate;
+      const computedAge = calcJapaneseAgeFromBirthDate(parsedBirthDate);
+      if (computedAge) updates.age = computedAge;
+    }
+  } else if (!updates.age) {
+    const computedAge = calcJapaneseAgeFromBirthDate(updates.birthDate);
     if (computedAge) updates.age = computedAge;
-    extractedFields.push('birthDate');
   }
 
   // 3. Phone Number / LINE
-  const jpMobileM = normalizedInput.match(/(0[789]0)[-\s.\u30fc]?(\d{4})[-\s.\u30fc]?(\d{4})/);
-  const jpLandlineM = normalizedInput.match(/(0\d{1,3})[-\s](\d{2,4})[-\s](\d{4})/);
-  const vnPhoneM = normalizedInput.match(/(\+?84[-\s]?\d{8,10})/);
-  if (jpMobileM) {
-    updates.phone = `${jpMobileM[1]}-${jpMobileM[2]}-${jpMobileM[3]}`;
-    extractedFields.push('phone');
-  } else if (jpLandlineM) {
-    updates.phone = `${jpLandlineM[1]}-${jpLandlineM[2]}-${jpLandlineM[3]}`;
-    extractedFields.push('phone');
-  } else if (vnPhoneM) {
-    updates.phone = vnPhoneM[1].replace(/\s+/g, '');
-    extractedFields.push('phone');
-  } else {
-    const lineIdM = normalizedInput.match(/(?:line(?:\s*id)?)\s*[：:]\s*([A-Za-z0-9._-]{3,40})/i);
-    if (lineIdM) {
-      updates.phone = `LINE: ${lineIdM[1]}`;
-      extractedFields.push('phone');
+  const hasExplicitPhoneLabel = lines.some((l) =>
+    /^(?:[-・*•\s]*)?(?:電話番号(?:\s*[\/／]\s*line)?|連絡先|電話|tel|phone|sđt|sdt|số\s*điện\s*thoại|điện\s*thoại)\s*[：:]/i.test(
+      l
+    )
+  );
+  if (!updates.phone && !hasExplicitPhoneLabel) {
+    const jpMobileM = normalizedInput.match(/(0[789]0)[-\s.\u30fc]?(\d{4})[-\s.\u30fc]?(\d{4})/);
+    const jpLandlineM = normalizedInput.match(/(0\d{1,3})[-\s](\d{2,4})[-\s](\d{4})/);
+    const vnPhoneM = normalizedInput.match(/(\+?84[-\s]?\d{8,10})/);
+    if (jpMobileM) {
+      updates.phone = `${jpMobileM[1]}-${jpMobileM[2]}-${jpMobileM[3]}`;
+    } else if (jpLandlineM) {
+      updates.phone = `${jpLandlineM[1]}-${jpLandlineM[2]}-${jpLandlineM[3]}`;
+    } else if (vnPhoneM) {
+      updates.phone = vnPhoneM[1].replace(/\s+/g, '');
+    } else {
+      const lineIdM = normalizedInput.match(/(?:line(?:\s*id)?)\s*[：:]\s*([A-Za-z0-9._-]{3,40})/i);
+      if (lineIdM && !isPlaceholderExtractionVal(lineIdM[1])) {
+        updates.phone = `LINE: ${lineIdM[1]}`;
+      }
     }
   }
 
-  // 4. Desired Area
-  const areaFromPrefs = extractPreferredAreaFromChat(normalizedInput);
-  if (areaFromPrefs) {
-    updates.desiredArea = areaFromPrefs;
-    extractedFields.push('desiredArea');
-  } else {
-    for (const line of lines) {
-      const areaLabelM = line.match(
-        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:khu\s*vực(?:\s*mong\s*muốn)?|địa\s*điểm|tỉnh|nơi\s*làm\s*việc|希望エリア|希望勤務地|勤務地|エリア)\s*[：:]\s*(.+)$/i
-      );
-      if (areaLabelM) {
-        const val = areaLabelM[1].trim();
-        if (val) {
-          updates.desiredArea = val;
-          extractedFields.push('desiredArea');
-          break;
-        }
-      }
+  // 4. Desired Area (respect explicit placeholder label!)
+  const hasExplicitAreaLabel = lines.some((l) =>
+    /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:khu\s*vực(?:\s*mong\s*muốn)?|địa\s*điểm|tỉnh|nơi\s*làm\s*việc|希望勤務エリア|希望エリア|希望勤務地|勤務地|エリア)\s*[：:]/i.test(
+      l
+    )
+  );
+  if (!updates.desiredArea && !hasExplicitAreaLabel) {
+    const areaFromPrefs = extractPreferredAreaFromChat(normalizedInput);
+    if (areaFromPrefs) {
+      updates.desiredArea = areaFromPrefs;
     }
   }
 
   // 5. Start Date
-  let parsedStartDate = '';
-  for (const line of lines) {
-    const startLabelM = line.match(
-      /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:thời\s*gian\s*(?:vào\s*làm|đi\s*làm|nhận\s*việc|bắt\s*đầu)|thời\s*điểm\s*(?:vào\s*làm|nhận\s*việc)|ngày\s*(?:có\s*thể\s*)?(?:vào\s*làm|nhận\s*việc|đi\s*làm)|có\s*thể\s*(?:vào\s*làm|đi\s*làm)|dự\s*kiến\s*(?:vào\s*làm|đi\s*làm)|入社可能時期|入社時期|勤務開始時期|入社希望|勤務開始)\s*[：:]\s*(.+)$/i
-    );
-    if (startLabelM) {
-      const val = startLabelM[1].trim();
-      if (val) {
-        parsedStartDate = val;
-        break;
-      }
-    }
-  }
-
-  if (!parsedStartDate) {
+  const hasExplicitStartLabel = lines.some((l) =>
+    /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]*)?(?:thời\s*gian\s*(?:vào\s*làm|đi\s*làm|nhận\s*việc|bắt\s*đầu)|thời\s*điểm\s*(?:vào\s*làm|nhận\s*việc)|ngày\s*(?:có\s*thể\s*)?(?:vào\s*làm|nhận\s*việc|đi\s*làm)|có\s*thể\s*(?:vào\s*làm|đi\s*làm)|dự\s*kiến\s*(?:vào\s*làm|đi\s*làm)|入社可能時期|入社時期|勤務開始時期|入社希望|勤務開始)\s*[：:]/i.test(
+      l
+    )
+  );
+  if (!updates.startDate && !hasExplicitStartLabel) {
+    const startSearchText = lines
+      .filter(
+        (l) =>
+          !/^(?:[-・*•\s]*)?(?:在留期限|在留期間|生年月日|誕生日|提案した日|提案日|卒業予定|面談日時|企業面接日時|面接日時|電話番号|現住所|住所|氏名|fb|facebook|流入チャネル|希望分野|希望勤務エリア|合格済み試験|在留資格|在留カード|前職|kintone|ent)/i.test(
+            l
+          )
+      )
+      .join('\n');
+    let parsedStartDate = '';
     if (
+      startSearchText &&
       /(?:即日可能|即日|ngay\s*lập\s*tức|làm\s*ngay|đi\s*làm\s*ngay|đi\s*làm\s*luôn|vào\s*làm\s*ngay|càng\s*sớm\s*càng\s*tốt|có\s*thể\s*nhận\s*việc\s*ngay)/i.test(
-        normalizedInput
+        startSearchText
       )
     ) {
       parsedStartDate = '即日可能';
-    } else {
-      const futureMonthM = normalizedInput.match(
+    } else if (startSearchText) {
+      const futureMonthM = startSearchText.match(
         /(?:từ\s*|khoảng\s*|vào\s*|sau\s*tốt\s*nghiệp\s*)?(?:tháng\s*\d{1,2}(?:\s*[\/\-]\s*202[6-9])?|202[6-9]\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?(?:以降|頃|〜)?|\d{4}\s*[\/\-]\s*\d{1,2}\s*[\/\-]\s*\d{1,2})/i
       );
       if (futureMonthM) {
@@ -461,11 +523,41 @@ export function parseCandidateReplyQuickPatch(
         }
       }
     }
+    if (parsedStartDate) {
+      updates.startDate = parsedStartDate;
+    }
   }
 
-  if (parsedStartDate) {
-    updates.startDate = parsedStartDate;
-    extractedFields.push('startDate');
+  const orderedReportKeys: Array<keyof Candidate> = [
+    'name',
+    'fbName',
+    'fbProfileUrl',
+    'channel',
+    'nationality',
+    'birthDate',
+    'gender',
+    'jlpt',
+    'desiredIndustry',
+    'desiredArea',
+    'visaStatus',
+    'visaExpiry',
+    'residenceCardNumber',
+    'previousCompany',
+    'address',
+    'passedExam',
+    'phone',
+    'email',
+    'startDate',
+    'japanExperience',
+    'salaryExpectation',
+    'conversionGoal',
+    'kintoneId',
+  ];
+  for (const k of orderedReportKeys) {
+    const v = updates[k];
+    if (typeof v === 'string' && v.trim()) {
+      extractedFields.push(k);
+    }
   }
 
   // Strip "[Chưa có họ tên khai sinh...]" notes once legal name is available

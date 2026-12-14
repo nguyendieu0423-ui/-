@@ -9412,7 +9412,7 @@ const normalizeCandidateJlptValue = (rawVal?: string): string => {
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/[Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .trim();
-  if (!s || /^要確認$/i.test(s)) return '';
+  if (!s || isPlaceholderExtractionVal(s)) return '';
   if (/JFT/i.test(s)) return 'JFT';
   const nMatch = s.match(/(?:JLPT|NAT(?:-?TEST)?|日本語(?:能力試験)?|N[1-5]相当|N[1-5]程度)?\s*(N[1-5])\b/i) || s.match(/\b(N[1-5])(?:相当|程度|レベル|合格|以上)?/i);
   if (nMatch) return nMatch[1].toUpperCase();
@@ -9655,17 +9655,22 @@ const extractCandidateLinesOnly = (rawText: string): {
     }
 
     const isRawUrlLine = /^(?:https?|ftp):\/\//i.test(line);
-    const turnM = !isRawUrlLine ? line.match(/^([^\n:：]{2,40})[:：]\s*(.+)$/) : null;
+    const turnM = !isRawUrlLine ? line.match(/^([^\n:：]{1,58})[:：]\s*(.*)$/) : null;
     if (turnM) {
       const label = turnM[1].trim();
       const body = turnM[2].trim();
       const isFieldLabel =
-        /^(?:https?|ftp|mailto|họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|fb|facebook|nick\s*fb|thật|đầy\s*đủ)|nick\s*(?:fb|facebook)|fb\s*(?:name|account|link|url)|fbアカウント名?|facebook(?:\s*(?:アカウント|名|\/?\s*messenger(?:\s*リンク)?|リンク))?|messenger(?:\s*リンク)?|流入チャネル|チャネル|nguồn(?:\s*kênh)?|kênh|sđt|sdt|điện\s*thoại|số\s*điện\s*thoại|tel|phone|電話番号(?:\s*\/\s*line)?|line(?:\s*id)?|ライン|email|mail|visa|loại\s*visa|tư\s*cách\s*lưu\s*trú|hạn\s*(?:thẻ|visa)|trình\s*độ(?:\s*tiếng\s*nhật)?|jlpt|tiếng\s*nhật|日本語(?:レベル|能力|資格)?|khu\s*vực(?:\s*mong\s*muốn)?|tỉnh|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?|kinh\s*nghiệm|chứng\s*chỉ|bằng\s*cấp|kỳ\s*thi|lương|mục\s*tiêu|nhu\s*cầu|ghi\s*chú|ngày\s*sinh|tuổi|quốc\s*tịch|địa\s*chỉ|link(?:\s*fb|\s*facebook)?|địa\s*điểm|yêu\s*cầu|lương\s*cơ\s*bản|氏名(?:（本名）|\(本名\))?|名前|本名|お名前|カタカナ|フリガナ|国籍|生年月日|年齢|性別|住所|現住所|在留資格|在留期限|在留期間(?:\s*[\(（]満了日[\)）])?|在留カード番号|前職(?:企業名)?|希望.*|エリア|給料|給与|月給|時給|経験|資格(?:・試験|・免許)?|保有資格|合格.*|免許(?:・資格)?|備考|メモ|勤務.*|応募.*|連絡先|ptパートナー(?:名)?|紹介者)$/i.test(
+        /^(?:https?|ftp|mailto|kintone(?:\s*管理番号|\s*id)?|ent番号|エントリー(?:no|番号)|管理番号|họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|fb|facebook|nick\s*fb|thật|đầy\s*đủ)|nick\s*(?:fb|facebook)|fb\s*(?:name|account|link|url)|fbアカウント名?|facebook(?:\s*(?:アカウント|名|\/?\s*messenger(?:\s*(?:リンク|link|url))?|リンク|link|url))?|messenger(?:\s*(?:リンク|link|url))?|流入チャネル(?:\s*[（(][^）)]*[）)])?|チャネル|経路|nguồn(?:\s*kênh)?(?:\s*crm)?(?:\s*[（(][^）)]*[）)])?|kênh(?:\s*crm)?|sđt|sdt|điện\s*thoại|số\s*điện\s*thoại(?:\s*[\/／]\s*line)?|tel|phone|電話番号(?:\s*[\/／]\s*line)?|line(?:\s*id)?|ライン|email|mail|e-?mail|メール(?:アドレス)?|visa|loại\s*visa|tư\s*cách\s*lưu\s*trú(?:\s*[\/／]\s*hạn\s*visa)?|hạn\s*(?:thẻ|visa)|trình\s*độ(?:\s*tiếng\s*nhật)?|jlpt|tiếng\s*nhật|日本語(?:レベル|能力|資格|学校.*)?|khu\s*vực(?:\s*mong\s*muốn)?|tỉnh|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?|kinh\s*nghiệm.*|chứng\s*chỉ|bằng\s*cấp|kỳ\s*thi(?:\s*[\/／]\s*chứng\s*chỉ.*)?|lương.*|mục\s*tiêu|nhu\s*cầu.*|ghi\s*chú|ngày\s*sinh|tuổi(?:\s*[\/／]\s*ngày\s*sinh.*)?|giới\s*tính|quốc\s*tịch|địa\s*chỉ(?:\s*hiện\s*tại)?(?:\s*[（(][^）)]*[）)])?|link(?:\s*fb|\s*facebook|\s*messenger)?|địa\s*điểm|yêu\s*cầu|lương\s*cơ\s*bản|氏名(?:\s*[（(]本名[）)])?|名前|本名|お名前|カタカナ|フリガナ|国籍|生年月日|年齢(?:\s*[\/／]\s*生年月日.*)?|性別|住所|現住所(?:\s*[（(]住居地[）)])?|住居地|郵便番号|在留資格(?:\s*[\/／]\s*在留期限)?|在留期限|在留期間(?:\s*[（(]満了日[）)])?|在留カード番号(?:\s*[\/／]\s*前職企業名)?|前職(?:企業名)?|希望.*|エリア|給料|給与.*|月給|時給|経験|資格(?:・試験|・免許)?|保有資格|取得資格|合格.*|免許(?:・資格)?|備考|メモ|勤務.*|応募.*|連絡先|入社.*|卒業.*|提案.*|進捗.*|日本での職歴.*|転職.*|ptパートナー(?:名)?|窓口担当者|紹介者)$/i.test(
           label
         );
       if (isFieldLabel) {
         currentSpeaker = 'unknown';
-        candidateLines.push(line);
+        if (body && !isPlaceholderExtractionVal(body)) {
+          candidateLines.push(line);
+        }
+        continue;
+      }
+      if (!body) {
         continue;
       }
       const stats = speakerCounts.get(label) || { cand: 0, staff: 0 };
@@ -9770,11 +9775,10 @@ export const extractPreferredAreaFromChat = (chatText = ''): string => {
   return regions.join('・');
 };
 
-const isPlaceholderExtractionVal = (val: string): boolean => {
+export const isPlaceholderExtractionVal = (val: string): boolean => {
   const s = String(val || '').trim();
   if (!s) return true;
-  if (isInvalidDisplayName(s)) return true;
-  return /^(?:\(?\s*(?:chưa\s*(?:có|rõ|cập\s*nhật|biết)|không\s*có|trống)\b[^)]*\)?|未定|不明|未設定|未記入|未確認|なし|無|none|n\/a|-+|—+)$/i.test(
+  return /^(?:\(?\s*(?:chưa\s*(?:có|rõ|cập\s*nhật|biết|chọn|xác\s*nhận)|không\s*có|không\s*rõ|trống)(?=\s|$|[)）])[^)]*\)?|[-－—]+\s*(?:未設定|未確認|未選択|chưa\s*chọn)\s*[-－—]*|[（(]?\s*(?:要確認|未定|不明|未設定|未記入|未確認|該当なし|なし|無|空欄)\s*[)）]?|none|null|undefined|n\/a|-+|—+|ー+)$/i.test(
     s
   );
 };
@@ -10087,47 +10091,84 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     extractCandidateLinesOnly(text);
   const candText = candidateLines.join('\n');
 
-  // Helper to read explicit "Label: Value" or "Label\tValue" from full text
-  const extractLabeledValue = (labelRx: RegExp): string => {
+  // Helper to read explicit "Label: Value" or "Label\tValue" from full text (with presence flag)
+  const findLabeledField = (
+    labelRx: RegExp
+  ): { present: boolean; raw: string; value: string } => {
+    let sawEmpty = false;
+    let firstRaw = '';
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
-      if (!line) continue;
-      const m = line.match(/^(?:[-・*•\s]*)?([^\n:\t]{1,36}?)(?::|\t+)\s*(.+)$/);
+      if (!line || /^(?:https?|ftp):\/\//i.test(line)) continue;
+      const m = line.match(
+        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?([^\n:\t]{1,58}?)(?::|\t+)\s*(.*)$/
+      );
       if (!m) continue;
       const lbl = m[1].trim();
-      const val = m[2].trim();
-      if (labelRx.test(lbl) && val && !isPlaceholderExtractionVal(val)) {
-        return val;
+      const rawVal = m[2].trim();
+      if (labelRx.test(lbl)) {
+        if (!sawEmpty) {
+          sawEmpty = true;
+          firstRaw = rawVal;
+        }
+        if (rawVal && !isPlaceholderExtractionVal(rawVal)) {
+          return { present: true, raw: rawVal, value: rawVal };
+        }
       }
     }
-    return '';
+    return { present: sawEmpty, raw: firstRaw, value: '' };
   };
 
-  // 1. Facebook Profile / Messenger URL (with or without https://)
-  const fbUrlM = text.match(
-    /(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|l\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
+  const extractLabeledValue = (labelRx: RegExp): string => findLabeledField(labelRx).value;
+
+  // 1. Facebook Profile / Messenger URL (explicit label first, then URL match with or without https://)
+  const explicitFbUrlField = findLabeledField(
+    /^(?:facebook\s*\/?\s*messenger\s*(?:リンク|link|url)?|messenger\s*(?:リンク|link|url)?|fb\s*(?:リンク|link|url)|link\s*(?:fb|facebook|messenger)|facebook\s*url)$/i
   );
-  if (fbUrlM) {
-    updates.fbProfileUrl = normalizeSocialUrl(fbUrlM[0]);
+  if (explicitFbUrlField.value) {
+    const labeledUrlM = explicitFbUrlField.value.match(
+      /(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|l\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
+    );
+    if (labeledUrlM) {
+      updates.fbProfileUrl = normalizeSocialUrl(labeledUrlM[0]);
+    } else if (/^https?:\/\//i.test(explicitFbUrlField.value)) {
+      updates.fbProfileUrl = explicitFbUrlField.value;
+    }
+  }
+  if (!updates.fbProfileUrl && !explicitFbUrlField.present) {
+    const fbUrlM = text.match(
+      /(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|l\.)?(?:facebook\.com|fb\.com|m\.me|messenger\.com)\/[^\s<>"')\]}]+/i
+    );
+    if (fbUrlM) {
+      updates.fbProfileUrl = normalizeSocialUrl(fbUrlM[0]);
+    }
   }
 
   // 2. Legal Name vs Facebook Display Name — strict line-by-line label isolation
+  const legalNameField = findLabeledField(
+    /^(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)$/i
+  );
+  const fbNameField = findLabeledField(
+    /^(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)$/i
+  );
+
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
 
-    if (!updates.name && !updates.fbName) {
+    if (!updates.name && !updates.fbName && !legalNameField.present) {
       const parenM = line.match(
         /^([A-ZÀ-Ỹ][^\n()]{3,45})\s*\((?:fb|facebook)[：:\s]*([^)\n]+)\)/i
       );
       if (parenM) {
         const nm = parenM[1].trim();
         const fbn = parenM[2].trim();
-        if (!isPlaceholderExtractionVal(nm) && !CONSULTANT_CONTENT_RX.test(nm)) {
+        if (!isPlaceholderExtractionVal(nm) && !isInvalidDisplayName(nm) && !CONSULTANT_CONTENT_RX.test(nm)) {
           updates.name = nm;
         }
         if (
           !isPlaceholderExtractionVal(fbn) &&
+          !isInvalidDisplayName(fbn) &&
           !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(fbn) &&
           !CONSULTANT_CONTENT_RX.test(fbn)
         ) {
@@ -10138,14 +10179,14 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
 
     if (!updates.name) {
       const legalLineM = line.match(
-        /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:[（(]本名[）)])?|本名|お名前|名前)\s*(?::|\t+)\s*(.+)$/i
+        /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:khai\s*sinh|thật|đầy\s*đủ)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*(?::|\t+)\s*(.+)$/i
       );
       if (legalLineM) {
         let candidateName = legalLineM[1].trim();
         const inlineFbM = candidateName.match(/[（(]\s*(?:fb|facebook)[：:\s]*([^)）]+)[)）]/i);
         if (inlineFbM) {
           const inlineFb = inlineFbM[1].trim();
-          if (!updates.fbName && !isPlaceholderExtractionVal(inlineFb) && !/https?:\/\//i.test(inlineFb)) {
+          if (!updates.fbName && !isPlaceholderExtractionVal(inlineFb) && !isInvalidDisplayName(inlineFb) && !/https?:\/\//i.test(inlineFb)) {
             updates.fbName = inlineFb;
           }
           candidateName = candidateName.replace(inlineFbM[0], '').trim();
@@ -10153,6 +10194,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
         candidateName = candidateName.split(/[;,]/)[0].trim();
         if (
           !isPlaceholderExtractionVal(candidateName) &&
+          !isInvalidDisplayName(candidateName) &&
           !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(candidateName) &&
           !CONSULTANT_CONTENT_RX.test(candidateName)
         ) {
@@ -10167,7 +10209,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       const isUrlLabelLine = /(?:link|url|リンク)/i.test(labelPart);
       if (!isUrlLabelLine) {
         const fbLineM = line.match(
-          /^(?:[-・*•\s]*)?(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)\s*(?::|\t+)\s*(.+)$/i
+          /^(?:[-・*•\s]*)?(?:[①②③④⑤⑥⑦⑧⑨⑩\d]+[.)．\s]+)?(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fbアカウント名?|fb名|facebookアカウント名?|facebook名|messenger名|アカウント名|fb|facebook)\s*(?::|\t+)\s*(.+)$/i
         );
         if (fbLineM) {
           const candidateFb = fbLineM[1]
@@ -10177,6 +10219,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
             .trim();
           if (
             !isPlaceholderExtractionVal(candidateFb) &&
+            !isInvalidDisplayName(candidateFb) &&
             !/(?:facebook\.com|fb\.com|m\.me)\//i.test(candidateFb) &&
             !CONSULTANT_CONTENT_RX.test(candidateFb)
           ) {
@@ -10188,7 +10231,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   }
 
   // Check self-introduction patterns in candidate turns only: "em tên là ..." / "〇〇と申します"
-  if (!updates.name) {
+  if (!updates.name && !legalNameField.present) {
     const selfIntroM = candText.match(
       /(?:em|mình|tôi)\s*(?:tên\s*(?:là|thật\s*là)?|là)\s+([A-ZÀ-Ỹ][a-zà-ỹ]+(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ]+){1,4}|[A-Z]{2,}(?:\s+[A-Z]{2,}){1,4})/
     ) || candText.match(
@@ -10196,7 +10239,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     );
     if (selfIntroM) {
       const introName = selfIntroM[1].trim();
-      if (!/^(?:Em|Mình|Tôi|Bạn|Anh|Chị)\b/i.test(introName) && !isPlaceholderExtractionVal(introName)) {
+      if (!/^(?:Em|Mình|Tôi|Bạn|Anh|Chị)\b/i.test(introName) && !isPlaceholderExtractionVal(introName) && !isInvalidDisplayName(introName)) {
         updates.name = introName;
       }
     }
@@ -10205,20 +10248,24 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   // Fallback for FB Nickname ONLY (do NOT promote to legal name)
   if (
     !updates.fbName &&
+    !fbNameField.present &&
     detectedSpeakerFbName &&
     !/^(?:https?|ftp|mailto)$/i.test(detectedSpeakerFbName) &&
     !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(detectedSpeakerFbName) &&
-    !isPlaceholderExtractionVal(detectedSpeakerFbName)
+    !isPlaceholderExtractionVal(detectedSpeakerFbName) &&
+    !isInvalidDisplayName(detectedSpeakerFbName)
   ) {
     updates.fbName = detectedSpeakerFbName;
   } else if (
     !updates.fbName &&
+    !fbNameField.present &&
     !updates.name &&
     cleanedLines.length > 0 &&
     cleanedLines[0].length <= 40 &&
     !/[:：。?!？！]/.test(cleanedLines[0]) &&
     !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(cleanedLines[0]) &&
     !isPlaceholderExtractionVal(cleanedLines[0]) &&
+    !isInvalidDisplayName(cleanedLines[0]) &&
     !CONSULTANT_CONTENT_RX.test(cleanedLines[0]) &&
     !CANDIDATE_CONTENT_RX.test(cleanedLines[0]) &&
     !/^(?:em|anh|chị|bạn|chào|alo|hello|hi|xin chào)\b/i.test(cleanedLines[0])
@@ -10227,64 +10274,68 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   }
 
   // 2b. Nationality (explicit label / country keywords BEFORE Vietnamese heuristic!)
-  const explicitNatVal = extractLabeledValue(/^(?:quốc\s*tịch|国籍|nationality)$/i);
-  const explicitNatCleaned = explicitNatVal
-    ? normalizeCandidateNationality(explicitNatVal)
+  const explicitNatField = findLabeledField(/^(?:quốc\s*tịch|国籍|nationality)$/i);
+  const explicitNatCleaned = explicitNatField.value
+    ? normalizeCandidateNationality(explicitNatField.value)
     : '';
   if (explicitNatCleaned && explicitNatCleaned !== '国籍不明') {
     updates.nationality = explicitNatCleaned;
-  } else if (/indonesia|インドネシア/i.test(text)) {
-    updates.nationality = 'インドネシア';
-  } else if (/myanmar|ミャンマー|miến\s*điện/i.test(text)) {
-    updates.nationality = 'ミャンマー';
-  } else if (/nepal|ネパール/i.test(text)) {
-    updates.nationality = 'ネパール';
-  } else if (/philippines?|フィリピン/i.test(text)) {
-    updates.nationality = 'フィリピン';
-  } else if (/cambodia|カンボジア|campuchia/i.test(text)) {
-    updates.nationality = 'カンボジア';
-  } else if (/china|中国|trung\s*quốc/i.test(text)) {
-    updates.nationality = '中国';
-  } else if (/bangladesh|バングラデシュ/i.test(text)) {
-    updates.nationality = 'バングラデシュ';
-  } else if (/sri\s*lanka|スリランカ/i.test(text)) {
-    updates.nationality = 'スリランカ';
-  } else if (/taiwan|台湾|đài\s*loan/i.test(text)) {
-    updates.nationality = '台湾';
-  } else if (/korea|韓国|hàn\s*quốc/i.test(text)) {
-    updates.nationality = '韓国';
-  } else if (/mongol|モンゴル|mông\s*cổ/i.test(text)) {
-    updates.nationality = 'モンゴル';
-  } else if (/thailand|タイ人|thái\s*lan/i.test(text)) {
-    updates.nationality = 'タイ';
-  } else if (/uzbekistan|ウズベキスタン/i.test(text)) {
-    updates.nationality = 'ウズベキスタン';
-  } else if (/viet\s*nam|việt\s*nam|ベトナム/i.test(text)) {
-    updates.nationality = 'ベトナム';
-  } else {
-    const hasVietnameseSignal =
-      /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|\b(?:dhs|em|mình|tìm\s+việc|chuyển\s+việc|tốt\s+nghiệp|năm\s+sau|kinh\s+nghiệm|nguyen|duong|tran|pham|hoang)\b/i.test(
-        candText || text
-      );
-    if (hasVietnameseSignal) {
+  } else if (!explicitNatField.present) {
+    if (/indonesia|インドネシア/i.test(text)) {
+      updates.nationality = 'インドネシア';
+    } else if (/myanmar|ミャンマー|miến\s*điện/i.test(text)) {
+      updates.nationality = 'ミャンマー';
+    } else if (/nepal|ネパール/i.test(text)) {
+      updates.nationality = 'ネパール';
+    } else if (/philippines?|フィリピン/i.test(text)) {
+      updates.nationality = 'フィリピン';
+    } else if (/cambodia|カンボジア|campuchia/i.test(text)) {
+      updates.nationality = 'カンボジア';
+    } else if (/china|中国|trung\s*quốc/i.test(text)) {
+      updates.nationality = '中国';
+    } else if (/bangladesh|バングラデシュ/i.test(text)) {
+      updates.nationality = 'バングラデシュ';
+    } else if (/sri\s*lanka|スリランカ/i.test(text)) {
+      updates.nationality = 'スリランカ';
+    } else if (/taiwan|台湾|đài\s*loan/i.test(text)) {
+      updates.nationality = '台湾';
+    } else if (/korea|韓国|hàn\s*quốc/i.test(text)) {
+      updates.nationality = '韓国';
+    } else if (/mongol|モンゴル|mông\s*cổ/i.test(text)) {
+      updates.nationality = 'モンゴル';
+    } else if (/thailand|タイ人|thái\s*lan/i.test(text)) {
+      updates.nationality = 'タイ';
+    } else if (/uzbekistan|ウズベキスタン/i.test(text)) {
+      updates.nationality = 'ウズベキスタン';
+    } else if (/viet\s*nam|việt\s*nam|ベトナム/i.test(text)) {
       updates.nationality = 'ベトナム';
     } else {
-      const byName = suggestNationalityFromName(updates.name || updates.fbName || '');
-      if (byName && byName !== '国籍不明') {
-        updates.nationality = byName;
+      const hasVietnameseSignal =
+        /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|\b(?:dhs|em|mình|tìm\s+việc|chuyển\s+việc|tốt\s+nghiệp|năm\s+sau|kinh\s+nghiệm|nguyen|duong|tran|pham|hoang)\b/i.test(
+          candText || text
+        );
+      if (hasVietnameseSignal) {
+        updates.nationality = 'ベトナム';
+      } else {
+        const byName = suggestNationalityFromName(updates.name || updates.fbName || '');
+        if (byName && byName !== '国籍不明') {
+          updates.nationality = byName;
+        }
       }
     }
   }
 
   // Channel detection across personal / company / line / pt / school / other (preserve existing if no signal!)
-  const explicitChannelVal = extractLabeledValue(/^(?:流入チャネル|チャネル|経路|nguồn(?:\s*kênh)?|kênh)$/i);
+  const explicitChannelField = findLabeledField(
+    /^(?:流入チャネル(?:\s*[（(][^）)]*[）)])?|チャネル|経路|nguồn(?:\s*kênh)?(?:\s*crm)?(?:\s*[（(][^）)]*[）)])?|kênh(?:\s*crm)?)$/i
+  );
   const explicitPtName = extractLabeledValue(/^(?:ptパートナー(?:名)?|pt名|pt担当者|窓口担当者)$/i);
   if (explicitPtName) {
     updates.ptPartnerName = explicitPtName;
   }
-  const channelCheckStr = explicitChannelVal || '';
+  const channelCheckStr = explicitChannelField.value || '';
   if (channelCheckStr) {
-    if (/pt|パートナー|提携|giới\s*thiệu\s*pt/i.test(channelCheckStr)) {
+    if (/pt|パートナー|提携|giới\s*thiệu\s*pt|đối\s*tác/i.test(channelCheckStr)) {
       updates.channel = 'pt';
       const parenPt = channelCheckStr.match(/[（(]([^)）]+)[)）]/);
       if (parenPt && !updates.ptPartnerName) updates.ptPartnerName = parenPt[1].trim();
@@ -10292,15 +10343,17 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       updates.channel = 'company';
     } else if (/line|ライン/i.test(channelCheckStr)) {
       updates.channel = 'line';
-    } else if (/学校|school|専門|du\s*học\s*sinh/i.test(channelCheckStr)) {
+    } else if (/学校|school|専門|du\s*học\s*sinh|trường\s*tiếng/i.test(channelCheckStr)) {
       updates.channel = 'school';
     } else if (/個人|personal|cá\s*nhân/i.test(channelCheckStr)) {
       updates.channel = 'personal';
-    } else if (/other|その他|zalo|tiktok|直接紹介|知人紹介/i.test(channelCheckStr)) {
+    } else if (/other|その他|zalo|tiktok|直接紹介|知人紹介|khác/i.test(channelCheckStr)) {
       updates.channel = 'other';
+    } else if (/\bfb\b|facebook/i.test(channelCheckStr)) {
+      updates.channel = 'personal';
     }
   }
-  if (!updates.channel) {
+  if (!updates.channel && !explicitChannelField.present) {
     if (hasPtSignal({ name: updates.name, fbName: updates.fbName, memo: text }) || /pt提携|ptパートナー|pt経由|pt紹介/i.test(text)) {
       updates.channel = 'pt';
     } else if (/fanpage|page\s*công\s*ty|fb\s*công\s*ty|会社公式|fb会社/i.test(text)) {
@@ -10319,16 +10372,26 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     }
   }
 
+  const explicitKintoneVal = extractLabeledValue(
+    /^(?:kintone(?:\s*管理番号|\s*id)?|ent番号|エントリー(?:no|番号)|管理番号)$/i
+  );
+  if (explicitKintoneVal) {
+    const entM = explicitKintoneVal.match(/\b(ENT-\d{3,10})\b/i);
+    updates.kintoneId = entM ? entM[1].toUpperCase() : explicitKintoneVal;
+  }
   const kintoneExtracted = extractKintoneIdAndCleanName(updates.name || '', '', text);
   if (kintoneExtracted.kintoneId) {
     updates.kintoneId = kintoneExtracted.kintoneId;
     if (kintoneExtracted.cleanName) updates.name = kintoneExtracted.cleanName;
   }
-  updates.progressStatus = '新規相談';
+  const explicitProgressVal = extractLabeledValue(/^(?:進捗(?:ステータス)?|trạng\s*thái(?:\s*tiến\s*độ)?)$/i);
+  updates.progressStatus = explicitProgressVal || '新規相談';
 
   // 3. Language (JLPT / JFT / 初級) — check explicit label FIRST; NEVER treat job-post requirement as candidate level
-  const explicitJlptVal = extractLabeledValue(/^(?:日本語レベル|日本語資格(?:レベル)?|日本語能力|日本語|jlpt|trình\s*độ(?:\s*tiếng\s*nhật)?)$/i);
-  const explicitJlptNorm = normalizeCandidateJlptValue(explicitJlptVal);
+  const explicitJlptField = findLabeledField(
+    /^(?:日本語レベル|日本語資格(?:レベル)?|日本語能力|日本語|jlpt|trình\s*độ(?:\s*tiếng\s*nhật)?)$/i
+  );
+  const explicitJlptNorm = normalizeCandidateJlptValue(explicitJlptField.value);
   const upcomingExamM = candText.match(
     /(?:sắp\s*(?:tới)?|chuẩn\s*bị|đang\s*ôn|dự\s*định|tháng\s*\d{1,2}(?:\/\d{4})?)\s*(?:sẽ\s*)?thi\s*(?:jlpt\s*)?(N[1-5])/i
   );
@@ -10340,7 +10403,7 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
 
   if (explicitJlptNorm) {
     updates.jlpt = explicitJlptNorm;
-  } else {
+  } else if (!explicitJlptField.present) {
     const nonJobReqLines = candidateLines
       .filter((l) => {
         if (/^(?:日本語レベル|日本語資格|日本語能力|jlpt|trình\s*độ)/i.test(l)) return true;
@@ -10382,302 +10445,507 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
   }
 
   // 4. Phone / LINE & Email (support JP mobile, landline, +81/+84, unhyphenated 10-11 digits, AND LINE ID)
-  const explicitPhoneLineVal = extractLabeledValue(/^(?:電話番号(?:\s*\/\s*line)?|連絡先|電話|tel|phone|sđt|sdt|số\s*điện\s*thoại|điện\s*thoại)$/i);
-  const explicitLineOnlyVal = extractLabeledValue(/^(?:line(?:\s*id)?|ライン)$/i);
-  const phoneSource = /(?:0\d{1,3}[-\s]?\d{2,4}[-\s]?\d{4}|\+?8[14][-\s]?\d{8,11})/.test(candText)
-    ? candText
-    : text;
-  const jpMobileM = phoneSource.match(/(0[789]0[-\s]?\d{4}[-\s]?\d{4})/);
-  const jpGeneralM = phoneSource.match(/(0\d{1,3}[-\s]\d{2,4}[-\s]\d{4}|\b0\d{9,10}\b)/);
-  const intlPhoneM = phoneSource.match(/(\+?8[14][-\s]?\d{2,4}[-\s]?\d{3,4}[-\s]?\d{3,4})/);
-  const extractedPhoneNum = jpMobileM
-    ? jpMobileM[1].replace(/\s+/g, '-')
-    : jpGeneralM
-      ? jpGeneralM[1].replace(/\s+/g, '-')
-      : intlPhoneM
-        ? intlPhoneM[1].replace(/\s+/g, '')
-        : '';
-  const lineIdM = (candText + '\n' + text).match(/(?:line(?:\s*id)?|ライン)\s*:\s*(@?[A-Za-z0-9._-]{3,40})/i);
-  const extractedLineToken = explicitLineOnlyVal
-    ? (explicitLineOnlyVal.startsWith('LINE') ? explicitLineOnlyVal : `LINE: ${explicitLineOnlyVal}`)
-    : lineIdM && !/^(?:連絡|登録|済み|あり|ok|可)$/i.test(lineIdM[1])
-      ? `LINE: ${lineIdM[1]}`
-      : '';
-  if (explicitPhoneLineVal) {
-    updates.phone = explicitPhoneLineVal;
-  } else if (extractedPhoneNum && extractedLineToken) {
-    updates.phone = `${extractedPhoneNum} / ${extractedLineToken}`;
-  } else if (extractedPhoneNum) {
-    updates.phone = extractedPhoneNum;
-  } else if (extractedLineToken) {
-    updates.phone = extractedLineToken;
-  }
-
-  const emailSource = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(candText)
-    ? candText
-    : text;
-  const emailM = emailSource.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
-  if (emailM) updates.email = emailM[0];
-
-  // 5. Birth Date & Age
-  const birthYmdM = (candText + '\n' + text).match(
-    /(?:生年月日|ngày\s*sinh|sinh\s*ngày|dob)\s*[:\s]*(\d{4}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})/i
+  const explicitPhoneField = findLabeledField(
+    /^(?:電話番号(?:\s*[\/／]\s*line)?|連絡先|電話|tel|phone|sđt|sdt|số\s*điện\s*thoại(?:\s*[\/／]\s*line)?|điện\s*thoại)$/i
   );
-  if (birthYmdM) {
-    updates.birthDate = normalizeExtractedDateYmd(birthYmdM[1]);
+  const explicitLineOnlyVal = extractLabeledValue(/^(?:line(?:\s*id)?|ライン)$/i);
+  if (explicitPhoneField.value) {
+    updates.phone = explicitPhoneField.value;
+  } else if (!explicitPhoneField.present) {
+    const phoneSource = /(?:0\d{1,3}[-\s]?\d{2,4}[-\s]?\d{4}|\+?8[14][-\s]?\d{8,11})/.test(candText)
+      ? candText
+      : text;
+    const jpMobileM = phoneSource.match(/(0[789]0[-\s]?\d{4}[-\s]?\d{4})/);
+    const jpGeneralM = phoneSource.match(/(0\d{1,3}[-\s]\d{2,4}[-\s]\d{4}|\b0\d{9,10}\b)/);
+    const intlPhoneM = phoneSource.match(/(\+?8[14][-\s]?\d{2,4}[-\s]?\d{3,4}[-\s]?\d{3,4})/);
+    const extractedPhoneNum = jpMobileM
+      ? jpMobileM[1].replace(/\s+/g, '-')
+      : jpGeneralM
+        ? jpGeneralM[1].replace(/\s+/g, '-')
+        : intlPhoneM
+          ? intlPhoneM[1].replace(/\s+/g, '')
+          : '';
+    const lineIdM = (candText + '\n' + text).match(/(?:line(?:\s*id)?|ライン)\s*:\s*(@?[A-Za-z0-9._-]{3,40})/i);
+    const extractedLineToken = explicitLineOnlyVal
+      ? (explicitLineOnlyVal.startsWith('LINE') ? explicitLineOnlyVal : `LINE: ${explicitLineOnlyVal}`)
+      : lineIdM && !/^(?:連絡|登録|済み|あり|ok|可)$/i.test(lineIdM[1])
+        ? `LINE: ${lineIdM[1]}`
+        : '';
+    if (extractedPhoneNum && extractedLineToken) {
+      updates.phone = `${extractedPhoneNum} / ${extractedLineToken}`;
+    } else if (extractedPhoneNum) {
+      updates.phone = extractedPhoneNum;
+    } else if (extractedLineToken) {
+      updates.phone = extractedLineToken;
+    }
   }
-  const ageM = candText.match(/(\d{2})\s*(?:tuổi|歳)/i);
-  if (ageM) updates.age = ageM[1];
 
-  // 6. Visa Expiry (careful DD/MM/YYYY vs YYYY/MM/DD, dot dates & Zairyu Card 在留期間(満了日))
+  const explicitEmailField = findLabeledField(/^(?:メール(?:アドレス)?|email|e-?mail|mail)$/i);
+  if (explicitEmailField.value) {
+    const em = explicitEmailField.value.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+    if (em) updates.email = em[0];
+  } else if (!explicitEmailField.present) {
+    const emailSource = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(candText)
+      ? candText
+      : text;
+    const emailM = emailSource.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+    if (emailM) updates.email = emailM[0];
+  }
+
+  // 4b. Address & Postal Code
+  const explicitAddressField = findLabeledField(
+    /^(?:現住所(?:\s*[（(]住居地[）)])?|住居地|住所|địa\s*chỉ(?:\s*hiện\s*tại)?(?:\s*[（(][^）)]*[）)])?)$/i
+  );
+  if (explicitAddressField.value) {
+    const rawAddr = explicitAddressField.value;
+    const postM = rawAddr.match(/〒?\s*(\d{3}[-\u2010\u30fc]?\d{4})/);
+    if (postM) {
+      const digits = postM[1].replace(/\D/g, '');
+      updates.postalCode = `${digits.slice(0, 3)}-${digits.slice(3, 7)}`;
+    }
+    updates.address = rawAddr.replace(/^〒\s*\d{3}[-\u2010\u30fc]?\d{4}\s*/, '').trim() || rawAddr;
+  }
+
+  // 5. Birth Date, Age & Gender (explicit labels + combined label support)
+  const explicitCompoundDemoField = findLabeledField(
+    /^(?:年齢\s*[\/／]\s*生年月日\s*[\/／]\s*性別|tuổi\s*[\/／]\s*ngày\s*sinh\s*[\/／]\s*giới\s*tính)$/i
+  );
+  const explicitBirthField = findLabeledField(/^(?:生年月日|誕生日|ngày\s*sinh|sinh\s*ngày|dob)$/i);
+  const explicitAgeField = findLabeledField(/^(?:年齢|tuổi)$/i);
+  const explicitGenderField = findLabeledField(/^(?:性別|giới\s*tính)$/i);
+
+  const birthRawCandidate = explicitBirthField.value || explicitCompoundDemoField.value;
+  if (birthRawCandidate) {
+    const bdTokM = birthRawCandidate.match(
+      /(\d{4}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})/
+    );
+    const normBd = normalizeExtractedDateYmd(bdTokM ? bdTokM[1] : birthRawCandidate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(normBd)) {
+      updates.birthDate = normBd;
+    }
+  } else if (!explicitBirthField.present) {
+    const birthYmdM = (candText + '\n' + text).match(
+      /(?:生年月日|ngày\s*sinh|sinh\s*ngày|dob)\s*[:\s]*(\d{4}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})/i
+    );
+    if (birthYmdM) {
+      updates.birthDate = normalizeExtractedDateYmd(birthYmdM[1]);
+    }
+  }
+
+  if (explicitAgeField.value) {
+    const am = explicitAgeField.value.match(/(\d{2})/);
+    if (am) updates.age = am[1];
+  } else if (explicitCompoundDemoField.value) {
+    const am = explicitCompoundDemoField.value.match(/(?:^|\s)(\d{2})(?:\s*(?:歳|tuổi))?(?:\s|$)/);
+    if (am) updates.age = am[1];
+  } else if (!explicitAgeField.present) {
+    const ageM = candText.match(/(\d{2})\s*(?:tuổi|歳)/i);
+    if (ageM) updates.age = ageM[1];
+  }
+  if (!updates.age && updates.birthDate) {
+    const calcAge = calcJapaneseAgeFromBirthDate(updates.birthDate);
+    if (calcAge) updates.age = calcAge;
+  }
+
+  const genderRawCandidate = explicitGenderField.value || explicitCompoundDemoField.value;
+  if (genderRawCandidate) {
+    if (/女|female|\bnữ\b/i.test(genderRawCandidate)) updates.gender = '女';
+    else if (/男|male|\bnam\b/i.test(genderRawCandidate)) updates.gender = '男';
+  }
+
+  // 5b. Residence Card Number & Previous Company
+  const explicitCompoundCardField = findLabeledField(
+    /^(?:在留カード番号\s*[\/／]\s*前職企業名|số\s*thẻ\s*ngoại\s*kiều\s*[\/／]\s*công\s*ty\s*cũ)$/i
+  );
+  const explicitCardNoField = findLabeledField(/^(?:在留カード番号|số\s*thẻ\s*ngoại\s*kiều)$/i);
+  const explicitPrevCompField = findLabeledField(/^(?:前職企業名|前職|công\s*ty\s*cũ)$/i);
+  const cardNoCandidate = explicitCardNoField.value || explicitCompoundCardField.value;
+  if (cardNoCandidate) {
+    const cm = cardNoCandidate.match(/\b([A-Z]{2}\d{8}[A-Z]{2})\b/i);
+    if (cm) {
+      updates.residenceCardNumber = cm[1].toUpperCase();
+    } else if (explicitCardNoField.value) {
+      const cleanedCard = explicitCardNoField.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
+      if (cleanedCard.length >= 8) updates.residenceCardNumber = cleanedCard;
+    }
+  }
+  if (explicitPrevCompField.value) {
+    updates.previousCompany = explicitPrevCompField.value;
+  } else if (explicitCompoundCardField.value) {
+    const withoutCard = explicitCompoundCardField.value
+      .replace(/\b[A-Z]{2}\d{8}[A-Z]{2}\b/gi, '')
+      .replace(/^[\s\/／,]+|[\s\/／,]+$/g, '')
+      .trim();
+    if (withoutCard && !isPlaceholderExtractionVal(withoutCard)) {
+      updates.previousCompany = withoutCard;
+    }
+  }
+
+  // 6. Visa Expiry & Status (explicit labels first, including compound "在留資格 / 在留期限")
+  const explicitCompoundVisaField = findLabeledField(
+    /^(?:在留資格\s*[\/／]\s*在留期限|tư\s*cách\s*lưu\s*trú\s*[\/／]\s*hạn\s*visa)$/i
+  );
+  const explicitVisaExpField = findLabeledField(
+    /^(?:在留期限|在留期間(?:\s*[（(]満了日[）)])?|在留カード期限|ビザ期限|有効期限|hạn\s*(?:thẻ(?:\s*ngoại\s*kiều)?|visa))$/i
+  );
   const expPrefix =
     '(?:在留期限|在留期間(?:\\s*[\\(（]満了日[\\)）])?|在留カード期限|ビザ期限|有効期限|hạn\\s*(?:thẻ\\s*ngoại\\s*kiều|thẻ|visa|visa\\/thẻ|ngoại\\s*kiều)?|thẻ\\s*(?:ngoại\\s*kiều\\s*)?(?:hết\\s*hạn|đến)|hết\\s*hạn)(?:\\s*ngày)?';
-  const expReiwaM = (candText + '\n' + text).match(
-    new RegExp(`${expPrefix}[:\\s]*令和\\s*(元|\\d{1,2})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日?`, 'i')
-  );
-  const expYmdM =
-    candText.match(
-      new RegExp(`${expPrefix}[:\\s]*(\\d{4}[年\\/\\-.]\\d{1,2}[月\\/\\-.]\\d{1,2}日?)`, 'i')
-    ) ||
-    text.match(
-      new RegExp(`${expPrefix}[:\\s]*(\\d{4}[年\\/\\-.]\\d{1,2}[月\\/\\-.]\\d{1,2}日?)`, 'i')
+  const visaExpCandidate = explicitVisaExpField.value || explicitCompoundVisaField.value;
+  if (visaExpCandidate) {
+    const reiwaM = visaExpCandidate.match(/令和\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
+    const ymdM = visaExpCandidate.match(/(\d{4}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?)/);
+    const dmyM = visaExpCandidate.match(/(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})/);
+    if (reiwaM) {
+      const rYear = reiwaM[1] === '元' ? 1 : Number(reiwaM[1]);
+      updates.visaExpiry = `${2018 + rYear}-${reiwaM[2].padStart(2, '0')}-${reiwaM[3].padStart(2, '0')}`;
+    } else if (ymdM) {
+      updates.visaExpiry = normalizeExtractedDateYmd(ymdM[1]);
+    } else if (dmyM) {
+      updates.visaExpiry = normalizeExtractedDateYmd(dmyM[1]);
+    } else if (explicitVisaExpField.value) {
+      updates.visaExpiry = explicitVisaExpField.value;
+    }
+  } else if (!explicitVisaExpField.present) {
+    const expReiwaM = (candText + '\n' + text).match(
+      new RegExp(`${expPrefix}[:\\s]*令和\\s*(元|\\d{1,2})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日?`, 'i')
     );
-  const expDmyM =
-    candText.match(
-      new RegExp(`${expPrefix}[:\\s]*(\\d{1,2}[\\/\\-.]\\d{1,2}[\\/\\-.]\\d{4})`, 'i')
-    ) ||
-    text.match(
-      new RegExp(`${expPrefix}[:\\s]*(\\d{1,2}[\\/\\-.]\\d{1,2}[\\/\\-.]\\d{4})`, 'i')
-    );
-  if (expReiwaM) {
-    const rYear = expReiwaM[1] === '元' ? 1 : Number(expReiwaM[1]);
-    const gYear = 2018 + rYear;
-    updates.visaExpiry = `${gYear}-${expReiwaM[2].padStart(2, '0')}-${expReiwaM[3].padStart(2, '0')}`;
-  } else if (expYmdM) {
-    updates.visaExpiry = normalizeExtractedDateYmd(expYmdM[1]);
-  } else if (expDmyM) {
-    updates.visaExpiry = normalizeExtractedDateYmd(expDmyM[1]);
+    const expYmdM =
+      candText.match(
+        new RegExp(`${expPrefix}[:\\s]*(\\d{4}[年\\/\\-.]\\d{1,2}[月\\/\\-.]\\d{1,2}日?)`, 'i')
+      ) ||
+      text.match(
+        new RegExp(`${expPrefix}[:\\s]*(\\d{4}[年\\/\\-.]\\d{1,2}[月\\/\\-.]\\d{1,2}日?)`, 'i')
+      );
+    const expDmyM =
+      candText.match(
+        new RegExp(`${expPrefix}[:\\s]*(\\d{1,2}[\\/\\-.]\\d{1,2}[\\/\\-.]\\d{4})`, 'i')
+      ) ||
+      text.match(
+        new RegExp(`${expPrefix}[:\\s]*(\\d{1,2}[\\/\\-.]\\d{1,2}[\\/\\-.]\\d{4})`, 'i')
+      );
+    if (expReiwaM) {
+      const rYear = expReiwaM[1] === '元' ? 1 : Number(expReiwaM[1]);
+      const gYear = 2018 + rYear;
+      updates.visaExpiry = `${gYear}-${expReiwaM[2].padStart(2, '0')}-${expReiwaM[3].padStart(2, '0')}`;
+    } else if (expYmdM) {
+      updates.visaExpiry = normalizeExtractedDateYmd(expYmdM[1]);
+    } else if (expDmyM) {
+      updates.visaExpiry = normalizeExtractedDateYmd(expDmyM[1]);
+    }
   }
 
   // 7. Current Visa Status (explicit label first, then slang/keyword rules)
-  const explicitVisaVal = extractLabeledValue(/^(?:在留資格|ビザ(?:種類)?|visa|loại\s*visa|tư\s*cách\s*lưu\s*trú)$/i);
-  const visaCheckSource = explicitVisaVal || candText || text;
-  const isDhs = /\bdhs\b|du\s*học(?:\s*sinh)?|留学/i.test(visaCheckSource);
-  const hasGijinkokuSignal = /kỹ\s*sư|giáo\s*dục|nhân\s*văn|技人国|技術[・･\s]*人文|国際業務/i.test(
-    visaCheckSource
+  const explicitVisaField = findLabeledField(
+    /^(?:在留資格|ビザ(?:種類)?|visa|loại\s*visa|tư\s*cách\s*lưu\s*trú)$/i
   );
-  const hasKaigoVisaSignal = /在留資格\s*[:\s]*介護|ビザ\s*[:\s]*介護|介護\s*[（(]\s*介護福祉士\s*[)）]|visa\s*kaigo\s*fukushishi|介護ビザ|^介護(?:福祉士)?$/i.test(
-    visaCheckSource
-  );
-  if (explicitVisaVal) {
-    updates.visaStatus = normalizeCandidateVisaStatus(explicitVisaVal);
-  } else if (hasGijinkokuSignal) {
-    updates.visaStatus = '技術・人文知識・国際業務（技人国）';
-  } else if (hasKaigoVisaSignal) {
-    updates.visaStatus = '介護（介護福祉士）';
-  } else if (/特定活動|tokutei\s*katsudou/i.test(candText)) {
-    updates.visaStatus = '特定活動';
-  } else if (/thực\s*tập\s*sinh|\btts\b|技能実習/i.test(candText)) {
-    updates.visaStatus = '技能実習';
-  } else if (isDhs) {
-    updates.visaStatus = '留学';
-  } else if (/gia\s*đình|phụ\s*thuộc|家族滞在/i.test(candText)) {
-    updates.visaStatus = '家族滞在';
-  } else if (/định\s*trú|vĩnh\s*trú|定住者|永住者|配偶者/i.test(candText)) {
-    updates.visaStatus = '永住者・定住者・配偶者';
-  } else {
-    const remPeriodM = candText.match(
-      /(?:còn|tokutei\s*(?:còn)?|thời\s*hạn\s*(?:còn)?|残り)?\s*(\d+(?:[.,]\d+)?)\s*(?:n\b|năm|年)/i
+  const explicitVisaCandidate =
+    explicitVisaField.value ||
+    (explicitCompoundVisaField.value
+      ? explicitCompoundVisaField.value
+          .replace(/\d{4}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?/g, '')
+          .replace(/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4}/g, '')
+          .replace(/^[\s\/／,]+|[\s\/／,]+$/g, '')
+          .trim()
+      : '');
+  if (explicitVisaCandidate && !isPlaceholderExtractionVal(explicitVisaCandidate)) {
+    updates.visaStatus = normalizeCandidateVisaStatus(explicitVisaCandidate);
+  } else if (!explicitVisaField.present && !explicitCompoundVisaField.present) {
+    const visaCheckSource = candText || text;
+    const isDhsCheck = /\bdhs\b|du\s*học(?:\s*sinh)?|留学/i.test(visaCheckSource);
+    const hasGijinkokuSignal = /kỹ\s*sư|giáo\s*dục|nhân\s*văn|技人国|技術[・･\s]*人文|国際業務/i.test(
+      visaCheckSource
     );
-    const remYearsNum = remPeriodM ? Number(remPeriodM[1].replace(',', '.')) : 0;
+    const hasKaigoVisaSignal = /在留資格\s*[:\s]*介護|ビザ\s*[:\s]*介護|介護\s*[（(]\s*介護福祉士\s*[)）]|visa\s*kaigo\s*fukushishi|介護ビザ|^介護(?:福祉士)?$/i.test(
+      visaCheckSource
+    );
+    if (hasGijinkokuSignal) {
+      updates.visaStatus = '技術・人文知識・国際業務（技人国）';
+    } else if (hasKaigoVisaSignal) {
+      updates.visaStatus = '介護（介護福祉士）';
+    } else if (/特定活動|tokutei\s*katsudou/i.test(candText)) {
+      updates.visaStatus = '特定活動';
+    } else if (/thực\s*tập\s*sinh|\btts\b|技能実習/i.test(candText)) {
+      updates.visaStatus = '技能実習';
+    } else if (isDhsCheck) {
+      updates.visaStatus = '留学';
+    } else if (/gia\s*đình|phụ\s*thuộc|家族滞在/i.test(candText)) {
+      updates.visaStatus = '家族滞在';
+    } else if (/định\s*trú|vĩnh\s*trú|定住者|永住者|配偶者/i.test(candText)) {
+      updates.visaStatus = '永住者・定住者・配偶者';
+    } else {
+      const remPeriodM = candText.match(
+        /(?:còn|tokutei\s*(?:còn)?|thời\s*hạn\s*(?:còn)?|残り)?\s*(\d+(?:[.,]\d+)?)\s*(?:n\b|năm|年)/i
+      );
+      const remYearsNum = remPeriodM ? Number(remPeriodM[1].replace(',', '.')) : 0;
+      if (
+        remPeriodM &&
+        remYearsNum > 0 &&
+        remYearsNum <= 10 &&
+        /(?:tokutei|特定|còn|残り|visa|ビザ|\d+[.,]\d+\s*n\b)/i.test(candText) &&
+        !/技人国|技術[・･\s]*人文|国際業務|介護福祉士|在留資格\s*[:\s]*介護/i.test(candText)
+      ) {
+        const yrs = remPeriodM[1].replace(',', '.');
+        updates.visaStatus = `特定技能1号（残り約${yrs}年）`;
+      } else if (/tokutei|特定技能/i.test(candText)) {
+        updates.visaStatus = /特定技能\s*2\s*号|tokutei\s*2/i.test(candText)
+          ? '特定技能2号'
+          : '特定技能1号';
+      }
+    }
+  }
+  const isDhs = /\bdhs\b|du\s*học(?:\s*sinh)?|留学/i.test(
+    updates.visaStatus || (!explicitVisaField.present ? candText : '')
+  );
+
+  // 8. Desired Industry (preserve explicit Japanese category verbatim; classify Vietnamese / unlabelled chat)
+  const explicitIndustryField = findLabeledField(
+    /^(?:希望分野|希望職種|希望業種|職種|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?)$/i
+  );
+  if (explicitIndustryField.value) {
+    const val = explicitIndustryField.value;
+    const hasJapaneseChars = /[\u3040-\u30ff\u4e00-\u9faf]/.test(val);
+    if (hasJapaneseChars) {
+      // Preserve explicit Japanese industry verbatim (e.g. 物流・倉庫, 介護, 飲食料品製造業)
+      updates.desiredIndustry = val;
+    } else if (/kaigo|điều\s*dưỡng|hộ\s*lý/i.test(val)) {
+      updates.desiredIndustry = '介護';
+    } else if (/ngoại\s*thực|nhà\s*hàng|quán\s*ăn|ẩm\s*thực/i.test(val)) {
+      updates.desiredIndustry = '外食業';
+    } else if (/chế\s*biến\s*thực\s*phẩm|thực\s*phẩm/i.test(val)) {
+      updates.desiredIndustry = '飲食料品製造業';
+    } else if (/xây\s*dựng/i.test(val)) {
+      updates.desiredIndustry = '建設';
+    } else if (/cơ\s*khí|nhà\s*máy|xưởng/i.test(val)) {
+      updates.desiredIndustry = '素形材・産業機械・電気電子情報関連製造業';
+    } else if (/bảo\s*dưỡng\s*ô\s*tô/i.test(val)) {
+      updates.desiredIndustry = '自動車整備';
+    } else if (/tài\s*xế|lái\s*xe|vận\s*tải/i.test(val)) {
+      updates.desiredIndustry = '自動車運送業';
+    } else if (/khách\s*sạn|lưu\s*trú/i.test(val)) {
+      updates.desiredIndustry = '宿泊';
+    } else if (/nông\s*nghiệp/i.test(val)) {
+      updates.desiredIndustry = '農業';
+    } else if (/vệ\s*sinh\s*tòa\s*nhà|building\s*clean/i.test(val)) {
+      updates.desiredIndustry = 'ビルクリーニング';
+    } else if (/kỹ\s*sư|phiên\s*dịch/i.test(val)) {
+      updates.desiredIndustry = '技術・人文知識・国際業務（通訳・事務・管理等）';
+    } else {
+      updates.desiredIndustry = val;
+    }
+  } else if (!explicitIndustryField.present) {
+    if (/介護|特養|デイサービス|グループホーム|有料老人|shoninsha|初任者|viện de|viện có phí|kaigo|điều\s*dưỡng|hộ\s*lý/i.test(candText)) {
+      updates.desiredIndustry = '介護';
+    } else if (/外食|レストラン|居酒屋|キッチン|ngoại\s*thực|nhà\s*hàng|quán\s*ăn|ẩm\s*thực|phục\s*vụ\s*bàn|bếp/i.test(candText)) {
+      updates.desiredIndustry = '外食業';
+    } else if (/chế\s*biến\s*thực\s*phẩm|飲食料品|食品|bento|弁当|cơm\s*hộp|bánh\s*kẹo|thực\s*phẩm/i.test(candText)) {
+      updates.desiredIndustry = '飲食料品製造業';
+    } else if (/xây\s*dựng|建設|giàn\s*giáo|cốp\s*pha|sắt\s*thép\s*xây|nội\s*thất/i.test(candText)) {
+      updates.desiredIndustry = '建設';
+    } else if (/cơ\s*khí|gia\s*công\s*kim\s*loại|hàn|tiện|phay|cnc|素形材|産業機械|工場|製造|nhà\s*máy|xưởng|điện\s*tử|lắp\s*ráp/i.test(candText)) {
+      updates.desiredIndustry = '素形材・産業機械・電気電子情報関連製造業';
+    } else if (/bảo\s*dưỡng\s*ô\s*tô|sửa\s*chữa\s*ô\s*tô|自動車整備/i.test(candText)) {
+      updates.desiredIndustry = '自動車整備';
+    } else if (/(?:tài\s*xế|(?<!bằng\s*)lái\s*xe|vận\s*tải|ドライバー|トラック|運送|(?<!運転免許)運転)/i.test(candText)) {
+      updates.desiredIndustry = '自動車運送業';
+    } else if (/khách\s*sạn|lưu\s*trú|ホテル|宿泊|フロント|buồng\s*phòng/i.test(candText)) {
+      updates.desiredIndustry = '宿泊';
+    } else if (/nông\s*nghiệp|農業|trồng\s*trọt|chăn\s*nuôi/i.test(candText)) {
+      updates.desiredIndustry = '農業';
+    } else if (/vệ\s*sinh\s*tòa\s*nhà|building\s*clean|ビルクリーニング|清掃|dọn\s*dẹp/i.test(candText)) {
+      updates.desiredIndustry = 'ビルクリーニング';
+    } else if (/コンビニ|小売|bán\s*lẻ|siêu\s*thị/i.test(candText)) {
+      updates.desiredIndustry = 'コンビニ・小売（アルバイト）';
+    } else if (/技人国|技術[・･\s]*人文|国際業務|通訳|翻訳|事務|営業|kỹ\s*sư|phiên\s*dịch/i.test(candText)) {
+      updates.desiredIndustry = '技術・人文知識・国際業務（通訳・事務・管理等）';
+    }
+  }
+
+  // 9. Desired Areas (respect explicit label & 要確認; do NOT leak 現住所 into desiredArea)
+  const explicitAreaField = findLabeledField(
+    /^(?:希望勤務エリア|希望エリア|希望勤務地|希望地域|勤務地|エリア|khu\s*vực(?:\s*mong\s*muốn)?|tỉnh\s*mong\s*muốn)$/i
+  );
+  if (explicitAreaField.value) {
+    updates.desiredArea =
+      extractPreferredAreaFromChat(explicitAreaField.value) || explicitAreaField.value;
+  } else if (!explicitAreaField.present) {
+    const extractedArea =
+      extractPreferredAreaFromChat(candText) || extractPreferredAreaFromChat(text);
+    if (extractedArea) {
+      updates.desiredArea = extractedArea;
+    }
+  }
+
+  // 10. Certificates / Passed Exams & Experience (preserve explicit full text verbatim!)
+  const explicitExamField = findLabeledField(
+    /^(?:合格済み試験(?:・資格)?|合格試験|資格(?:・試験|・免許)?|保有資格|取得資格|免許(?:・資格)?|chứng\s*chỉ|bằng\s*cấp|kỳ\s*thi(?:\s*[\/／]\s*chứng\s*chỉ.*)?)$/i
+  );
+  if (explicitExamField.value) {
+    let val = explicitExamField.value;
     if (
-      remPeriodM &&
-      remYearsNum > 0 &&
-      remYearsNum <= 10 &&
-      /(?:tokutei|特定|còn|残り|visa|ビザ|\d+[.,]\d+\s*n\b)/i.test(candText) &&
-      !/技人国|技術[・･\s]*人文|国際業務|介護福祉士|在留資格\s*[:\s]*介護/i.test(candText)
+      (textMentionsKaigoFukushishiLicense(val) || updates.visaStatus === '介護（介護福祉士）') &&
+      !/介護福祉士/.test(val)
     ) {
-      const yrs = remPeriodM[1].replace(',', '.');
-      updates.visaStatus = `特定技能1号（残り約${yrs}年）`;
-    } else if (/tokutei|特定技能/i.test(candText)) {
-      updates.visaStatus = /特定技能\s*2\s*号|tokutei\s*2/i.test(candText)
-        ? '特定技能2号'
-        : '特定技能1号';
+      val = `${val}・介護福祉士`;
+    }
+    updates.passedExam = val;
+  } else if (!explicitExamField.present) {
+    const examList: string[] = [];
+    if (/shoninsha|初任者/i.test(candText) && !examList.some((x) => /初任者/.test(x))) examList.push('介護職員初任者研修修了');
+    if (/jitsumusha|実務者/i.test(candText) && !examList.some((x) => /実務者/.test(x))) examList.push('介護福祉士実務者研修修了');
+    if ((textMentionsKaigoFukushishiLicense(candText) || updates.visaStatus === '介護（介護福祉士）') && !examList.some((x) => /介護福祉士/.test(x))) {
+      examList.push('介護福祉士');
+    }
+    if (
+      /gino|技能評価試験|技能測定試験|特定技能[12]?号?(?:技能)?(?:評価|測定)?試験|chứng\s*chỉ\s*tokutei|đỗ\s*tay\s*nghề|senmon/i.test(
+        candText
+      ) && !examList.some((x) => /評価試験|測定試験|特定技能/.test(x))
+    ) {
+      examList.push('特定技能評価試験合格');
+    }
+    if (/bằng\s*lái|gplx|免許/i.test(candText) && !examList.some((x) => /免許/.test(x))) examList.push('運転免許');
+    if (updates.jlpt && /^N[1-5]$/.test(updates.jlpt) && !examList.some((x) => x.includes(updates.jlpt!))) {
+      examList.push(`JLPT ${updates.jlpt}`);
+    } else if (updates.jlpt === 'JFT' && !examList.some((x) => /JFT/i.test(x))) {
+      examList.push('JFT-Basic');
+    }
+    if (examList.length > 0) {
+      updates.passedExam = examList.join('・');
     }
   }
 
-  // 8. Desired Industry (explicit label first, then keywords + label fallback)
-  const explicitIndustryVal = extractLabeledValue(/^(?:希望分野|希望職種|希望業種|職種|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?)$/i);
-  const indCheckSource = explicitIndustryVal || candText;
-  if (/介護|特養|デイサービス|グループホーム|有料老人|shoninsha|初任者|viện de|viện có phí|kaigo|điều\s*dưỡng|hộ\s*lý/i.test(indCheckSource)) {
-    updates.desiredIndustry = '介護';
-  } else if (/外食|レストラン|居酒屋|キッチン|ngoại\s*thực|nhà\s*hàng|quán\s*ăn|ẩm\s*thực|phục\s*vụ\s*bàn|bếp/i.test(indCheckSource)) {
-    updates.desiredIndustry = '外食業';
-  } else if (/chế\s*biến\s*thực\s*phẩm|飲食料品|食品|bento|弁当|cơm\s*hộp|bánh\s*kẹo|thực\s*phẩm/i.test(indCheckSource)) {
-    updates.desiredIndustry = '飲食料品製造業';
-  } else if (/xây\s*dựng|建設|giàn\s*giáo|cốp\s*pha|sắt\s*thép\s*xây|nội\s*thất/i.test(indCheckSource)) {
-    updates.desiredIndustry = '建設';
-  } else if (/cơ\s*khí|gia\s*công\s*kim\s*loại|hàn|tiện|phay|cnc|素形材|産業機械|工場|製造|nhà\s*máy|xưởng|điện\s*tử|lắp\s*ráp/i.test(indCheckSource)) {
-    updates.desiredIndustry = '素形材・産業機械・電気電子情報関連製造業';
-  } else if (/bảo\s*dưỡng\s*ô\s*tô|sửa\s*chữa\s*ô\s*tô|自動車整備/i.test(indCheckSource)) {
-    updates.desiredIndustry = '自動車整備';
-  } else if (/(?:tài\s*xế|(?<!bằng\s*)lái\s*xe|vận\s*tải|ドライバー|トラック|運送|(?<!運転免許)運転)/i.test(indCheckSource)) {
-    updates.desiredIndustry = '自動車運送業';
-  } else if (/khách\s*sạn|lưu\s*trú|ホテル|宿泊|フロント|buồng\s*phòng/i.test(indCheckSource)) {
-    updates.desiredIndustry = '宿泊';
-  } else if (/nông\s*nghiệp|農業|trồng\s*trọt|chăn\s*nuôi/i.test(indCheckSource)) {
-    updates.desiredIndustry = '農業';
-  } else if (/vệ\s*sinh\s*tòa\s*nhà|building\s*clean|ビルクリーニング|清掃|dọn\s*dẹp/i.test(indCheckSource)) {
-    updates.desiredIndustry = 'ビルクリーニング';
-  } else if (/コンビニ|小売|bán\s*lẻ|siêu\s*thị/i.test(indCheckSource)) {
-    updates.desiredIndustry = 'コンビニ・小売（アルバイト）';
-  } else if (/技人国|技術[・･\s]*人文|国際業務|通訳|翻訳|事務|営業|kỹ\s*sư|phiên\s*dịch/i.test(indCheckSource)) {
-    updates.desiredIndustry = '技術・人文知識・国際業務（通訳・事務・管理等）';
-  } else if (explicitIndustryVal) {
-    updates.desiredIndustry = explicitIndustryVal;
-  }
-
-  // 9. Desired Areas (multi-prefecture + explicit label fallback)
-  const explicitAreaVal = extractLabeledValue(/^(?:希望勤務エリア|希望エリア|希望勤務地|希望地域|勤務地|エリア|khu\s*vực(?:\s*mong\s*muốn)?|tỉnh\s*mong\s*muốn)$/i);
-  const extractedArea =
-    (explicitAreaVal ? extractPreferredAreaFromChat(explicitAreaVal) : '') ||
-    extractPreferredAreaFromChat(candText) ||
-    extractPreferredAreaFromChat(text) ||
-    explicitAreaVal;
-  if (extractedArea) {
-    updates.desiredArea = extractedArea;
-  }
-
-  // 10. Certificates / Passed Exams & Experience
-  const explicitExamVal = extractLabeledValue(/^(?:合格済み試験(?:・資格)?|合格試験|資格(?:・試験|・免許)?|保有資格|取得資格|免許(?:・資格)?|chứng\s*chỉ|bằng\s*cấp|kỳ\s*thi)$/i);
-  const examList: string[] = [];
-  const examSource = explicitExamVal ? `${explicitExamVal}\n${candText}` : candText;
-  if (explicitExamVal) {
-    for (const part of explicitExamVal.split(/[\n,、・]+/).map((s) => s.trim()).filter(Boolean)) {
-      if (!examList.includes(part)) examList.push(part);
-    }
-  }
-  if (/shoninsha|初任者/i.test(examSource) && !examList.some((x) => /初任者/.test(x))) examList.push('介護職員初任者研修修了');
-  if (/jitsumusha|実務者/i.test(examSource) && !examList.some((x) => /実務者/.test(x))) examList.push('介護福祉士実務者研修修了');
-  if ((textMentionsKaigoFukushishiLicense(examSource) || updates.visaStatus === '介護（介護福祉士）') && !examList.some((x) => /介護福祉士/.test(x))) {
-    examList.push('介護福祉士');
-  }
-  if (
-    /gino|技能評価試験|技能測定試験|特定技能[12]?号?(?:技能)?(?:評価|測定)?試験|chứng\s*chỉ\s*tokutei|đỗ\s*tay\s*nghề|senmon/i.test(
-      candText
-    ) && !examList.some((x) => /評価試験|測定試験|特定技能/.test(x))
-  ) {
-    examList.push('特定技能評価試験合格');
-  }
-  if (/bằng\s*lái|gplx|免許/i.test(candText) && !examList.some((x) => /免許/.test(x))) examList.push('運転免許');
-  if (updates.jlpt && /^N[1-5]$/.test(updates.jlpt) && !examList.some((x) => x.includes(updates.jlpt!))) {
-    examList.push(`JLPT ${updates.jlpt}`);
-  } else if (updates.jlpt === 'JFT' && !examList.some((x) => /JFT/i.test(x))) {
-    examList.push('JFT-Basic');
-  }
-  if (examList.length > 0) {
-    updates.passedExam = examList.join('・');
-  }
-
-  const expParts: string[] = [];
-  if (/(?:chưa\s*(?:có\s*)?(?:kn|kinh\s*nghiệm)|chưa\s*từng\s*làm|mới\s*sang\s*chưa\s*làm|未経験)/i.test(candText)) {
-    expParts.push(uiLang === 'jp' ? '未経験' : 'Chưa có kinh nghiệm');
+  const explicitJapanExpVal = extractLabeledValue(
+    /^(?:日本での職歴(?:・経験(?:・資格詳細)?)?|職歴|経験詳細|kinh\s*nghiệm(?:\s*&\s*bằng\s*cấp.*)?)$/i
+  );
+  if (explicitJapanExpVal) {
+    updates.japanExperience = explicitJapanExpVal;
   } else {
-    const knMatch =
-      candText.match(/(?:kn|kinh\s*nghiệm|経験)\s*(\d+(?:[.,]\d+)?)\s*(?:n\b|năm|年)/i) ||
-      candText.match(/(\d+(?:[.,]\d+)?)\s*(?:năm|年)\s*(?:kn|kinh\s*nghiệm|経験)/i);
-    if (knMatch) {
-      const yrs = knMatch[1].replace(',', '.');
-      expParts.push(uiLang === 'jp' ? `実務経験${yrs}年` : `Kinh nghiệm ${yrs} năm`);
+    const expParts: string[] = [];
+    if (/(?:chưa\s*(?:có\s*)?(?:kn|kinh\s*nghiệm)|chưa\s*từng\s*làm|mới\s*sang\s*chưa\s*làm|未経験)/i.test(candText)) {
+      expParts.push(uiLang === 'jp' ? '未経験' : 'Chưa có kinh nghiệm');
+    } else {
+      const knMatch =
+        candText.match(/(?:kn|kinh\s*nghiệm|経験)\s*(\d+(?:[.,]\d+)?)\s*(?:n\b|năm|年)/i) ||
+        candText.match(/(\d+(?:[.,]\d+)?)\s*(?:năm|年)\s*(?:kn|kinh\s*nghiệm|経験)/i);
+      if (knMatch) {
+        const yrs = knMatch[1].replace(',', '.');
+        expParts.push(uiLang === 'jp' ? `実務経験${yrs}年` : `Kinh nghiệm ${yrs} năm`);
+      }
+    }
+    if (/kaigo năm cuối|năm cuối/i.test(candText)) {
+      expParts.push(uiLang === 'jp' ? '介護実習最終年' : 'Đang là Kaigo năm cuối');
+    }
+    const facilities: string[] = [];
+    if (/viện\s*de\b|デイサービス|デイ\b/i.test(candText)) facilities.push('デイサービス');
+    if (/viện\s*có\s*phí|有料老人ホーム|有料/i.test(candText)) facilities.push('有料老人ホーム');
+    if (/tokuyou|特別養護老人ホーム|特養/i.test(candText)) facilities.push('特別養護老人ホーム');
+    if (/group\s*home|グループホーム|GH\b/i.test(candText)) facilities.push('グループホーム');
+    if (/rouken|老健/i.test(candText)) facilities.push('老健');
+    if (facilities.length > 0) {
+      expParts.push(`施設経験：${facilities.join('・')}`);
+    }
+    if (upcomingExamNote) {
+      expParts.push(upcomingExamNote);
+    }
+    if (expParts.length > 0) {
+      updates.japanExperience = expParts.join('／');
     }
   }
-  if (/kaigo năm cuối|năm cuối/i.test(candText)) {
-    expParts.push(uiLang === 'jp' ? '介護実習最終年' : 'Đang là Kaigo năm cuối');
-  }
-  const facilities: string[] = [];
-  if (/viện\s*de\b|デイサービス|デイ\b/i.test(candText)) facilities.push('デイサービス');
-  if (/viện\s*có\s*phí|有料老人ホーム|有料/i.test(candText)) facilities.push('有料老人ホーム');
-  if (/tokuyou|特別養護老人ホーム|特養/i.test(candText)) facilities.push('特別養護老人ホーム');
-  if (/group\s*home|グループホーム|GH\b/i.test(candText)) facilities.push('グループホーム');
-  if (/rouken|老健/i.test(candText)) facilities.push('老健');
-  if (facilities.length > 0) {
-    expParts.push(`施設経験：${facilities.join('・')}`);
-  }
-  if (upcomingExamNote) {
-    expParts.push(upcomingExamNote);
-  }
-  if (expParts.length > 0) {
-    updates.japanExperience = expParts.join('／');
-  }
 
-  // 10b. Graduation date & Available startDate (current year = 2026)
+  // 10b. School Name, Graduation date & Available startDate (current year = 2026)
+  const explicitSchoolVal = extractLabeledValue(/^(?:日本語学校(?:・専門学校名)?|学校名|専門学校名|trường(?:\s*tiếng\s*nhật)?)$/i);
+  if (explicitSchoolVal) updates.schoolName = explicitSchoolVal;
+  const explicitGradVal = extractLabeledValue(/^(?:卒業予定|dự\s*kiến\s*tốt\s*nghiệp)$/i);
+  if (explicitGradVal) updates.graduationDate = explicitGradVal;
+  const explicitStartDateField = findLabeledField(
+    /^(?:入社可能時期|入社時期|勤務開始時期|入社希望|勤務開始|thời\s*điểm\s*nhận\s*việc|thời\s*gian\s*(?:vào\s*làm|đi\s*làm|nhận\s*việc))$/i
+  );
+
   const CURRENT_CRM_YEAR = 2026;
-  const gradNextYearM =
-    candText.match(
-      /(?:k[ìi]\s*)?tháng\s*(\d{1,2})\s*(?:[\/\-]\s*(20\d{2})|(?:năm\s*sau|sang\s*năm)|(năm\s*nay))?\s*(?:là\s*)?(?:tốt\s*nghiệp|ra\s*trường)/i
-    ) ||
-    candText.match(
-      /(?:tốt\s*nghiệp|ra\s*trường)\s*(?:vào\s*)?(?:k[ìi]\s*)?tháng\s*(\d{1,2})\s*(?:[\/\-]\s*(20\d{2})|(?:năm\s*sau|sang\s*năm)|(năm\s*nay))?/i
-    );
-  const gradJpM = candText.match(/(20\d{2})年(\d{1,2})月(?:卒業|卒予定)/);
-  if (gradNextYearM) {
-    const gMonth = Math.min(12, Math.max(1, Number(gradNextYearM[1])));
-    const explicitYr = gradNextYearM[2] ? Number(gradNextYearM[2]) : 0;
-    const isNextYr = /năm\s*sau|sang\s*năm/i.test(gradNextYearM[0]);
-    const isThisYr = /năm\s*nay/i.test(gradNextYearM[0]);
-    const gYear = explicitYr
-      ? explicitYr
-      : isNextYr
-      ? CURRENT_CRM_YEAR + 1
-      : isThisYr
-      ? CURRENT_CRM_YEAR
-      : gMonth <= 11
-      ? CURRENT_CRM_YEAR + 1
-      : CURRENT_CRM_YEAR;
-    updates.graduationDate = `${gYear}-${String(gMonth).padStart(2, '0')}`;
-    const startMonth = (gMonth % 12) + 1;
-    const startYear = gMonth === 12 ? gYear + 1 : gYear;
-    updates.startDate =
-      uiLang === 'jp'
-        ? `${startYear}年${startMonth}月以降（${gYear}年${gMonth}月卒業見込）`
-        : `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
-  } else if (gradJpM) {
-    const gYear = Number(gradJpM[1]);
-    const gMonth = Math.min(12, Math.max(1, Number(gradJpM[2])));
-    updates.graduationDate = `${gYear}-${String(gMonth).padStart(2, '0')}`;
-    const startMonth = (gMonth % 12) + 1;
-    const startYear = gMonth === 12 ? gYear + 1 : gYear;
-    updates.startDate =
-      uiLang === 'jp'
-        ? `${startYear}年${startMonth}月以降（${gYear}年${gMonth}月卒業見込）`
-        : `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
-  } else if (/即日|làm\s*ngay|đi\s*làm\s*luôn/i.test(candText)) {
-    updates.startDate = '即日可能';
+  if (explicitStartDateField.value) {
+    updates.startDate = explicitStartDateField.value;
+  } else if (!explicitStartDateField.present) {
+    const gradNextYearM =
+      candText.match(
+        /(?:k[ìi]\s*)?tháng\s*(\d{1,2})\s*(?:[\/\-]\s*(20\d{2})|(?:năm\s*sau|sang\s*năm)|(năm\s*nay))?\s*(?:là\s*)?(?:tốt\s*nghiệp|ra\s*trường)/i
+      ) ||
+      candText.match(
+        /(?:tốt\s*nghiệp|ra\s*trường)\s*(?:vào\s*)?(?:k[ìi]\s*)?tháng\s*(\d{1,2})\s*(?:[\/\-]\s*(20\d{2})|(?:năm\s*sau|sang\s*năm)|(năm\s*nay))?/i
+      );
+    const gradJpM = candText.match(/(20\d{2})年(\d{1,2})月(?:卒業|卒予定)/);
+    if (gradNextYearM) {
+      const gMonth = Math.min(12, Math.max(1, Number(gradNextYearM[1])));
+      const explicitYr = gradNextYearM[2] ? Number(gradNextYearM[2]) : 0;
+      const isNextYr = /năm\s*sau|sang\s*năm/i.test(gradNextYearM[0]);
+      const isThisYr = /năm\s*nay/i.test(gradNextYearM[0]);
+      const gYear = explicitYr
+        ? explicitYr
+        : isNextYr
+        ? CURRENT_CRM_YEAR + 1
+        : isThisYr
+        ? CURRENT_CRM_YEAR
+        : gMonth <= 11
+        ? CURRENT_CRM_YEAR + 1
+        : CURRENT_CRM_YEAR;
+      updates.graduationDate = updates.graduationDate || `${gYear}-${String(gMonth).padStart(2, '0')}`;
+      const startMonth = (gMonth % 12) + 1;
+      const startYear = gMonth === 12 ? gYear + 1 : gYear;
+      updates.startDate =
+        uiLang === 'jp'
+          ? `${startYear}年${startMonth}月以降（${gYear}年${gMonth}月卒業見込）`
+          : `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
+    } else if (gradJpM) {
+      const gYear = Number(gradJpM[1]);
+      const gMonth = Math.min(12, Math.max(1, Number(gradJpM[2])));
+      updates.graduationDate = updates.graduationDate || `${gYear}-${String(gMonth).padStart(2, '0')}`;
+      const startMonth = (gMonth % 12) + 1;
+      const startYear = gMonth === 12 ? gYear + 1 : gYear;
+      updates.startDate =
+        uiLang === 'jp'
+          ? `${startYear}年${startMonth}月以降（${gYear}年${gMonth}月卒業見込）`
+          : `${startYear}年${startMonth}月以降（sau tốt nghiệp tháng ${gMonth}/${gYear}）`;
+    } else if (/即日|làm\s*ngay|đi\s*làm\s*luôn/i.test(candText)) {
+      updates.startDate = '即日可能';
+    }
   }
 
   // 11. Salary expectation & housing / night-shift lines
-  const salaryLines = candidateLines.filter((l) =>
-    /(?:lương|thực\s*nhận|cơ\s*bản|trừ\s*nhà|tiền\s*nhà|ký\s*túc|ca\s*đêm|yakin|jikyu|時給|手取り|基本給|総支給|寮|夜勤|\d+\s*(?:man|vạn|yên|円|万円))/i.test(
-      l
-    )
+  const explicitSalaryVal = extractLabeledValue(/^(?:給与希望(?:・交渉ライン)?|希望給与|給料|lương\s*kỳ\s*vọng.*)$/i);
+  const nonStructuredCandidateLines = candidateLines.filter(
+    (l) => !/^[^\n:：]{1,50}[:：]\s*/.test(l)
   );
-  if (salaryLines.length > 0) {
-    updates.salaryExpectation = Array.from(new Set(salaryLines)).slice(0, 3).join(' | ');
+  if (explicitSalaryVal) {
+    updates.salaryExpectation = explicitSalaryVal;
+  } else {
+    const salaryLines = nonStructuredCandidateLines.filter((l) =>
+      /(?:lương|thực\s*nhận|cơ\s*bản|trừ\s*nhà|tiền\s*nhà|ký\s*túc|ca\s*đêm|yakin|jikyu|時給|手取り|基本給|総支給|寮|夜勤|\d+\s*(?:man|vạn|yên|円|万円))/i.test(
+        l
+      )
+    );
+    if (salaryLines.length > 0) {
+      updates.salaryExpectation = Array.from(new Set(salaryLines)).slice(0, 3).join(' | ');
+    }
   }
 
   // 12. Conversion Goal / Need
-  const goalLines = candidateLines.filter((l) =>
-    /(?:mục\s*tiêu|nhu\s*cầu|tìm\s*(?:công\s*ty|đơn|việc|baito)|chuyển\s*(?:đổi|visa|việc|công\s*ty|sang\s*tokutei)|nguyện\s*vọng|希望|転職)/i.test(
-      l
-    )
+  const explicitGoalVal = extractLabeledValue(
+    /^(?:転職・在留資格変更の目的(?:・希望条件)?|目的|nhu\s*cầu(?:\s*&\s*mục\s*tiêu.*)?)$/i
   );
-  if (goalLines.length > 0) {
-    updates.conversionGoal = Array.from(new Set(goalLines)).slice(0, 3).join(' | ');
-  } else if (isDhs) {
-    updates.conversionGoal =
-      uiLang === 'jp'
-        ? '留学生（特定技能への在留資格変更希望）'
-        : 'Du học sinh tìm đơn chuyển đổi sang visa Tokutei Ginou';
+  if (explicitGoalVal) {
+    updates.conversionGoal = explicitGoalVal;
+  } else {
+    const goalLines = nonStructuredCandidateLines.filter((l) =>
+      /(?:mục\s*tiêu|nhu\s*cầu|tìm\s*(?:công\s*ty|đơn|việc|baito)|chuyển\s*(?:đổi|visa|việc|công\s*ty|sang\s*tokutei)|nguyện\s*vọng|希望|転職)/i.test(
+        l
+      )
+    );
+    if (goalLines.length > 0) {
+      updates.conversionGoal = Array.from(new Set(goalLines)).slice(0, 3).join(' | ');
+    } else if (isDhs) {
+      updates.conversionGoal =
+        uiLang === 'jp'
+          ? '留学生（特定技能への在留資格変更希望）'
+          : 'Du học sinh tìm đơn chuyển đổi sang visa Tokutei Ginou';
+    }
   }
 
   // 13. Mendan / Interview (ignore hypothetical / question / example lines!)
@@ -10721,20 +10989,31 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     }
   }
 
-  if (/他社内定|他社決定|đậu\s*công\s*ty\s*khác/i.test(scheduledLines)) {
-    updates.progressStatus = '他社内定・支援終了';
-  } else if (
-    /内定(?:決定|が出|いただ|もら|獲得|承諾)/.test(scheduledLines) &&
-    !/内定.{0,4}(?:ない|無|まだ|未|目指|欲)/.test(scheduledLines)
-  ) {
-    updates.progressStatus = '内定';
-  } else if (/2次面接/.test(scheduledLines)) updates.progressStatus = '2次面接予定';
-  else if (/1次面接|面接予定|面接決ま/.test(scheduledLines)) updates.progressStatus = '1次面接予定';
-  else if (/面談した|面談済|面談終了/.test(scheduledLines)) updates.progressStatus = '面談済み';
-  else if (/面談調整|日程調整/.test(scheduledLines)) updates.progressStatus = '面談調整中';
+  if (!explicitProgressVal) {
+    if (/他社内定|他社決定|đậu\s*công\s*ty\s*khác/i.test(scheduledLines)) {
+      updates.progressStatus = '他社内定・支援終了';
+    } else if (
+      /内定(?:決定|が出|いただ|もら|獲得|承諾)/.test(scheduledLines) &&
+      !/内定.{0,4}(?:ない|無|まだ|未|目指|欲)/.test(scheduledLines)
+    ) {
+      updates.progressStatus = '内定';
+    } else if (/2次面接/.test(scheduledLines)) updates.progressStatus = '2次面接予定';
+    else if (/1次面接|面接予定|面接決ま/.test(scheduledLines)) updates.progressStatus = '1次面接予定';
+    else if (/面談した|面談済|面談終了/.test(scheduledLines)) updates.progressStatus = '面談済み';
+    else if (/面談調整|日程調整/.test(scheduledLines)) updates.progressStatus = '面談調整中';
+  }
 
-  const compM = text.match(/([^\s、。,\n]+(?:株式会社|有限会社|医療法人|社会福祉法人))/);
-  if (compM) updates.proposedCompany = compM[1];
+  const explicitProposedComp = extractLabeledValue(/^(?:提案先企業|công\s*ty\s*đang\s*đề\s*xuất)$/i);
+  const explicitPropDate = extractLabeledValue(/^(?:提案した日|提案日)$/i);
+  if (explicitPropDate) {
+    updates.proposalDate = normalizeExtractedDateYmd(explicitPropDate);
+  }
+  if (explicitProposedComp) {
+    updates.proposedCompany = explicitProposedComp;
+  } else if (!explicitPrevCompField.present) {
+    const compM = text.match(/([^\s、。,\n]+(?:株式会社|有限会社|医療法人|社会福祉法人))/);
+    if (compM) updates.proposedCompany = compM[1];
+  }
 
   // Preserve verbatim in negotiationLog, and build a concise <=4-5 bullet summary in memoLine
   // Strict language isolation: when uiLang === 'jp', ZERO Vietnamese words anywhere in generated labels!

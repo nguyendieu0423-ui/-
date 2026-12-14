@@ -185,6 +185,7 @@ import {
   isActualProposedRecord,
   isCandidateWaitingForEigyoFollowUp,
   isCleanProposedCompanyOption,
+  isPlaceholderExtractionVal,
   isStale7DayProposal,
   mergeDuplicateCandidatesByName,
   migrateCandidateRecord,
@@ -1078,6 +1079,23 @@ export default function App() {
   } | null>(null);
   const [editChatSnippet, setEditChatSnippet] = useState('');
   const editChatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editingModalBodyRef = useRef<HTMLDivElement | null>(null);
+  const dispatchEditingModalInputChangeEvents = () => {
+    if (typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      const container = editingModalBodyRef.current;
+      if (!container) return;
+      const controls = container.querySelectorAll<
+        HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+      >('[data-cand-field]');
+      controls.forEach((el) => {
+        if (el.value) {
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+    });
+  };
   const [isExtractingCandidateAi, setIsExtractingCandidateAi] = useState(false);
   const [isReadingResidenceCard, setIsReadingResidenceCard] = useState(false);
   const [currentImageBase64, setCurrentImageBase64] = useState<{
@@ -8206,22 +8224,45 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
     const labels: Record<string, string> = {
       name: uiLang === 'jp' ? '氏名(英大文字)' : 'Họ tên IN HOA',
+      fbName: uiLang === 'jp' ? 'FB名' : 'Tên FB',
+      fbProfileUrl: 'FB Link',
+      channel: uiLang === 'jp' ? '流入チャネル' : 'Nguồn kênh',
+      nationality: uiLang === 'jp' ? '国籍' : 'Quốc tịch',
       birthDate: uiLang === 'jp' ? '生年月日' : 'Ngày sinh',
-      phone: uiLang === 'jp' ? '電話番号' : 'SĐT',
+      gender: uiLang === 'jp' ? '性別' : 'Giới tính',
+      jlpt: uiLang === 'jp' ? '日本語' : 'Tiếng Nhật',
+      desiredIndustry: uiLang === 'jp' ? '希望分野' : 'Ngành',
       desiredArea: uiLang === 'jp' ? '希望エリア' : 'Khu vực',
+      visaStatus: uiLang === 'jp' ? '在留資格' : 'Visa',
+      visaExpiry: uiLang === 'jp' ? '在留期限' : 'Hạn visa',
+      residenceCardNumber: uiLang === 'jp' ? '在留カード番号' : 'Số thẻ NK',
+      previousCompany: uiLang === 'jp' ? '前職企業名' : 'Công ty cũ',
+      address: uiLang === 'jp' ? '現住所' : 'Địa chỉ',
+      passedExam: uiLang === 'jp' ? '合格資格' : 'Chứng chỉ',
+      phone: uiLang === 'jp' ? '電話番号' : 'SĐT',
+      email: 'Email',
       startDate: uiLang === 'jp' ? '入社可能時期' : 'Ngày vào làm',
+      japanExperience: uiLang === 'jp' ? '職歴' : 'Kinh nghiệm',
+      salaryExpectation: uiLang === 'jp' ? '給与希望' : 'Lương',
+      conversionGoal: uiLang === 'jp' ? '目的' : 'Mục tiêu',
+      kintoneId: 'Kintone ID',
     };
     showToast(
       uiLang === 'jp'
-        ? `✅ 自動反映完了: ${extractedFields.map((f) => labels[f]).join('・')}`
-        : `✅ Đã tự điền: ${extractedFields.map((f) => labels[f]).join(', ')}`
+        ? `✅ 自動反映完了: ${extractedFields.slice(0, 6).map((f) => labels[f] || f).join('・')}${extractedFields.length > 6 ? ' ほか' : ''}`
+        : `✅ Đã tự điền: ${extractedFields.slice(0, 6).map((f) => labels[f] || f).join(', ')}${extractedFields.length > 6 ? '...' : ''}`
     );
     return true;
   };
 
   const handleApplyQuickReplyToEditingPerson = (rawText: string) => {
     if (!editingPerson) return;
-    const trimmed = String(rawText || '').trim();
+    const directText = String(rawText || editChatTextareaRef.current?.value || '').trim();
+    const fallbackLog =
+      !directText
+        ? String(editingPerson.data.negotiationLog || editingPerson.data.memo || '').trim()
+        : '';
+    const trimmed = directText || fallbackLog;
     if (!trimmed) {
       showToast(
         uiLang === 'jp'
@@ -8237,48 +8278,92 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         type: 'warning',
         text:
           uiLang === 'jp'
-            ? '⚠️ 氏名・生年月日・電話番号・希望エリア・入社時期が見つかりませんでした。形式をご確認ください。'
-            : '⚠️ Không tìm thấy Họ tên / Ngày sinh / SĐT / Khu vực / Thời điểm vào làm trong đoạn văn bản.',
+            ? '⚠️ 抽出できる項目（氏名・FB名・URL・チャネル・希望分野・ビザ・電話・住所・生年月日・性別等）が見つかりませんでした。'
+            : '⚠️ Không tìm thấy thông tin hợp lệ trong đoạn văn bản.',
       });
       return;
     }
     const todayIso = getJstTodayYmd();
-    setEditingPerson({
-      ...editingPerson,
-      data: {
-        ...editingPerson.data,
-        ...updates,
-        memo: cleanedMemo,
-        negotiationLog: [
-          cleanedNegotiationLog,
-          `[${todayIso} 返信自動入力]\n${trimmed}`,
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        lastContactDate: todayIso,
-      },
+    const nextChannel = updates.channel || editingPerson.data.channel;
+    const nextPtName = String(
+      updates.ptPartnerName || editingPerson.data.ptPartnerName || ''
+    ).trim();
+    const isPtRoute = nextChannel === 'pt';
+    const nextIsSchool =
+      nextChannel === 'school'
+        ? true
+        : updates.channel
+          ? false
+          : editingPerson.isSchool;
+    const nextLog =
+      directText && !cleanedNegotiationLog.includes(directText)
+        ? [cleanedNegotiationLog, `[${todayIso} 返信自動入力]\n${directText}`]
+            .filter(Boolean)
+            .join('\n\n')
+        : cleanedNegotiationLog;
+
+    setEditingPerson((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        isSchool: nextIsSchool,
+        data: {
+          ...prev.data,
+          ...updates,
+          ...(isPtRoute
+            ? {
+                contactChannelType: 'pt_partner' as ContactChannelType,
+                ptPartnerName: nextPtName,
+                proxyContactName: prev.data.proxyContactName || nextPtName,
+              }
+            : updates.channel && prev.data.contactChannelType === 'pt_partner'
+              ? { contactChannelType: 'self' as ContactChannelType }
+              : {}),
+          memo: cleanedMemo,
+          negotiationLog: nextLog,
+          lastContactDate: todayIso,
+        },
+      };
     });
-    const fieldNames = extractedFields
-      .map((f) =>
-        f === 'name'
-          ? `氏名: ${updates.name}`
-          : f === 'birthDate'
-          ? `生年月日: ${updates.birthDate}`
-          : f === 'phone'
-          ? `電話: ${updates.phone}`
-          : f === 'desiredArea'
-          ? `エリア: ${updates.desiredArea}`
-          : `入社時期: ${updates.startDate}`
-      )
+    dispatchEditingModalInputChangeEvents();
+
+    const quickFieldLabels: Record<string, string> = {
+      name: `氏名: ${updates.name || ''}`,
+      fbName: `FB名: ${updates.fbName || ''}`,
+      fbProfileUrl: `URL: ${updates.fbProfileUrl || ''}`,
+      channel: `チャネル: ${updates.channel || ''}`,
+      nationality: `国籍: ${updates.nationality || ''}`,
+      birthDate: `生年月日: ${updates.birthDate || ''}`,
+      gender: `性別: ${updates.gender || ''}`,
+      jlpt: `日本語: ${updates.jlpt || ''}`,
+      desiredIndustry: `希望分野: ${updates.desiredIndustry || ''}`,
+      desiredArea: `エリア: ${updates.desiredArea || ''}`,
+      visaStatus: `在留資格: ${updates.visaStatus || ''}`,
+      visaExpiry: `在留期限: ${updates.visaExpiry || ''}`,
+      residenceCardNumber: `在留カード: ${updates.residenceCardNumber || ''}`,
+      previousCompany: `前職: ${updates.previousCompany || ''}`,
+      address: `現住所: ${updates.address || ''}`,
+      passedExam: `資格: ${updates.passedExam || ''}`,
+      phone: `電話: ${updates.phone || ''}`,
+      email: `Email: ${updates.email || ''}`,
+      startDate: `入社時期: ${updates.startDate || ''}`,
+      japanExperience: `職歴: ${updates.japanExperience || ''}`,
+      salaryExpectation: `給与: ${updates.salaryExpectation || ''}`,
+      conversionGoal: `目的: ${updates.conversionGoal || ''}`,
+      kintoneId: `ID: ${updates.kintoneId || ''}`,
+    };
+    const fieldSummary = extractedFields
+      .slice(0, 6)
+      .map((f) => quickFieldLabels[f] || f)
       .join(' / ');
     setCandidateExtractBanner({
       type: 'success',
-      text: `⚡ ${fieldNames}`,
+      text: `⚡ ${fieldSummary}${extractedFields.length > 6 ? ` (+${extractedFields.length - 6})` : ''}`,
     });
     showToast(
       uiLang === 'jp'
-        ? '✅ 返信テキストから自動入力しました（英字大文字変換＆未確認メモ削除済）'
-        : '✅ Đã tự điền từ tin nhắn (In hoa tên không dấu & xóa ghi chú tạm)'
+        ? '✅ 返信テキストから各項目へ自動入力しました'
+        : '✅ Đã tự điền đầy đủ các trường từ nội dung đã dán'
     );
   };
 
@@ -8928,17 +9013,26 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
   const mergeExtractedCandidateData = (
     base: Candidate,
     extracted: Partial<Candidate> & { memoLine?: string; fbUrl?: string },
-    rawSourceText?: string
+    rawSourceText?: string,
+    options?: { preferIncomingKeyFields?: boolean }
   ): Candidate => {
+    const preferIncoming = Boolean(options?.preferIncomingKeyFields);
+    const cleanStr = (v: unknown): string => {
+      const s = String(v || '').trim();
+      return s && !isPlaceholderExtractionVal(s) ? s : '';
+    };
     const mergedExp = extracted.japanExperience
       ? base.japanExperience && !base.japanExperience.includes(extracted.japanExperience)
         ? `${base.japanExperience} / ${extracted.japanExperience}`
         : extracted.japanExperience
       : base.japanExperience;
-    const mergedExam = extracted.passedExam
-      ? base.passedExam && !base.passedExam.includes(extracted.passedExam)
-        ? `${base.passedExam} / ${extracted.passedExam}`
-        : extracted.passedExam
+    const cleanIncomingExam = cleanStr(extracted.passedExam);
+    const mergedExam = cleanIncomingExam
+      ? preferIncoming
+        ? cleanIncomingExam
+        : base.passedExam && !base.passedExam.includes(cleanIncomingExam)
+          ? `${base.passedExam} / ${cleanIncomingExam}`
+          : cleanIncomingExam
       : base.passedExam;
     const todayIso = getJstTodayYmd();
     const rawTrimmed = String(rawSourceText || '').trim();
@@ -8963,15 +9057,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
     const incomingMemo = String(extracted.memoLine || rawArchive || incomingLog || '').trim();
 
+    const cleanIncomingName = cleanStr(extracted.name);
     const shouldReplaceName =
-      Boolean(extracted.name) &&
-      (!base.name ||
+      Boolean(cleanIncomingName) &&
+      (preferIncoming ||
+        !base.name ||
         base.name === 'NEW CANDIDATE' ||
         base.name === base.fbName ||
         base.name.startsWith('FB相談者'));
     const extractedJlpt = String(extracted.jlpt || '').trim();
     const resolvedJlpt =
-      extractedJlpt && extractedJlpt !== '要確認'
+      extractedJlpt && extractedJlpt !== '要確認' && !isPlaceholderExtractionVal(extractedJlpt)
         ? extractedJlpt
         : base.jlpt || extractedJlpt || '要確認';
     const normalizedExtractedNat = normalizeCandidateNationality(extracted.nationality);
@@ -8980,54 +9076,71 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         ? normalizedExtractedNat
         : '';
 
-    const cleanIncomingFb = !isInvalidDisplayName(extracted.fbName) ? extracted.fbName : '';
+    const cleanIncomingFb =
+      extracted.fbName && !isInvalidDisplayName(extracted.fbName) && !isPlaceholderExtractionVal(extracted.fbName)
+        ? extracted.fbName.trim()
+        : '';
     const cleanBaseFb = !isInvalidDisplayName(base.fbName) ? base.fbName : '';
     const resolvedChannel = extracted.channel || base.channel;
     const resolvedPtName = String(extracted.ptPartnerName || base.ptPartnerName || '').trim();
     const isPtRoute = resolvedChannel === 'pt' || Boolean(resolvedPtName);
+    const nextContactChannelType: ContactChannelType | undefined = isPtRoute
+      ? 'pt_partner'
+      : extracted.channel && base.contactChannelType === 'pt_partner'
+        ? 'self'
+        : base.contactChannelType;
+
+    const cleanIncomingVisa = cleanStr(extracted.visaStatus);
+    const resolvedVisa = cleanIncomingVisa
+      ? normalizeCandidateVisaStatus(cleanIncomingVisa)
+      : normalizeCandidateVisaStatus(base.visaStatus || '');
 
     return {
       ...base,
       channel: resolvedChannel,
       ptPartnerName: resolvedPtName || base.ptPartnerName,
-      ...(isPtRoute
+      ...(nextContactChannelType
         ? {
-            contactChannelType: 'pt_partner' as ContactChannelType,
-            proxyContactName: base.proxyContactName || resolvedPtName,
+            contactChannelType: nextContactChannelType,
+            proxyContactName: isPtRoute ? base.proxyContactName || resolvedPtName : base.proxyContactName,
           }
         : {}),
-      schoolName: extracted.schoolName || base.schoolName,
-      name: shouldReplaceName ? extracted.name! : base.name,
-      furigana: extracted.furigana || base.furigana,
+      kintoneId: cleanStr(extracted.kintoneId) || base.kintoneId,
+      schoolName: cleanStr(extracted.schoolName) || base.schoolName,
+      name: shouldReplaceName ? cleanIncomingName : base.name,
+      furigana: cleanStr(extracted.furigana) || base.furigana,
       fbName: cleanIncomingFb || cleanBaseFb,
-      fbProfileUrl: extracted.fbProfileUrl || extracted.fbUrl || base.fbProfileUrl,
+      fbProfileUrl: cleanStr(extracted.fbProfileUrl || extracted.fbUrl) || base.fbProfileUrl,
       nationality: resolvedExtractedNat || base.nationality,
-      gender: extracted.gender || base.gender,
-      birthDate: extracted.birthDate || base.birthDate,
-      age: extracted.age || base.age,
-      email: extracted.email || base.email,
-      postalCode: extracted.postalCode || base.postalCode,
-      address: extracted.address || base.address,
+      gender: cleanStr(extracted.gender) || base.gender,
+      birthDate: cleanStr(extracted.birthDate) || base.birthDate,
+      age: cleanStr(extracted.age) || base.age,
+      email: cleanStr(extracted.email) || base.email,
+      postalCode: cleanStr(extracted.postalCode) || base.postalCode,
+      address: cleanStr(extracted.address) || base.address,
+      residenceCardNumber: cleanStr(extracted.residenceCardNumber) || base.residenceCardNumber,
+      previousCompany: cleanStr(extracted.previousCompany) || base.previousCompany,
       jlpt: resolvedJlpt,
-      phone: extracted.phone || base.phone,
-      visaStatus: normalizeCandidateVisaStatus(extracted.visaStatus || base.visaStatus || ''),
-      visaExpiry: extracted.visaExpiry || base.visaExpiry,
-      desiredIndustry: extracted.desiredIndustry || base.desiredIndustry,
-      desiredArea: extracted.desiredArea || base.desiredArea,
+      phone: cleanStr(extracted.phone) || base.phone,
+      visaStatus: resolvedVisa,
+      visaExpiry: cleanStr(extracted.visaExpiry) || base.visaExpiry,
+      desiredIndustry: cleanStr(extracted.desiredIndustry) || base.desiredIndustry,
+      desiredArea: cleanStr(extracted.desiredArea) || base.desiredArea,
       passedExam: mergedExam,
       japanExperience: mergedExp,
-      conversionGoal: extracted.conversionGoal || base.conversionGoal,
-      salaryExpectation: extracted.salaryExpectation || base.salaryExpectation,
-      startDate: extracted.startDate || base.startDate,
-      graduationDate: extracted.graduationDate || base.graduationDate,
-      mendanDate: extracted.mendanDate || base.mendanDate,
+      conversionGoal: cleanStr(extracted.conversionGoal) || base.conversionGoal,
+      salaryExpectation: cleanStr(extracted.salaryExpectation) || base.salaryExpectation,
+      startDate: cleanStr(extracted.startDate) || base.startDate,
+      graduationDate: cleanStr(extracted.graduationDate) || base.graduationDate,
+      mendanDate: cleanStr(extracted.mendanDate) || base.mendanDate,
       mendanBookedDate:
         extracted.mendanDate && extracted.mendanDate !== (base.mendanDate || '').trim()
           ? todayIso
           : base.mendanBookedDate,
-      interviewDate: extracted.interviewDate || base.interviewDate,
-      progressStatus: extracted.progressStatus || base.progressStatus,
-      proposedCompany: extracted.proposedCompany || base.proposedCompany,
+      interviewDate: cleanStr(extracted.interviewDate) || base.interviewDate,
+      progressStatus: cleanStr(extracted.progressStatus) || base.progressStatus,
+      proposedCompany: cleanStr(extracted.proposedCompany) || base.proposedCompany,
+      proposalDate: cleanStr(extracted.proposalDate) || base.proposalDate,
       lastContactDate: extracted.lastContactDate || base.lastContactDate || todayIso,
       updatedAt: new Date().toISOString(),
       negotiationLog: incomingLog
@@ -9045,17 +9158,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
   const countParsedCandidateFields = (parsed: Partial<Candidate>) => {
     const keys: Array<keyof Candidate> = [
+      'kintoneId',
       'name',
       'fbName',
+      'fbProfileUrl',
+      'channel',
       'nationality',
       'jlpt',
       'desiredIndustry',
       'desiredArea',
       'visaStatus',
       'visaExpiry',
+      'residenceCardNumber',
+      'previousCompany',
+      'address',
       'phone',
       'email',
       'birthDate',
+      'gender',
       'passedExam',
       'japanExperience',
       'salaryExpectation',
@@ -9063,8 +9183,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     ];
     return keys.filter((k) => {
       const v = parsed[k];
-      return typeof v === 'string' && v.trim() !== '' && v.trim() !== '要確認';
+      return typeof v === 'string' && v.trim() !== '' && v.trim() !== '要確認' && !isPlaceholderExtractionVal(v);
     }).length;
+  };
+
+  const countStructuredKeyValueLines = (raw: string): number => {
+    let count = 0;
+    for (const line of String(raw || '').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || /^(?:https?|ftp):\/\//i.test(trimmed)) continue;
+      if (/^[^\n:：]{1,58}[：:]\s*\S+/.test(trimmed)) {
+        count += 1;
+      }
+    }
+    return count;
   };
 
   const runCandidateExtraction = async (options?: {
@@ -9128,13 +9260,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         : activeText
         ? parseChatIntoUpdates(activeText, uiLang)
         : {};
+      const structuredKvCount = activeText ? countStructuredKeyValueLines(activeText) : 0;
+      const localFieldCount = countParsedCandidateFields(preLocalParsed);
       const shouldUseLocalOnly =
         !activeImage &&
         Boolean(activeText) &&
         (rirekishoPatch.isStructuredRirekisho ||
           options?.skipAiIfLocalStructured ||
           activeText.includes('【シート:') ||
-          countParsedCandidateFields(preLocalParsed) >= 5);
+          (structuredKvCount >= 2 && localFieldCount >= 2) ||
+          localFieldCount >= 4);
 
       if (!shouldUseLocalOnly) {
         const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> =
@@ -9209,9 +9344,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       const verbatimRaw =
         combinedRawSource || aiExtracted?.negotiationLog || aiExtracted?.memo || '';
 
+      const pickClean = (...vals: Array<unknown>): string => {
+        for (const v of vals) {
+          const s = String(v || '').trim();
+          if (s && s !== '要確認' && !isPlaceholderExtractionVal(s)) {
+            return s;
+          }
+        }
+        return '';
+      };
+
       const aiJlpt =
-        aiExtracted?.jlpt && aiExtracted.jlpt !== '要確認' ? aiExtracted.jlpt : '';
-      const fbJlpt = fallback.jlpt && fallback.jlpt !== '要確認' ? fallback.jlpt : '';
+        aiExtracted?.jlpt && aiExtracted.jlpt !== '要確認' && !isPlaceholderExtractionVal(aiExtracted.jlpt)
+          ? aiExtracted.jlpt
+          : '';
+      const fbJlpt =
+        fallback.jlpt && fallback.jlpt !== '要確認' && !isPlaceholderExtractionVal(fallback.jlpt)
+          ? fallback.jlpt
+          : '';
       const aiNat =
         aiExtracted?.nationality && aiExtracted.nationality !== '国籍不明'
           ? aiExtracted.nationality
@@ -9220,66 +9370,74 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         fallback.nationality && fallback.nationality !== '国籍不明'
           ? fallback.nationality
           : '';
-      const resolvedChannel = (aiExtracted?.channel || fallback.channel || '') as ChannelType | '';
+      const resolvedChannel = (fallback.channel || aiExtracted?.channel || '') as ChannelType | '';
+      const resolvedVisaRaw = pickClean(fallback.visaStatus, aiExtracted?.visaStatus);
 
       const mergedExtract: Partial<Candidate> & { memoLine?: string; fbUrl?: string } = {
         ...fallback,
         ...(aiExtracted || {}),
         channel: resolvedChannel || undefined,
-        ptPartnerName: aiExtracted?.ptPartnerName || fallback.ptPartnerName || '',
-        schoolName: aiExtracted?.schoolName || fallback.schoolName || '',
-        name: aiExtracted?.name || fallback.name || '',
-        furigana: aiExtracted?.furigana || fallback.furigana || '',
-        fbName: aiExtracted?.fbName || fallback.fbName || '',
-        fbProfileUrl: aiExtracted?.fbProfileUrl || fallback.fbProfileUrl || '',
-        visaStatus: normalizeCandidateVisaStatus(aiExtracted?.visaStatus || fallback.visaStatus || ''),
-        visaExpiry: aiExtracted?.visaExpiry || fallback.visaExpiry || '',
-        jlpt: aiJlpt || fbJlpt || '要確認',
-        desiredIndustry: aiExtracted?.desiredIndustry || fallback.desiredIndustry || '',
-        desiredArea: aiExtracted?.desiredArea || fallback.desiredArea || '',
+        kintoneId: pickClean(fallback.kintoneId, aiExtracted?.kintoneId),
+        ptPartnerName: pickClean(fallback.ptPartnerName, aiExtracted?.ptPartnerName),
+        schoolName: pickClean(fallback.schoolName, aiExtracted?.schoolName),
+        name: pickClean(fallback.name, aiExtracted?.name),
+        furigana: pickClean(fallback.furigana, aiExtracted?.furigana),
+        fbName: pickClean(fallback.fbName, aiExtracted?.fbName),
+        fbProfileUrl: pickClean(fallback.fbProfileUrl, aiExtracted?.fbProfileUrl),
+        visaStatus: resolvedVisaRaw ? normalizeCandidateVisaStatus(resolvedVisaRaw) : '',
+        visaExpiry: pickClean(fallback.visaExpiry, aiExtracted?.visaExpiry),
+        jlpt: fbJlpt || aiJlpt || '要確認',
+        desiredIndustry: pickClean(fallback.desiredIndustry, aiExtracted?.desiredIndustry),
+        desiredArea: pickClean(fallback.desiredArea, aiExtracted?.desiredArea),
         passedExam: (() => {
-          const rawEx = String(aiExtracted?.passedExam || fallback.passedExam || '').trim();
-          const vNorm = normalizeCandidateVisaStatus(aiExtracted?.visaStatus || fallback.visaStatus || '');
+          const rawEx = pickClean(fallback.passedExam, aiExtracted?.passedExam);
+          const vNorm = resolvedVisaRaw ? normalizeCandidateVisaStatus(resolvedVisaRaw) : '';
           if ((vNorm === '介護（介護福祉士）' || textMentionsKaigoFukushishiLicense(rawEx)) && !/介護福祉士/.test(rawEx)) {
             return rawEx ? `介護福祉士・${rawEx}` : '介護福祉士';
           }
           return rawEx;
         })(),
-        japanExperience: aiExtracted?.japanExperience || fallback.japanExperience || '',
-        conversionGoal: aiExtracted?.conversionGoal || fallback.conversionGoal || '',
-        salaryExpectation: aiExtracted?.salaryExpectation || fallback.salaryExpectation || '',
-        startDate: aiExtracted?.startDate || fallback.startDate || '',
-        graduationDate: aiExtracted?.graduationDate || fallback.graduationDate || '',
-        phone: aiExtracted?.phone || fallback.phone || '',
-        email: aiExtracted?.email || fallback.email || '',
-        birthDate: aiExtracted?.birthDate || fallback.birthDate || '',
-        age: aiExtracted?.age || fallback.age || '',
-        postalCode: aiExtracted?.postalCode || fallback.postalCode || '',
-        address: aiExtracted?.address || fallback.address || '',
-        gender: aiExtracted?.gender || fallback.gender || '',
-        nationality: aiNat || fbNat || '',
-        proposedCompany: aiExtracted?.proposedCompany || fallback.proposedCompany || '',
-        mendanDate: aiExtracted?.mendanDate || fallback.mendanDate || '',
-        interviewDate: aiExtracted?.interviewDate || fallback.interviewDate || '',
-        progressStatus: aiExtracted?.progressStatus || fallback.progressStatus || '',
+        japanExperience: pickClean(fallback.japanExperience, aiExtracted?.japanExperience),
+        conversionGoal: pickClean(fallback.conversionGoal, aiExtracted?.conversionGoal),
+        salaryExpectation: pickClean(fallback.salaryExpectation, aiExtracted?.salaryExpectation),
+        startDate: pickClean(fallback.startDate, aiExtracted?.startDate),
+        graduationDate: pickClean(fallback.graduationDate, aiExtracted?.graduationDate),
+        phone: pickClean(fallback.phone, aiExtracted?.phone),
+        email: pickClean(fallback.email, aiExtracted?.email),
+        birthDate: pickClean(fallback.birthDate, aiExtracted?.birthDate),
+        age: pickClean(fallback.age, aiExtracted?.age),
+        postalCode: pickClean(fallback.postalCode, aiExtracted?.postalCode),
+        address: pickClean(fallback.address, aiExtracted?.address),
+        gender: pickClean(fallback.gender, aiExtracted?.gender),
+        residenceCardNumber: pickClean(fallback.residenceCardNumber, aiExtracted?.residenceCardNumber),
+        previousCompany: pickClean(fallback.previousCompany, aiExtracted?.previousCompany),
+        nationality: fbNat || aiNat || '',
+        proposedCompany: pickClean(fallback.proposedCompany, aiExtracted?.proposedCompany),
+        proposalDate: pickClean(fallback.proposalDate, aiExtracted?.proposalDate),
+        mendanDate: pickClean(fallback.mendanDate, aiExtracted?.mendanDate),
+        interviewDate: pickClean(fallback.interviewDate, aiExtracted?.interviewDate),
+        progressStatus: pickClean(fallback.progressStatus, aiExtracted?.progressStatus),
         negotiationLog: aiExtracted?.negotiationLog || fallback.negotiationLog || verbatimRaw,
         memoLine: fallback.memoLine,
       };
 
       setEditingPerson((prev) => {
         if (!prev) return prev;
-        const nextData = mergeExtractedCandidateData(prev.data, mergedExtract, verbatimRaw);
+        const nextData = mergeExtractedCandidateData(prev.data, mergedExtract, verbatimRaw, {
+          preferIncomingKeyFields: true,
+        });
         return {
           ...prev,
           isSchool:
             nextData.channel === 'school'
               ? true
-              : nextData.channel === 'pt'
+              : nextData.channel
                 ? false
                 : prev.isSchool,
           data: nextData,
         };
       });
+      dispatchEditingModalInputChangeEvents();
 
       const successText =
         uiLang === 'jp'
@@ -18911,6 +19069,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       {editingPerson && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
           <div
+            ref={editingModalBodyRef}
             className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-[#0F172A] shadow-2xl"
             onPaste={(e) => {
               const img = extractFirstImageFromClipboard(e.clipboardData);
@@ -19053,7 +19212,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   </label>
                   <button
                     type="button"
-                    onClick={() => handleApplyQuickReplyToEditingPerson(editChatSnippet)}
+                    onClick={() =>
+                      handleApplyQuickReplyToEditingPerson(
+                        editChatSnippet || editChatTextareaRef.current?.value || ''
+                      )
+                    }
                     className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
                     title={
                       uiLang === 'jp'
@@ -19152,6 +19315,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="kintoneId"
                   placeholder="ENT-001119"
                   value={editingPerson.data.kintoneId || ''}
                   onChange={(e) =>
@@ -19169,6 +19333,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="name"
                   placeholder={uiLang === 'jp' ? 'FB名のみの場合は空欄可' : 'Để trống nếu mới có tên FB'}
                   value={editingPerson.data.name || ''}
                   onChange={(e) =>
@@ -19186,6 +19351,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="fbName"
                   value={editingPerson.data.fbName || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19202,6 +19368,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="url"
+                  data-cand-field="fbProfileUrl"
                   placeholder="https://m.me/... / https://facebook.com/..."
                   value={editingPerson.data.fbProfileUrl || ''}
                   onChange={(e) =>
@@ -19492,6 +19659,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   return (
                     <div className="space-y-1.5">
                       <select
+                        data-cand-field="nationality"
                         value={selectVal}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -19553,6 +19721,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <div className="flex gap-1.5">
                   <input
                     type="text"
+                    data-cand-field="age"
                     placeholder={uiLang === 'jp' ? '年齢' : 'Tuổi'}
                     value={editingPerson.data.age || ''}
                     onChange={(e) =>
@@ -19565,6 +19734,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   />
                   <input
                     type="text"
+                    data-cand-field="birthDate"
                     placeholder="YYYY-MM-DD"
                     value={editingPerson.data.birthDate || ''}
                     onChange={(e) =>
@@ -19576,8 +19746,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
                   />
                   <select
+                    data-cand-field="gender"
                     aria-label={uiLang === 'jp' ? '性別' : 'Giới tính'}
-                    value={editingPerson.data.gender || ''}
+                    value={(() => {
+                      const g = String(editingPerson.data.gender || '').trim();
+                      if (/女|female|nữ/i.test(g)) return '女';
+                      if (/男|male|nam/i.test(g)) return '男';
+                      return '';
+                    })()}
                     onChange={(e) =>
                       setEditingPerson({
                         ...editingPerson,
@@ -19597,6 +19773,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   {uiLang === 'jp' ? '日本語レベル' : 'Trình độ tiếng Nhật'}
                 </label>
                 <select
+                  data-cand-field="jlpt"
                   value={editingPerson.data.jlpt || '要確認'}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19620,6 +19797,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="desiredIndustry"
                   value={editingPerson.data.desiredIndustry || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19636,6 +19814,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="desiredArea"
                   value={editingPerson.data.desiredArea || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19651,6 +19830,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   {uiLang === 'jp' ? '進捗ステータス' : 'Trạng thái tiến độ'}
                 </label>
                 <select
+                  data-cand-field="progressStatus"
                   value={editingPerson.data.progressStatus || '新規相談'}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19674,6 +19854,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <div className="flex gap-1.5">
                   <select
+                    data-cand-field="visaStatus"
                     aria-label={uiLang === 'jp' ? '在留資格' : 'Loại visa'}
                     value={editingPerson.data.visaStatus || ''}
                     onChange={(e) =>
@@ -19701,6 +19882,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   </select>
                   <input
                     type="text"
+                    data-cand-field="visaExpiry"
                     placeholder={uiLang === 'jp' ? '期限 YYYY-MM-DD' : 'Hạn YYYY-MM-DD'}
                     value={editingPerson.data.visaExpiry || ''}
                     onChange={(e) =>
@@ -19720,6 +19902,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <div className="flex gap-1.5">
                   <input
                     type="text"
+                    data-cand-field="residenceCardNumber"
                     maxLength={12}
                     placeholder="LJ13063303MA"
                     value={editingPerson.data.residenceCardNumber || ''}
@@ -19739,6 +19922,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   />
                   <input
                     type="text"
+                    data-cand-field="previousCompany"
                     placeholder={uiLang === 'jp' ? '前職企業名' : 'Công ty cũ'}
                     value={editingPerson.data.previousCompany || ''}
                     onChange={(e) =>
@@ -19757,6 +19941,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="address"
                   placeholder="東京都新宿区..."
                   value={editingPerson.data.address || ''}
                   onChange={(e) =>
@@ -19774,6 +19959,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="passedExam"
                   value={editingPerson.data.passedExam || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19790,6 +19976,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="proposedCompany"
                   value={editingPerson.data.proposedCompany || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19806,6 +19993,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="date"
+                  data-cand-field="proposalDate"
                   value={editingPerson.data.proposalDate || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19857,6 +20045,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="phone"
                   value={editingPerson.data.phone || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19873,6 +20062,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="startDate"
                   value={editingPerson.data.startDate || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -19894,6 +20084,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="japanExperience"
                   placeholder={
                     uiLang === 'jp'
                       ? '例：有料老人ホーム介護職3年経験、特定技能介護試験合格...'
@@ -19915,6 +20106,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </label>
                 <input
                   type="text"
+                  data-cand-field="salaryExpectation"
                   placeholder={
                     uiLang === 'jp'
                       ? '例：家賃3万円控除後 手取り16万円以上希望'
@@ -19940,6 +20132,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </label>
               <input
                 type="text"
+                data-cand-field="conversionGoal"
                 placeholder={
                   uiLang === 'jp'
                     ? '例：介護分野で特定技能への在留資格変更希望'
