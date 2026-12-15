@@ -1,6 +1,10 @@
 import type { Candidate, KyujinCompany, KyujinSlot } from '../types/crm';
 import type { SupplyDemandGapItem } from './reportAnalyticsHelpers';
-import { extractKyujinSalaryInfo, normalizeJapaneseNumberText } from './salaryParser';
+import {
+  computeKyujinTotalMonthlyIncome,
+  extractKyujinSalaryInfo,
+  normalizeJapaneseNumberText,
+} from './salaryParser';
 
 export type KyujinBenchmarkRank = 'S' | 'A' | 'B' | 'C';
 export type KyujinMetricStatus = 'pass' | 'warn' | 'fail';
@@ -92,44 +96,229 @@ function parseEstimatedNetYen(slot: KyujinSlot): number | null {
   return null;
 }
 
+const LEAVE_NOISE_PHRASE_RX =
+  /(?:産前産後休暇|産前[・／/]?産後休暇|育児休暇|育児休業|介護休暇|介護休業|慶弔休暇|特別休暇|リフレッシュ休暇|夏季休暇|年末年始休暇|年次有給休暇|有給休暇|シフトに基づく休日|シフト制による休日|シフトによる|勤務表による|会社カレンダーによる)/g;
+
+function stripHolidayLeaveNoise(raw = ''): string {
+  return normalizeJapaneseNumberText(String(raw || ''))
+    .replace(LEAVE_NOISE_PHRASE_RX, ' ')
+    .replace(/[・•●■◆、,\/／\s]+/g, ' ')
+    .trim();
+}
+
 function parseAnnualHolidaysCount(rawHolidays = '', extraText = ''): {
   annualDays: number | null;
   displayLabel: string;
 } {
-  const norm = normalizeJapaneseNumberText(`${rawHolidays} ${extraText}`.trim());
-  if (!norm || /^(?:要確認|未定|なし|-+)$/.test(rawHolidays.trim())) {
-    return { annualDays: null, displayLabel: rawHolidays.trim() || '要確認' };
+  const rawTrim = String(rawHolidays || '').trim();
+  const strippedRaw = stripHolidayLeaveNoise(rawTrim);
+  const strippedExtra = stripHolidayLeaveNoise(extraText);
+
+  if (!rawTrim && !strippedExtra) {
+    return { annualDays: null, displayLabel: '要確認' };
+  }
+  if (/^(?:要確認|未定|なし|-+)$/.test(rawTrim) && !strippedExtra) {
+    return { annualDays: null, displayLabel: rawTrim || '要確認' };
   }
 
-  const annualM = norm.match(/(?:年間休日|年休|年間)\s*(?:約|合計)?\s*(\d{2,3})\s*日/);
-  if (annualM) {
-    const d = Number(annualM[1]);
-    return { annualDays: d, displayLabel: `${d}日/年` };
+  // 1) Explicit 年間休日 / 年間休日日数 (40..200) in rawHolidays first, then extraText
+  for (const src of [normalizeJapaneseNumberText(rawTrim), strippedExtra]) {
+    if (!src) continue;
+    const annualM = src.match(/(?:年間休日日数|年間休日|年間公休)\s*[：:・|｜\s]*(?:約|合計|最低)?\s*(\d{2,3})\s*日/);
+    if (annualM) {
+      const d = Number(annualM[1]);
+      if (d >= 40 && d <= 200) {
+        return { annualDays: d, displayLabel: `${d}日/年` };
+      }
+    }
   }
-  const daysOnlyM = normalizeJapaneseNumberText(rawHolidays).match(/^(\d{2,3})\s*日/);
+
+  // 2) Bare "103日" / "105日以上" inside rawHolidays field
+  const normRaw = normalizeJapaneseNumberText(rawTrim);
+  const daysOnlyM = normRaw.match(/^(\d{2,3})\s*日/);
   if (daysOnlyM) {
     const d = Number(daysOnlyM[1]);
     if (d >= 40 && d <= 200) {
       return { annualDays: d, displayLabel: `${d}日/年` };
     }
   }
-  const monthM = norm.match(/月\s*(\d{1,2})(?:\s*[～\-]\s*(\d{1,2}))?\s*日/);
-  if (monthM) {
-    const mLow = Number(monthM[1]);
-    const mHigh = monthM[2] ? Number(monthM[2]) : mLow;
-    const avg = Math.round(((mLow + mHigh) / 2) * 12);
-    return { annualDays: avg, displayLabel: `${rawHolidays.trim() || `月${mLow}日`}（年約${avg}日）` };
+
+  // 3) Monthly off-days: "月8〜9日休み" / "月9日休" (strictly 4..15 days and must carry 休/公休/休み or be in holidays field)
+  for (const [src, isHolidaysField] of [
+    [strippedRaw, true],
+    [strippedExtra, false],
+  ] as const) {
+    if (!src) continue;
+    const monthRx = isHolidaysField
+      ? /月\s*(\d{1,2})(?:\s*[～\-〜・]\s*(\d{1,2}))?\s*日(?:\s*(?:休み?|公休|以上|程度))?/
+      : /月\s*(\d{1,2})(?:\s*[～\-〜・]\s*(\d{1,2}))?\s*日\s*(?:休み?|公休)/;
+    const monthM = src.match(monthRx);
+    if (monthM) {
+      const mLow = Number(monthM[1]);
+      const mHigh = monthM[2] ? Number(monthM[2]) : mLow;
+      if (mLow >= 4 && mLow <= 15 && mHigh >= mLow && mHigh <= 16) {
+        const avg = Math.round(((mLow + mHigh) / 2) * 12);
+        const labelBase =
+          strippedRaw || (mHigh > mLow ? `月${mLow}〜${mHigh}日休` : `月${mLow}日休`);
+        return { annualDays: avg, displayLabel: `${labelBase}（年約${avg}日）` };
+      }
+    }
   }
-  if (/完全週休2日|完全週休二日/.test(norm)) {
-    return { annualDays: 115, displayLabel: rawHolidays.trim() || '完全週休2日（年115日前後）' };
+
+  // 4) Weekly rest systems (完全週休2日制=115日, 週休2日制=105日)
+  const combinedClean = `${normRaw} ${strippedExtra}`.trim();
+  if (/完全週休2日|完全週休二日/.test(combinedClean)) {
+    return {
+      annualDays: 115,
+      displayLabel: strippedRaw || '完全週休2日制（年115日前後）',
+    };
   }
-  if (/週休2日|週休二日/.test(norm)) {
-    return { annualDays: 105, displayLabel: rawHolidays.trim() || '週休2日（年105日前後）' };
+  if (/週休2日|週休二日/.test(combinedClean)) {
+    return {
+      annualDays: 105,
+      displayLabel: strippedRaw || '週休2日制（年105日以上）',
+    };
   }
-  if (/週休1日|週1日休/.test(norm)) {
-    return { annualDays: 52, displayLabel: rawHolidays.trim() || '週休1日（年52日相当）' };
+  if (/週休1日|週1日休/.test(combinedClean)) {
+    return {
+      annualDays: 52,
+      displayLabel: strippedRaw || '週休1日（年52日相当）',
+    };
   }
-  return { annualDays: null, displayLabel: rawHolidays.trim() || '要確認' };
+
+  // If rawHolidays contained ONLY leave boilerplate like "・産前産後休暇・有給休暇・シフトに基づく休日"
+  if (rawTrim && !strippedRaw) {
+    return { annualDays: null, displayLabel: '年間休日数未記載（要確認）' };
+  }
+  return { annualDays: null, displayLabel: rawTrim || '要確認' };
+}
+
+const BENCHMARK_NAT_LIST: Array<{ canonical: string; rx: RegExp }> = [
+  { canonical: 'ベトナム', rx: /ベトナム|viet\s*nam|việt\s*nam|\bvn\b/i },
+  { canonical: 'ミャンマー', rx: /ミャンマー|myanmar|burma/i },
+  { canonical: 'インドネシア', rx: /インドネシア|indonesia/i },
+  { canonical: 'ネパール', rx: /ネパール|nepal/i },
+  { canonical: 'フィリピン', rx: /フィリピン|philippines?|filipino/i },
+  { canonical: 'カンボジア', rx: /カンボジア|cambodia|campuchia/i },
+  { canonical: '中国', rx: /中国|china|trung\s*quốc/i },
+  { canonical: 'バングラデシュ', rx: /バングラ(?:デシュ)?|bangladesh/i },
+  { canonical: 'スリランカ', rx: /スリランカ|sri\s*lanka/i },
+  { canonical: 'タイ', rx: /タイ人|タイ国籍|thailand|thái\s*lan/i },
+  { canonical: 'インド', rx: /インド人|インド国籍|\bindia\b|ấn\s*độ/i },
+  { canonical: 'モンゴル', rx: /モンゴル|mongolia|mông\s*cổ/i },
+  { canonical: 'ウズベキスタン', rx: /ウズベキスタン|uzbekistan/i },
+];
+
+export function detectKyujinNationalityRestriction(
+  comp: Partial<KyujinCompany>,
+  slot: Partial<KyujinSlot>
+): {
+  hasRestriction: boolean;
+  onlyNationalities: string[];
+  excludedNationalities: string[];
+  genericRestriction: boolean;
+  barrierTextJa: string;
+} {
+  const fullText = [
+    ...(slot.excludedNationalities || []),
+    ...(comp.excludedNationalities || []),
+    ...(slot.requiredConditions || []),
+    ...(comp.requiredConditions || []),
+    ...(slot.ngConditions || []),
+    ...(comp.ngConditions || []),
+    slot.jobDescription || '',
+    slot.experienceDetail || '',
+    slot.specialBenefits || '',
+    slot.targetVisa || '',
+    slot.experienceRequirement || '',
+    comp.companyName || '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const onlySet = new Set<string>();
+  const ngSet = new Set<string>(
+    [...(slot.excludedNationalities || []), ...(comp.excludedNationalities || [])]
+      .map((raw) => {
+        const s = String(raw || '').trim();
+        const found = BENCHMARK_NAT_LIST.find((n) => n.rx.test(s));
+        return found ? found.canonical : s.replace(/人$/, '');
+      })
+      .filter(Boolean)
+  );
+
+  // Detect positive exclusivity: e.g. ベトナム人のみ, ミャンマー限定, インドネシア限定, 対象国籍：〇〇のみ
+  for (const entry of BENCHMARK_NAT_LIST) {
+    const onlyRx = new RegExp(
+      `(?:${entry.rx.source})(?:人|国籍)?\\s*(?:のみ|限定|専用|だけ|に限定)`,
+      'i'
+    );
+    const taggedOnlyRx = new RegExp(
+      `(?:対象国籍|募集国籍|採用国籍|国籍)\\s*[：:|｜\\s]*(?:は)?\\s*[^\\n。()（）]{0,20}(?:${entry.rx.source})[^\\n。()（）]{0,16}(?:のみ|限定)`,
+      'i'
+    );
+    const viOnlyRx = new RegExp(
+      `(?:chỉ\\s*tuyển|chỉ\\s*nhận)\\s*(?:người\\s*)?(?:${entry.rx.source})`,
+      'i'
+    );
+    if (onlyRx.test(fullText) || taggedOnlyRx.test(fullText) || viOnlyRx.test(fullText)) {
+      onlySet.add(entry.canonical);
+    }
+
+    const ngRx = new RegExp(
+      `(?:${entry.rx.source})(?:人|国籍)?\\s*(?:NG|不可|採用不可|応募不可|対象外|受け入れ不可)`,
+      'i'
+    );
+    if (ngRx.test(fullText)) {
+      ngSet.add(entry.canonical);
+    }
+  }
+
+  // Also check tagged "対象国籍：ベトナム" without "不問/多国籍"
+  const taggedFieldM = fullText.match(
+    /(?:対象国籍|募集国籍|採用国籍)\s*[：:|｜]\s*([^\n。()（）]{2,40})/g
+  );
+  if (taggedFieldM) {
+    for (const seg of taggedFieldM) {
+      if (/不問|多国籍|問わず|全国籍|制限なし/.test(seg)) continue;
+      const matchedInSeg = BENCHMARK_NAT_LIST.filter((n) => n.rx.test(seg)).map((n) => n.canonical);
+      if (matchedInSeg.length >= 1 && matchedInSeg.length <= 2) {
+        matchedInSeg.forEach((n) => onlySet.add(n));
+      }
+    }
+  }
+
+  // Check if excludedNationalities implies a single-country whitelist or has explicit NG labels
+  const onlyNationalities = Array.from(onlySet);
+  // If user stored excludedNationalities without onlySet, keep them in excludedNationalities (exclude auto-filled extras when onlySet already captured the target)
+  const excludedNationalities = Array.from(ngSet).filter((n) => !onlySet.has(n));
+  const genericRestriction =
+    onlyNationalities.length === 0 &&
+    excludedNationalities.length === 0 &&
+    /(?:国籍限定|特定国籍(?:のみ|限定)|国籍制限あり)/.test(fullText) &&
+    !/国籍不問|国籍制限なし/.test(fullText);
+
+  const hasRestriction =
+    onlyNationalities.length > 0 || excludedNationalities.length > 0 || genericRestriction;
+
+  let barrierTextJa = '';
+  if (onlyNationalities.length > 0) {
+    const label = onlyNationalities.map((n) => `${n}人`).join('・');
+    barrierTextJa = `国籍制限あり（${label}のみ／他国籍不可により紹介母数が50〜75%減少）`;
+  } else if (excludedNationalities.length > 0) {
+    const label = excludedNationalities.join('・');
+    barrierTextJa = `国籍制限あり（${label}NG／他国籍不可により紹介母数が50〜75%減少）`;
+  } else if (genericRestriction) {
+    barrierTextJa = '国籍制限あり（特定国籍限定／他国籍不可により紹介母数が50〜75%減少）';
+  }
+
+  return {
+    hasRestriction,
+    onlyNationalities,
+    excludedNationalities,
+    genericRestriction,
+    barrierTextJa,
+  };
 }
 
 export function evaluateKyujinMarketBenchmark(
@@ -146,15 +335,12 @@ export function evaluateKyujinMarketBenchmark(
   slot: KyujinSlot
 ): KyujinSlotBenchmarkResult {
   const empType = String(slot.employmentType || comp.employmentType || '').trim();
-  const isHourlyBaito =
+  const isPureBaito =
     /アルバイト|パート|baito/i.test(empType) &&
-    !/月給|正社員|特定技能/.test(`${slot.salary || ''} ${empType}`);
+    !/正社員|正職員|特定技能|Tokutei/i.test(empType);
 
-  // 1. Salary vs Market Benchmark
-  const salaryInfo = extractKyujinSalaryInfo(
-    [slot.salary, slot.hourlyWage ? `時給 ${slot.hourlyWage}` : ''].filter(Boolean).join(' '),
-    { assumeBareNumberIsSalary: true }
-  );
+  // 1. Salary vs Market Benchmark (sum fixed allowances & convert hourly to monthly ×8h×21d)
+  const incomeInfo = computeKyujinTotalMonthlyIncome(slot);
   const netYen = parseEstimatedNetYen(slot);
   let salaryStatus: KyujinMetricStatus = 'warn';
   let salaryNoteJa = '給与情報が未入力のため確認推奨';
@@ -163,16 +349,24 @@ export function evaluateKyujinMarketBenchmark(
   let hasLowSalaryBottleneck = false;
   let strongSalaryBonus = false;
 
-  if (isHourlyBaito || salaryInfo.salaryType === 'hourly') {
-    salaryBenchmark = '相場: 時給1,150円〜1,300円';
-    const hr = salaryInfo.numericAmount;
-    if (hr !== null) {
-      salaryActual = `時給 ${hr.toLocaleString('en-US')}円`;
-      if (hr >= 1200) {
+  const allowManText =
+    incomeInfo.allowancesYen > 0
+      ? `（手当+${(incomeInfo.allowancesYen / 10000).toFixed(1).replace(/\.0$/, '')}万込）`
+      : '';
+
+  if (incomeInfo.isHourly && incomeInfo.hourlyYen !== null) {
+    const hr = incomeInfo.hourlyYen;
+    const monthlyConverted = incomeInfo.totalGrossYen ?? hr * 8 * 21;
+    const convMan = (monthlyConverted / 10000).toFixed(1).replace(/\.0$/, '');
+    salaryActual = `時給 ${hr.toLocaleString('en-US')}円（月換算約${convMan}万円${allowManText}）`;
+
+    if (isPureBaito) {
+      salaryBenchmark = '相場: 時給1,150円〜1,300円（月換算19.5万円+）';
+      if (hr >= 1200 || monthlyConverted >= 210000) {
         salaryStatus = 'pass';
-        salaryNoteJa = '都心・近郊アルバイト相場以上';
-        if (hr >= 1350) strongSalaryBonus = true;
-      } else if (hr >= 1100) {
+        salaryNoteJa = '時給・月換算水準ともにアルバイト相場以上';
+        if (hr >= 1350 || monthlyConverted >= 230000) strongSalaryBonus = true;
+      } else if (hr >= 1100 || monthlyConverted >= 185000) {
         salaryStatus = 'warn';
         salaryNoteJa = '標準水準（交通費・シフト回数で訴求補完可）';
       } else {
@@ -180,46 +374,74 @@ export function evaluateKyujinMarketBenchmark(
         hasLowSalaryBottleneck = true;
         salaryNoteJa = '時給相場（1,150円〜）を下回る水準';
       }
+    } else {
+      // Full-time / Tokutei paid hourly -> judge by 8h × 21d + fixed allowances
+      if (monthlyConverted < 195000) {
+        salaryStatus = 'fail';
+        hasLowSalaryBottleneck = true;
+        salaryNoteJa = `時給換算${convMan}万円（8h×21日＋手当）で市場相場（21〜23万円+）を下回る`;
+      } else if (monthlyConverted < 210000) {
+        salaryStatus = 'warn';
+        salaryNoteJa = `時給換算${convMan}万円で相場下限（21万円+で応募増）`;
+      } else {
+        salaryStatus = 'pass';
+        salaryNoteJa = `時給換算${convMan}万円（8h×21日＋手当）で市場相場水準を満たす`;
+        if (monthlyConverted >= 230000) strongSalaryBonus = true;
+      }
     }
   } else {
-    const grossYen = salaryInfo.salaryType === 'monthly' ? salaryInfo.numericAmount : null;
+    const totalGrossYen = incomeInfo.totalGrossYen;
     if (netYen !== null) {
       const netMan = (netYen / 10000).toFixed(1).replace(/\.0$/, '');
-      salaryActual = `${grossYen ? `${(grossYen / 10000).toFixed(1).replace(/\.0$/, '')}万円 / ` : ''}手取り約${netMan}万円`;
-      if (netYen < 170000) {
+      const grossPrefix = totalGrossYen
+        ? `総支給${(totalGrossYen / 10000).toFixed(1).replace(/\.0$/, '')}万円${allowManText} / `
+        : '';
+      salaryActual = `${grossPrefix}手取り約${netMan}万円`;
+      if (netYen < 170000 && (!totalGrossYen || totalGrossYen < 210000)) {
         salaryStatus = 'fail';
         hasLowSalaryBottleneck = true;
         salaryNoteJa = `手取り${netMan}万円で17万円未満（転職者ニーズ17.5〜19.5万円割れ）`;
-      } else if (netYen < 175000) {
+      } else if (netYen < 175000 && (!totalGrossYen || totalGrossYen < 210000)) {
         salaryStatus = 'warn';
         salaryNoteJa = `手取り${netMan}万円で相場下限（17.5万円+で応募増）`;
       } else {
         salaryStatus = 'pass';
-        salaryNoteJa = '手取り17.5万円以上で競争力あり';
-        if (netYen >= 195000) strongSalaryBonus = true;
+        salaryNoteJa =
+          netYen >= 175000
+            ? '手取り17.5万円以上で競争力あり'
+            : `固定手当込の総支給${(totalGrossYen! / 10000).toFixed(1).replace(/\.0$/, '')}万円で市場相場水準`;
+        if (netYen >= 195000 || (totalGrossYen && totalGrossYen >= 230000)) {
+          strongSalaryBonus = true;
+        }
       }
-    } else if (grossYen !== null) {
-      const grossMan = (grossYen / 10000).toFixed(1).replace(/\.0$/, '');
-      salaryActual = `月給 ${grossMan}万円${slot.bonus && !/なし|無/.test(slot.bonus) ? '（賞与あり）' : ''}`;
-      if (grossYen < 195000) {
+    } else if (totalGrossYen !== null) {
+      const grossMan = (totalGrossYen / 10000).toFixed(1).replace(/\.0$/, '');
+      const allowanceNote =
+        incomeInfo.allowancesYen > 0
+          ? `（基本給+手当${(incomeInfo.allowancesYen / 10000).toFixed(1).replace(/\.0$/, '')}万）`
+          : '';
+      salaryActual = `月給 ${grossMan}万円${allowanceNote}${
+        slot.bonus && !/なし|無/.test(slot.bonus) ? '·賞与あり' : ''
+      }`;
+      if (totalGrossYen < 195000) {
         salaryStatus = 'fail';
         hasLowSalaryBottleneck = true;
-        salaryNoteJa = `月給${grossMan}万円で市場相場（21〜23万円+）を大幅に下回る`;
-      } else if (grossYen < 210000) {
+        salaryNoteJa = `総支給${grossMan}万円で市場相場（21〜23万円+）を大幅に下回る`;
+      } else if (totalGrossYen < 210000) {
         salaryStatus = 'warn';
-        salaryNoteJa = `月給${grossMan}万円で相場（21〜23万円+）比でやや控えめ`;
+        salaryNoteJa = `総支給${grossMan}万円で相場（21〜23万円+）比でやや控えめ`;
       } else {
         salaryStatus = 'pass';
-        salaryNoteJa = '月給21万円以上で市場相場水準を満たす';
-        if (grossYen >= 230000) strongSalaryBonus = true;
+        salaryNoteJa = `総支給${grossMan}万円（固定手当込）で市場相場水準を満たす`;
+        if (totalGrossYen >= 230000) strongSalaryBonus = true;
       }
     }
   }
 
-  // 2. Annual Holidays vs Industry Standard (105-120 days)
+  // 2. Annual Holidays vs Standard (>= 96 days is PASS; only < 96 days is 休日不足)
   const holidayParsed = parseAnnualHolidaysCount(slot.holidays || '', slot.jobDescription || '');
   let holidayStatus: KyujinMetricStatus = 'warn';
-  let holidayNoteJa = '年間休日数が未記載（要確認）';
+  let holidayNoteJa = '年間休日数が未記載（休暇種別のみ記載含む・要確認）';
   let hasLowHolidaysBottleneck = false;
   let strongHolidayBonus = false;
 
@@ -234,8 +456,8 @@ export function evaluateKyujinMarketBenchmark(
       hasLowHolidaysBottleneck = true;
       holidayNoteJa = `年${d}日で基準96日未満（標準105〜120日に不足）`;
     } else if (d < 105) {
-      holidayStatus = 'warn';
-      holidayNoteJa = `年${d}日で業界標準105〜120日よりやや少なめ`;
+      holidayStatus = 'pass';
+      holidayNoteJa = `年${d}日で基準96日以上を満たす（105日+でさらに好条件）`;
     } else {
       holidayStatus = 'pass';
       holidayNoteJa = '業界標準（105〜120日/年）を満たす好条件';
@@ -268,20 +490,22 @@ export function evaluateKyujinMarketBenchmark(
     housingNoteJa = '住居支援は応相談（家賃目安の明記で応募率UP）';
   }
 
-  // 4. Candidate Pool Fit vs Requirements (75-80% pool is N4/JFT/N3 without 介護福祉士)
+  // 4. Candidate Pool Fit vs Requirements (75-80% pool is N4/JFT/N3 without 介護福祉士 + Nationality Limits)
   const jlptReq = String(slot.minJlpt || '').trim().toUpperCase();
   const expReq = `${slot.experienceRequirement || ''} ${slot.experienceDetail || ''}`.trim();
   const careQualReq = String(slot.careQualification || '').trim();
-  const exclNats = Array.from(
-    new Set([...(slot.excludedNationalities || []), ...(comp.excludedNationalities || [])])
-  ).filter(Boolean);
   const ngAndReq = [
     ...(slot.requiredConditions || []),
     ...(comp.requiredConditions || []),
     ...(slot.ngConditions || []),
     ...(comp.ngConditions || []),
     slot.jobDescription || '',
+    slot.experienceDetail || '',
+    slot.specialBenefits || '',
+    slot.targetVisa || '',
   ].join(' ');
+
+  const natRestriction = detectKyujinNationalityRestriction(comp, slot);
 
   const reqBarriers: string[] = [];
   if (/\bN1\b|\bN2\b/.test(jlptReq)) {
@@ -297,10 +521,8 @@ export function evaluateKyujinMarketBenchmark(
   ) {
     reqBarriers.push('実務経験1〜3年以上必須');
   }
-  if (exclNats.length >= 2 || /特定国籍のみ|ベトナムのみ|ミャンマーのみ/.test(ngAndReq)) {
-    reqBarriers.push(
-      exclNats.length > 0 ? `国籍制限（${exclNats.join('・')}NG）` : '国籍限定条件あり'
-    );
+  if (natRestriction.hasRestriction && natRestriction.barrierTextJa) {
+    reqBarriers.push(natRestriction.barrierTextJa);
   }
   const ageCapM = ngAndReq.match(/(?:〜?\s*(2[5-9]|3[0-5])\s*歳(?:まで|未満|以下)|年齢制限)/);
   if (ageCapM) {
@@ -308,9 +530,15 @@ export function evaluateKyujinMarketBenchmark(
   }
 
   let reqStatus: KyujinMetricStatus = 'pass';
-  let reqNoteJa = 'N4/JFT/N3・未経験層を含む幅広い母数に適合';
+  let reqNoteJa = 'N4/JFT/N3・未経験層を含む幅広い母数・国籍に適合';
   let hasHighReqsBottleneck = false;
-  if (reqBarriers.length >= 2 || /\bN1\b|\bN2\b/.test(jlptReq) || /経験者のみ|実務経験必須/.test(expReq)) {
+  if (
+    reqBarriers.length >= 2 ||
+    /\bN1\b|\bN2\b/.test(jlptReq) ||
+    /経験者のみ|実務経験必須/.test(expReq) ||
+    natRestriction.onlyNationalities.length > 0 ||
+    natRestriction.excludedNationalities.length >= 2
+  ) {
     reqStatus = 'fail';
     hasHighReqsBottleneck = true;
     reqNoteJa = reqBarriers.join(' / ');
@@ -383,9 +611,20 @@ export function evaluateKyujinMarketBenchmark(
       key: 'requirements',
       labelJa: '応募要件適合',
       labelVi: 'Điều kiện ứng tuyển',
-      actualText:
-        [jlptReq || '日本語不問', expReq || '未経験可'].filter(Boolean).join(' · '),
-      benchmarkText: '母数75〜80%: N4/JFT/N3・無資格',
+      actualText: [
+        jlptReq || '日本語不問',
+        expReq || '未経験可',
+        natRestriction.hasRestriction
+          ? natRestriction.onlyNationalities.length > 0
+            ? `国籍制限:${natRestriction.onlyNationalities.join('・')}のみ`
+            : natRestriction.excludedNationalities.length > 0
+            ? `国籍制限:${natRestriction.excludedNationalities.join('・')}NG`
+            : '国籍制限あり'
+          : '国籍不問',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      benchmarkText: '母数75〜80%: N4/JFT/N3・無資格・国籍不問',
       status: reqStatus,
       noteJa: reqNoteJa,
     },
@@ -527,12 +766,19 @@ export function buildKyujinDiagnosisReport(
         '・給与見直しのご提案：基本給または固定手当を月額＋1万〜2万円ほど引き上げ、手取り17.5万〜19.5万円水準（または賞与・処遇改善手当の明記）をご検討いただけますと応募数が大幅に増加します。'
       );
     }
-    if (m.key === 'holidays' && m.status !== 'pass') {
+    if (m.key === 'holidays' && m.status === 'fail') {
       issueLines.push(
-        `・【年間休日のギャップ】年間休日（${m.actualText}）が業界標準の105〜120日と比較して少ないため、長期定着やワークライフバランスを重視する候補者から敬遠されやすい状況です。`
+        `・【年間休日のギャップ】年間休日（${m.actualText}）が基準の96日（業界標準105〜120日）を下回っており、長期定着やワークライフバランスを重視する候補者から敬遠されやすい状況です。`
       );
       proposalLines.push(
-        '・休日条件改善のご提案：年間休日を最低96日〜105日以上へ引き上げるか、シフト調整による連休取得可・有給消化実績を求人票に明記いただくことをご提案いたします。'
+        '・休日条件改善のご提案：年間休日を96日〜105日以上へ引き上げるか、シフト調整による連休取得可・有給消化実績を求人票に明記いただくことをご提案いたします。'
+      );
+    } else if (m.key === 'holidays' && m.status === 'warn') {
+      issueLines.push(
+        `・【年間休日数の未確定】現在の記載（${m.actualText}）からは年間休日日数が判別できない状態のため、企業様へ正確な年間休日（96〜105日以上等）の確認が推奨されます。`
+      );
+      proposalLines.push(
+        '・年間休日数の明記ご提案：「年間休日105日」「月8〜9日休み」等の具体的な日数を求人票へ明記することで求職者の安心感が高まります。'
       );
     }
     if (m.key === 'housing' && m.status !== 'pass') {
@@ -544,11 +790,14 @@ export function buildKyujinDiagnosisReport(
       );
     }
     if (m.key === 'requirements' && m.status !== 'pass') {
+      const hasNatLimit = /国籍制限/.test(m.noteJa);
       issueLines.push(
-        `・【応募要件による母集団縮小】${m.noteJa}となっており、現在の特定技能人材プールの約75〜80%を占める「N4/JFT/N3・実務未経験・有資格取得前」の意欲的な層が選考対象から外れております。`
+        `・【応募要件による母集団縮小】${m.noteJa}となっており、現在の特定技能人材プールの応募対象が大幅に制限されております。`
       );
       proposalLines.push(
-        '・応募要件緩和のご提案：日本語レベルを「N4〜N3程度（日常会話意欲重視）」へ緩和し、職種未経験可・国籍不問で門戸を広げていただくことで、推薦可能人数を3〜4倍に拡大できます。'
+        hasNatLimit
+          ? '・応募要件・国籍制限緩和のご提案：「多国籍受入可・国籍不問」への緩和（およびN4〜N3程度・職種未経験可への緩和）をご検討いただくことで、紹介母数を2〜4倍に拡大できます。'
+          : '・応募要件緩和のご提案：日本語レベルを「N4〜N3程度（日常会話意欲重視）」へ緩和し、職種未経験可・多国籍受入可（国籍不問）で門戸を広げていただくことで、推薦可能人数を3〜4倍に拡大できます。'
       );
     }
     if (m.key === 'quality' && m.status !== 'pass') {
@@ -752,7 +1001,9 @@ function summarizeSlotIssuesJa(evaluation: KyujinSlotBenchmarkResult): string {
   return nonPass
     .map((m) => {
       if (m.key === 'salary') return `給与相場割れ(${m.actualText})`;
-      if (m.key === 'holidays') return `休日不足(${m.actualText})`;
+      if (m.key === 'holidays') {
+        return m.status === 'fail' ? `休日不足(${m.actualText})` : `年間休日未確認`;
+      }
       if (m.key === 'housing') return '社宅・住居支援なし';
       if (m.key === 'requirements') return `要件厳格(${m.noteJa})`;
       return `記載不備/FB未投稿(${m.noteJa})`;
@@ -781,7 +1032,7 @@ function buildSection2ProposalsFromBottlenecks(
   }
   if (bottleneckCounts.high_reqs > 0) {
     lines.push(
-      `・【応募要件（日本語・経験・資格）の緩和（該当 ${bottleneckCounts.high_reqs}件）】現在求職者プールの約75〜80%がN4/JFT/N3・未経験層のため、N4〜N3水準・未経験可・国籍制限緩和へ条件を広げていただくことで紹介母数を3〜4倍に拡大できます。`
+      `・【応募要件・国籍制限の緩和（該当 ${bottleneckCounts.high_reqs}件）】「多国籍受入可・国籍不問」への制限緩和および「N4〜N3程度・職種未経験可」への要件見直しをご検討いただくことで、紹介母数を3〜4倍に拡大できます。`
     );
   }
   if (bottleneckCounts.poor_listing > 0) {

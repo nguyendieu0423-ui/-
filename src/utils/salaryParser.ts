@@ -600,3 +600,185 @@ export const getKyujinSlotSalaryDisplayMeta = (
     editInitialValue: rawSalary,
   };
 };
+
+export interface KyujinAllowanceBreakdownItem {
+  label: string;
+  monthlyYen: number;
+  note?: string;
+}
+
+export interface KyujinTotalMonthlyIncomeResult {
+  salaryType: KyujinSalaryType;
+  isHourly: boolean;
+  hourlyYen: number | null;
+  convertedFromHourlyYen: number | null;
+  baseYen: number | null;
+  allowancesYen: number;
+  allowanceBreakdown: KyujinAllowanceBreakdownItem[];
+  totalGrossYen: number | null;
+}
+
+const parseAllowanceAmountYen = (
+  rawSegment: string,
+  options: { allowPerTime?: boolean } = {}
+): { yen: number; isPerTime: boolean } | null => {
+  const norm = normalizeJapaneseNumberText(rawSegment).trim();
+  if (!norm || /^(?:なし|無|支給なし|0円)/.test(norm)) return null;
+  // Match first numeric amount with 円 or 万
+  const m = norm.match(
+    /(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(万円|万|k\b|円)(?:\s*[/／]\s*(回|日|月))?/i
+  );
+  if (!m) return null;
+  const yen = parseAmountUnitToYen(m[1], m[2]);
+  if (!yen || yen < 500 || yen > 200000) return null;
+  const unitSuffix = (m[3] || '').trim();
+  const isPerTime =
+    Boolean(options.allowPerTime) &&
+    (unitSuffix === '回' || /\/\s*回|1回|回当/.test(norm)) &&
+    yen <= 25000;
+  return { yen, isPerTime };
+};
+
+export const computeKyujinTotalMonthlyIncome = (
+  slot: {
+    salary?: string;
+    hourlyWage?: string;
+    nightShiftAllowance?: string;
+    specialBenefits?: string;
+    jobDescription?: string;
+    shiftTime?: string;
+    shiftType?: string;
+    bonusDetail?: string;
+  },
+  extraText = ''
+): KyujinTotalMonthlyIncomeResult => {
+  const rawSalary = sanitizeExcelFloatText(String(slot.salary || '').trim());
+  const rawHourly = sanitizeExcelFloatText(String(slot.hourlyWage || '').trim());
+  const salaryInfo = extractKyujinSalaryInfo(
+    [rawSalary, rawHourly ? `時給 ${rawHourly}` : ''].filter(Boolean).join(' '),
+    { assumeBareNumberIsSalary: true }
+  );
+
+  const isHourly = salaryInfo.salaryType === 'hourly';
+  const hourlyYen = isHourly ? salaryInfo.numericAmount : null;
+  const convertedFromHourlyYen =
+    hourlyYen !== null ? Math.round(hourlyYen * 8 * 21) : null;
+  const baseYen = isHourly ? convertedFromHourlyYen : salaryInfo.numericAmount;
+
+  const normSalaryLine = normalizeJapaneseNumberText(rawSalary);
+  const salaryLooksTotalInclusive =
+    /(?:総支給|想定月収|手取り)/.test(normSalaryLine) && !/基本給/.test(normSalaryLine);
+  const combinedAllowanceText = normalizeJapaneseNumberText(
+    [
+      rawSalary,
+      slot.nightShiftAllowance ? `夜勤手当 ${slot.nightShiftAllowance}` : '',
+      slot.specialBenefits || '',
+      slot.jobDescription || '',
+      extraText || '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+  );
+
+  const allowanceBreakdown: KyujinAllowanceBreakdownItem[] = [];
+  const addedLabels = new Set<string>();
+
+  const tryAddAllowance = (
+    label: string,
+    patterns: RegExp[],
+    options: { allowPerTime?: boolean; defaultTimesPerMonth?: number } = {}
+  ) => {
+    if (addedLabels.has(label)) return;
+    // Skip if rawSalary already explicitly says this allowance is included in the stated monthly figure
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const includedInSalaryRx = new RegExp(
+      `(?:${escapedLabel}|みなし残業|住居手当)[^\\n]{0,28}(?:含む|込|込み)`,
+      'i'
+    );
+    if (
+      !isHourly &&
+      !/基本給/.test(normSalaryLine) &&
+      (includedInSalaryRx.test(normSalaryLine) ||
+        (salaryLooksTotalInclusive && new RegExp(escapedLabel, 'i').test(normSalaryLine)))
+    ) {
+      return;
+    }
+
+    for (const rx of patterns) {
+      const m = combinedAllowanceText.match(rx);
+      if (!m || !m[1]) continue;
+      const snippet = m[1].trim();
+      // Ignore if snippet itself says "含む" in a non-base total line
+      if (/^(?:なし|無|支給なし|不可)/.test(snippet)) continue;
+      const parsedAmt = parseAllowanceAmountYen(snippet, {
+        allowPerTime: options.allowPerTime,
+      });
+      if (!parsedAmt) continue;
+      if (parsedAmt.isPerTime) {
+        const timesM = combinedAllowanceText.match(/夜勤[^。\n]{0,20}月\s*(\d{1,2})\s*回/);
+        const times = timesM
+          ? Math.max(1, Math.min(12, Number(timesM[1])))
+          : options.defaultTimesPerMonth || 4;
+        const monthlyYen = parsedAmt.yen * times;
+        if (monthlyYen >= 1000 && monthlyYen <= 150000) {
+          addedLabels.add(label);
+          allowanceBreakdown.push({
+            label,
+            monthlyYen,
+            note: `${parsedAmt.yen.toLocaleString('en-US')}円×${times}回`,
+          });
+          return;
+        }
+      } else if (parsedAmt.yen >= 1000 && parsedAmt.yen <= 150000) {
+        addedLabels.add(label);
+        allowanceBreakdown.push({
+          label,
+          monthlyYen: parsedAmt.yen,
+        });
+        return;
+      }
+    }
+  };
+
+  tryAddAllowance('固定残業代', [
+    /(?:固定残業代?|みなし残業代?|時間外固定手当)\s*[：:・|｜\s]*(?:月)?([^\n;；。]{1,42})/i,
+  ]);
+  tryAddAllowance('資格手当', [
+    /(?:資格手当|介護福祉士手当|免許手当)\s*[：:・|｜\s]*(?:月)?([^\n;；。]{1,42})/i,
+  ]);
+
+  const hasNightShiftContext =
+    Boolean(String(slot.nightShiftAllowance || '').trim()) ||
+    /夜勤あり|二交代|2交代|三交代|3交代|夜勤手当/.test(
+      `${slot.shiftType || ''} ${slot.shiftTime || ''} ${combinedAllowanceText}`
+    );
+  if (hasNightShiftContext) {
+    tryAddAllowance(
+      '夜勤手当',
+      [/(?:夜勤手当|宿直手当)\s*[：:・|｜\s]*([^\n;；。]{1,42})/i],
+      { allowPerTime: true, defaultTimesPerMonth: 4 }
+    );
+  }
+
+  tryAddAllowance('住宅手当', [
+    /(?:住宅手当|住居手当|家賃補助)\s*[：:・|｜\s]*(?:月)?([^\n;；。]{1,42})/i,
+  ]);
+  tryAddAllowance('処遇改善手当', [
+    /(?:特定?処遇改善(?:加算|手当)?|ベースアップ等支援加算)\s*[：:・|｜\s]*(?:月)?([^\n;；。]{1,42})/i,
+  ]);
+
+  const allowancesYen = allowanceBreakdown.reduce((sum, item) => sum + item.monthlyYen, 0);
+  const totalGrossYen = baseYen !== null ? baseYen + allowancesYen : null;
+
+  return {
+    salaryType: salaryInfo.salaryType,
+    isHourly,
+    hourlyYen,
+    convertedFromHourlyYen,
+    baseYen,
+    allowancesYen,
+    allowanceBreakdown,
+    totalGrossYen,
+  };
+};
+

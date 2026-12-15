@@ -503,8 +503,19 @@ const FACILITY_PREFIX_STRIP_RX =
 const MUNICIPALITY_BODY_RX_SRC =
   '(?:23区|２３区|[^0-9０-９\\s()（）\\[\\]【】「」:：/・、,，]{1,8}?郡\\s*[^0-9０-９\\s()（）\\[\\]【】「」:：/・、,，]{1,10}?(?:町|村)|[^0-9０-９\\s()（）\\[\\]【】「」:：/・、,，]{1,10}?市\\s*[^0-9０-９\\s()（）\\[\\]【】「」:：/・、,，]{1,10}?区|[^0-9０-９\\s()（）\\[\\]【】「」:：/・、,，]{1,10}?(?:市|区)|[^0-9０-９\\s()（）\\[\\]【】「」:：/・、,，]{1,10}?(?:町|村))';
 
+const CORPORATE_LOCATION_BOILERPLATE_RX =
+  /(?:会社の指示する(?:日本国内)?(?:地域)?(?:支社|支店|ホテル|本社|各拠点|事業所|店舗|施設|勤務地|場所)(?:および|及び|または|・|\/)*(?:ホテル|本社|支社|支店|各拠点|事業所|店舗|施設)?[^\n、。()（）]{0,40}|当社が指定する(?:日本国内|全国)?(?:の)?(?:各)?(?:拠点|支店|支社|事業所|店舗|施設|場所)[^\n、。()（）]{0,30}|日本国内(?:の)?地域支社(?:および|及び|または)?(?:ホテル|本社|支社)*|(?:就業場所|勤務地)の変更の範囲[：:\s]*[^\n]{0,60}|変更の範囲[：:\s]*[^\n]{0,60}|転勤の可能性(?:あり|有り)?|配属先による|会社の定める場所)/g;
+
+export const stripCorporateLocationBoilerplate = (raw = ''): string => {
+  return String(raw || '')
+    .replace(CORPORATE_LOCATION_BOILERPLATE_RX, ' ')
+    .replace(/^[\s・/／、,，:：|｜()（）]+|[\s・/／、,，:：|｜]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+};
+
 export const formatPublicArea = (rawArea = ''): string => {
-  const originalRaw = String(rawArea || '').trim();
+  const originalRaw = stripCorporateLocationBoilerplate(String(rawArea || '').trim());
   let s = originalRaw
     .replace(/〒\s*\d{3}-?\d{4}/g, ' ')
     .replace(/(?:所在地|勤務先|勤務地|就業場所|施設名|事業所名|店舗名)\s*[：:|｜]\s*/g, ' ')
@@ -559,20 +570,30 @@ export const formatPublicArea = (rawArea = ''): string => {
     return fallbackParts.join('・');
   }
 
-  // Reject pure facility names that lack any prefecture/municipality
+  // Preserve clean broad Japanese region names only
+  const regionTokens = s.match(/(?:北海道|東北|関東|首都圏|甲信越|北陸|東海|中部|関西|近畿|中国地方|四国|九州|沖縄)/g);
+  if (regionTokens && regionTokens.length > 0) {
+    return Array.from(new Set(regionTokens)).join('・');
+  }
+
+  // Reject pure facility names or corporate transfer remnants lacking any prefecture/municipality
   if (
-    /(?:施設|ホーム|園|館|院|ガーデン|コート|ヴィラ|プラザ|パーク|ハウス|スクエア|ケア|センター|キッチン|サポート)$/.test(
+    /(?:施設|ホーム|園|館|院|ガーデン|コート|ヴィラ|プラザ|パーク|ハウス|スクエア|ケア|センター|キッチン|サポート|支社|支店|本社|日本国内|各拠点|各店舗)$/.test(
       originalRaw.replace(/[（(][^()（）]*[)）]/g, '').trim()
     )
   ) {
     return '';
   }
 
-  return s
+  const finalClean = s
     .replace(/[（(][^()（）]*[)）]/g, ' ')
     .replace(/[0-9０-９]+(?:丁目|番地|番|号|-|−).*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
+  if (/^(?:日本国内|国内|各地|各所|指定場所|ホテルまたは本社)$/.test(finalClean)) {
+    return '';
+  }
+  return finalClean;
 };
 
 const formatPublicAreaForVi = (publicJpArea = ''): string => {
@@ -4754,6 +4775,9 @@ const buildVisaAndEmploymentSummary = (
 
 const JOB_CODE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+const INVALID_JOB_CODE_LABEL_RX =
+  /^(?:0+|新規枠|Slot|未設定|未定|要確認|JOB[-_]?\d*|Sheet\d*|求人票.*|更新日|作成日|公開日|掲載日|有効期限|アルバイト|パート|正社員|正職員|契約社員|派遣社員|特定技能\d*号?|技人国|募集中|募集終了|募集停止|採用中|非公開|案件番号|求人番号|会社番号|法人番号|事業所番号|企業名|会社名|法人名|本社|支社|支店|全国|勤務地|勤務先|就業場所|給与|月給|基本給|時給|休日|年間休日|残業|採用|応募|書類選考|面接|一般|新着|該当なし|なし|無|有|可|不可|\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)$/i;
+
 const isNonCodeJobToken = (
   part: string,
   facilityName = '',
@@ -4762,7 +4786,10 @@ const isNonCodeJobToken = (
 ): boolean => {
   const p = String(part || '').trim();
   if (!p) return true;
-  if (/^(?:0+|新規枠|Slot|未設定|JOB[-_]?\d*|Sheet\d*|求人票.*)$/i.test(p)) return true;
+  if (INVALID_JOB_CODE_LABEL_RX.test(p)) return true;
+  if (/^(?:更新日|作成日|公開日|掲載日|アルバイト|パート|募集中|募集終了|特定技能|正社員|要確認)/.test(p)) {
+    return true;
+  }
   if (/-\d+$/.test(p) && p.length > 8) return true;
   if (facilityName && (p === facilityName || p.includes(facilityName) || facilityName.includes(p))) {
     return true;
@@ -4799,7 +4826,7 @@ export const extractCleanJobCodeToken = (
     return part;
   }
 
-  const numM = rawCode.match(/(?:案件|No\.?|#)\s*([0-9]{2,5})/i);
+  const numM = rawCode.match(/(?:案件|No\.?|#)[ \t]*([0-9]{2,5})/i);
   if (numM && !/^0+$/.test(numM[1])) {
     return numM[1];
   }
@@ -5626,7 +5653,7 @@ const GENERIC_COMPANY_WORDS = new Set([
 ]);
 
 const GENERIC_JOBCODE_RX =
-  /^(?:JOB[-_]?\d+|新規枠|案件\d*|[A-Z]{1,4}[-_]?\d{1,6}|\d+|(?:東京|大阪|京都|北海|愛知|埼玉|千葉|神奈川|兵庫|福岡|広島|静岡|宮城|茨城|栃木|群馬|新潟|長野|岐阜|三重|滋賀|奈良|和歌山|岡山|山口|香川|愛媛|熊本|大分|鹿児島|沖縄)[都道府県]?)$/i;
+  /^(?:JOB[-_]?\d+|新規枠|案件\d*|[A-Z]{1,4}[-_]?\d{1,6}|\d+|更新日|作成日|公開日|掲載日|アルバイト|パート|正社員|正職員|特定技能|募集中|募集終了|要確認|未設定|本社|支社|全国|(?:東京|大阪|京都|北海|愛知|埼玉|千葉|神奈川|兵庫|福岡|広島|静岡|宮城|茨城|栃木|群馬|新潟|長野|岐阜|三重|滋賀|奈良|和歌山|岡山|山口|香川|愛媛|熊本|大分|鹿児島|沖縄)[都道府県]?)$/i;
 
 const escapeRegexLiteral = (str: string): string =>
   str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -6444,7 +6471,11 @@ export const normalizeKyujinItem = (
       ) || compAnnualSalary;
 
     const slotIdResolved = cleanLegacyStr(sl.slotId ?? sl.slot_id) || `${compId}_slot_${idx + 1}`;
-    const slAreaResolved = stripKyujinPdfNoise(cleanLegacyStr(sl.area)) || compArea;
+    const rawSlAreaCombined = stripKyujinPdfNoise(cleanLegacyStr(sl.area)) || compArea;
+    const cleanedSlArea =
+      formatPublicArea(rawSlAreaCombined) ||
+      stripCorporateLocationBoilerplate(rawSlAreaCombined);
+    const slAreaResolved = cleanedSlArea || '勤務地要確認';
     const rawSlotJobCode = stripKyujinPdfNoise(cleanLegacyStr(sl.jobCode ?? sl.job_code)) || compJobCode;
     const existingFacilityName = stripKyujinPdfNoise(cleanLegacyStr(sl.facilityName ?? sl.facility_name));
     let resolvedFacilityName = existingFacilityName;
@@ -7123,8 +7154,11 @@ const parseExcelBlockToKyujin = (
       if (!companyName && /^(?:企業名|会社名|法人名|施設名|事業所名)$/.test(cell) && rightValues.length > 0) {
         companyName = normalizeKyujinCompanyName(rightValues[0]);
       }
-      if (!jobCode && /^案件番号$/.test(cell) && rightValues.length > 0) {
-        jobCode = stripKyujinPdfNoise(rightValues[0]);
+      if (!jobCode && /^(?:案件番号|求人番号)$/.test(cell) && rightValues.length > 0) {
+        const candidateCode = stripKyujinPdfNoise(rightValues[0]);
+        if (!INVALID_JOB_CODE_LABEL_RX.test(candidateCode)) {
+          jobCode = candidateCode;
+        }
       }
       if (!workArea && /^(?:勤務先|勤務地|就業場所)$/.test(cell) && rightValues.length > 0) {
         workArea = rightValues.join(' ').trim();
@@ -7629,11 +7663,15 @@ export const extractKyujinCaseNumber = (
   const cleanCodeCandidate = (val: string) =>
     val.replace(/^案件(?:番号)?[：:\s#No.]*/i, '').replace(/^#+/, '').trim();
 
-  const isInvalidOrPlaceholderCode = (val: string) =>
+  const isExplicitLabelInvalid = (val: string) =>
     !val ||
     /^0+$/.test(val) ||
-    GENERIC_JOBCODE_RX.test(val) ||
-    /^案件\d*$/i.test(val);
+    INVALID_JOB_CODE_LABEL_RX.test(val) ||
+    /^案件\d*$/i.test(val) ||
+    /^(?:更新日|作成日|公開日|掲載日|アルバイト|パート|募集中|募集終了|特定技能|正社員|要確認)/.test(val);
+
+  const isInvalidOrPlaceholderCode = (val: string) =>
+    isExplicitLabelInvalid(val) || GENERIC_JOBCODE_RX.test(val);
 
   const fromExisting = stripKyujinPdfNoise(String(existingJobCode || '')).trim();
   const existingCodePart = fromExisting.split(/\s*[/／|｜]+\s*/)[0]?.trim() || '';
@@ -7644,11 +7682,11 @@ export const extractKyujinCaseNumber = (
 
   const textStr = String(rawText || '');
   const m = textStr.match(
-    /(?:案件番号|求人番号|案件\s*No\.?)\s*[：:|｜\sNo.#]*([A-Za-z0-9\-ー]{1,16})|(?:^|\s)案件\s*[：:#No.]*\s*([0-9]{2,6})(?=\s|$|[|｜\-_])/im
+    /(?:案件番号|求人番号|案件[ \t]*No\.?)[ \t]*[：:|｜#]*[ \t]*(?:No\.?[ \t]*)?([A-Za-z0-9\-ー]{1,16})|(?:^|\s)案件[ \t]*[：:#No.]+[ \t]*([0-9]{2,6})(?=\s|$|[|｜\-_])/im
   );
   if (m) {
     const matched = cleanCodeCandidate(m[1] || m[2] || '');
-    if (matched && !/^0+$/.test(matched)) return matched;
+    if (matched && !isExplicitLabelInvalid(matched)) return matched;
   }
 
   const cleanFileName = String(sourceName || '')
@@ -7656,13 +7694,13 @@ export const extractKyujinCaseNumber = (
     .trim();
   if (cleanFileName) {
     const fnTaggedM = cleanFileName.match(
-      /(?:案件(?:番号)?|求人番号|No\.?|#)\s*[-_:\s]*([A-Za-z]?\d{2,5})(?![0-9])/i
+      /(?:案件(?:番号)?|求人番号|No\.?|#)[ \t]*[-_: \t]*([A-Za-z]?\d{2,5})(?![0-9])/i
     );
-    if (fnTaggedM && !/^0+$/.test(fnTaggedM[1])) {
+    if (fnTaggedM && !isExplicitLabelInvalid(fnTaggedM[1].trim())) {
       return fnTaggedM[1].trim();
     }
     const fnLeadM = cleanFileName.match(/^(\d{2,5})(?=[_\-\s・【（(]|$)/);
-    if (fnLeadM && !/^0+$/.test(fnLeadM[1])) {
+    if (fnLeadM && !isExplicitLabelInvalid(fnLeadM[1].trim())) {
       return fnLeadM[1].trim();
     }
   }
