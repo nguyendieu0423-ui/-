@@ -2113,9 +2113,9 @@ export const ContractChangeTab: React.FC<ContractChangeTabProps> = ({
           initialText={eigyoModal.initialText}
           activePresetId={eigyoModal.activePresetId}
           presets={[
-            { id: 'cc_std', label: '📄 標準依頼（1名・2週間期限）' },
-            { id: 'cc_batch', label: '👥 複数名まとめ共有' },
-            { id: 'cc_urgent', label: '⏰ 提出期限リマインド・至急' },
+            { id: 'cc_std', label: '📝 契約変更届（1名・標準）' },
+            { id: 'cc_batch', label: '👥 複数名まとめ連絡' },
+            { id: 'cc_urgent', label: '⚡ 至急・期限案内' },
             { id: 'cc_internal_overdue_legal_ok', label: '⚠️ 社内期限超過・法定期限内フォロー' },
             { id: 'cc_expired_permit_collect', label: '📄 営業許可証の最新版回収依頼' },
           ]}

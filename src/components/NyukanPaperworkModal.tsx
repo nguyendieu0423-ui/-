@@ -641,7 +641,9 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   );
 
   const defaultEigyoPresetId: NyukanEigyoPresetId = useMemo(() => {
-    if (mode === '3-1-1-and-1-6') return 'nyukan_change';
+    if (mode === '3-1-1-and-1-6') {
+      return targetNamesList.length > 1 ? 'nyukan_batch' : 'nyukan_change';
+    }
     if (targetNamesList.length > 1) return 'nyukan_batch';
     return 'nyukan_single';
   }, [mode, targetNamesList.length]);
@@ -653,6 +655,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
             companyName: companyFields.companyName,
             peopleNames: targetNamesList,
             changeDate,
+            legalDeadline: initialContractChanges[0]?.legalDeadline,
             procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
             mode: targetNamesList.length > 1 ? 'cc_batch' : 'cc_std',
             visaExpiry: person.visaExpiry,
@@ -1162,6 +1165,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
               companyName: companyFields.companyName,
               peopleNames: names,
               changeDate: refDate || changeDate,
+              legalDeadline: initialContractChanges[0]?.legalDeadline,
               procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
               mode: names.length > 1 ? 'cc_batch' : 'cc_std',
             })
@@ -1174,7 +1178,13 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
             });
       setEigyoShareText(shareMsg);
       setActiveEigyoPreset(
-        isChange ? 'nyukan_change' : names.length > 1 ? 'nyukan_batch' : 'nyukan_single'
+        isChange
+          ? names.length > 1
+            ? 'nyukan_batch'
+            : 'nyukan_change'
+          : names.length > 1
+          ? 'nyukan_batch'
+          : 'nyukan_single'
       );
     }
 
@@ -3694,6 +3704,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                       companyName: companyFields.companyName,
                       peopleNames: targetNamesList,
                       changeDate,
+                      legalDeadline: initialContractChanges[0]?.legalDeadline,
                       procedureType: initialContractChanges[0]?.procedureType || 'contract_change',
                       mode: ccMode,
                       visaExpiry: person.visaExpiry,

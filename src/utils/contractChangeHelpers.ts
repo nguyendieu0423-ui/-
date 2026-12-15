@@ -280,56 +280,23 @@ export function buildContractChangeEigyoMessage(params: {
   const comp = rawComp.replace(/\s*株式会社\s*/g, '（株）').replace(/\s*\(株\)\s*/g, '（株）').trim();
   const cleanNames = params.peopleNames.map((n) => n.trim()).filter(Boolean);
   const count = cleanNames.length || 1;
-  const targetLabel =
-    count > 1
-      ? `${cleanNames[0]} 様ほか計${count}名`
-      : cleanNames[0]
-      ? `${cleanNames[0]} 様`
-      : '対象者';
-  const nameBullets =
-    count > 1 ? `\n・対象者一覧（${count}名）:\n  ${cleanNames.map((n) => `・${n} 様`).join('\n  ')}` : '';
+  const singlePersonLabel = cleanNames[0] ? `${cleanNames[0]}様` : '対象者様';
+  const batchTargetLine =
+    cleanNames.length > 0
+      ? `（対象：${cleanNames.map((n) => `${n}様`).join('、')}）`
+      : '';
 
-  const changeDisplay = params.changeDate ? `${params.changeDate}` : '確認中';
-  const legalDisplay =
-    params.legalDeadline ||
-    (params.changeDate ? addDaysToYmd(params.changeDate, 14) : '変更日から14日以内');
-  const internalDeadlineDisplay = params.changeDate
-    ? addDaysToYmd(params.changeDate, -3)
-    : '変更日の3日前';
-  const procLabel = getContractChangeProcedureLabel(params.procedureType, 'jp');
-  const docLabel =
-    params.procedureType === 'contract_change'
-      ? '参考様式第3-1-1号（契約変更届）および第1-6号別紙（就業場所一覧）'
-      : '参考様式第3-1-1号（特定技能雇用契約の変更・終了・締結に係る届出書）';
+  const normChange = normalizeFlexibleDateToYmd(params.changeDate || '');
+  const legalNorm =
+    normalizeFlexibleDateToYmd(params.legalDeadline || '') ||
+    (normChange ? addDaysToYmd(normChange, 14) : '');
 
-  if (params.mode === 'cc_internal_overdue_legal_ok') {
-    const normVisaExpiry = normalizeFlexibleDateToYmd(params.visaExpiry || '');
-    const todayYmd = getJstTodayYmd();
-    const isVisaExpired = Boolean(normVisaExpiry && normVisaExpiry < todayYmd);
-
-    return [
-      '営業担当者様（※社内期限超過・法定期限内フォローのお願い）',
-      '',
-      'お疲れ様です。書類担当です。',
-      `【${comp}】様（${targetLabel}）の「${procLabel}」につきまして、`,
-      `社内準備目安（変更日の3日前：${internalDeadlineDisplay}）は経過しておりますが、`,
-      `出入国在留管理局への【法定期限：${legalDisplay}（変更日から14日以内）】にはまだ間に合う状況です。`,
-      '',
-      `・変更年月日：${changeDisplay}`,
-      `・入管届出の最終法定期限：${legalDisplay}（必着・厳守）`,
-      nameBullets,
-      '',
-      '大変お手数ですが、法定提出期限内の届出完了に向けて、企業様への提出状況のご確認・フォローをお願いいたします。',
-      ...(isVisaExpired
-        ? [
-            `※あわせて、対象者の在留期限（${normVisaExpiry}）が経過しておりますため、更新・変更後の【新しい在留カードの両面写し】の回収もよろしくお願いいたします。`,
-          ]
-        : []),
-    ]
-      .filter((l) => l !== undefined && !(l === '' && nameBullets === '' && false))
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n');
-  }
+  const standardDeadlineStep = legalNorm
+    ? `③所管の入管へ2週間以内（${legalNorm}まで）に提出`
+    : '③所管の入管へ2週間以内に提出';
+  const urgentDeadlineStep = legalNorm
+    ? `③所管の入管へ${legalNorm}までに提出`
+    : '③所管の入管へ変更日から2週間以内に提出';
 
   if (params.mode === 'cc_expired_permit_collect') {
     const expiredWorkplaces = (params.workplaces || []).filter((wp) => {
@@ -364,55 +331,38 @@ export function buildContractChangeEigyoMessage(params: {
     ].join('\n');
   }
 
-  if (params.mode === 'cc_urgent') {
+  if (params.mode === 'cc_urgent' || params.mode === 'cc_internal_overdue_legal_ok') {
+    const targetPrefix = count > 1 ? `${count}名` : cleanNames[0] ? `${cleanNames[0]}様` : '1名';
     return [
-      '営業担当者様（※至急・提出期限リマインド）',
-      '',
-      'お疲れ様です。書類担当です。',
-      `【${comp}】様（${targetLabel}）の「${procLabel}」について、出入国在留管理局への届出書類（${docLabel}）を作成いたしました。`,
-      '',
-      `・変更年月日：${changeDisplay}`,
-      `・入管届出の法定提出期限：${legalDisplay}（変更日から2週間以内）`,
-      nameBullets,
-      '',
-      '法定提出期限（変更日から2週間以内）が迫っております。',
-      '内容をご確認のうえ、企業様へ至急ご提出・ご対応の共有をお願いいたします。',
-    ]
-      .filter((l) => l !== undefined && !(l === '' && nameBullets === '' && false))
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n');
+      'お疲れ様です。',
+      `【${comp}】${targetPrefix}の事業所変更書類お願いいたします。（※提出期限間近のため至急ご対応お願いいたします）`,
+      ...(count > 1 && batchTargetLine ? [batchTargetLine] : []),
+      '①こちらの書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      urgentDeadlineStep,
+      'こちらお願いいたします。',
+    ].join('\n');
   }
 
   if (params.mode === 'cc_batch' || count > 1) {
     return [
-      '営業担当者様',
-      '',
-      'お疲れ様です。書類担当です。',
-      `【${comp}】様（計${count}名一括）の「${procLabel}」につきまして、`,
-      `入管届出書類（${docLabel}）を作成いたしましたのでお送りいたします。`,
-      '',
-      `・対象人数：${count}名`,
-      `・変更年月日：${changeDisplay}`,
-      `・入管届出の法定期限：${legalDisplay}（変更日から2週間以内）`,
-      nameBullets,
-      '',
-      '添付ファイルをご確認のうえ、企業様へのご共有および期限内の届出対応をお願いいたします。',
-    ]
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n');
+      'お疲れ様です。',
+      `【${comp}】${count}名の事業所変更書類お願いいたします。`,
+      ...(batchTargetLine ? [batchTargetLine] : []),
+      '①こちらの書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      standardDeadlineStep,
+      'こちらお願いいたします。',
+    ].join('\n');
   }
 
   return [
-    '営業担当者様',
-    '',
-    'お疲れ様です。書類担当です。',
-    `【${comp}】様（${targetLabel}）の「${procLabel}」につきまして、`,
-    `入管届出書類（${docLabel}）を作成いたしましたので送付いたします。`,
-    '',
-    `・変更年月日：${changeDisplay}`,
-    `・入管届出の法定期限：${legalDisplay}（変更日から2週間以内）`,
-    '',
-    '内容をご確認のうえ、企業様へお渡しいただき、変更日から2週間以内の提出フォローをお願いいたします。',
+    'お疲れ様です。',
+    `【${comp}】${singlePersonLabel}の事業所変更書類お願いいたします。`,
+    '①こちらの書類を先方へ共有',
+    '②ご担当者・署名・署名日をご記入',
+    standardDeadlineStep,
+    'こちらお願いいたします。',
   ].join('\n');
 }
 
