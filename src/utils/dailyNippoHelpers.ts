@@ -264,13 +264,18 @@ function extractCandidateCreatedJstYmd(c: Candidate): string {
 }
 
 function isSnsInquiryOnTargetDay(c: Candidate, targetYmd: string): boolean {
-  // Strictly count ONLY candidates newly registered on targetYmd (登録日 = 報告日).
-  // Never count edits/views/syncs (updatedAt, lastContactDate, lastSentAt, or firstContactDate on older records).
+  // Count actual user actions on targetYmd:
+  // 1) Newly registered on targetYmd (登録日 = 報告日)
+  // 2) Contacted / replied on targetYmd (最終連絡日 / 初回連絡日 / 最終送信日時 = 報告日)
+  // NEVER count c.updatedAt touched by GAS/server syncs.
   const regYmd = normalizeFlexibleDateToYmd(c.registeredDate);
-  if (regYmd) {
-    return regYmd === targetYmd;
-  }
-  return extractCandidateCreatedJstYmd(c) === targetYmd;
+  if (regYmd === targetYmd) return true;
+  if (!regYmd && extractCandidateCreatedJstYmd(c) === targetYmd) return true;
+  if (normalizeFlexibleDateToYmd(c.lastContactDate) === targetYmd) return true;
+  if (normalizeFlexibleDateToYmd(c.firstContactDate) === targetYmd) return true;
+  const lastSentAt = (c as Candidate & { lastSentAt?: string }).lastSentAt;
+  if (lastSentAt && utcIsoToJstYmd(lastSentAt) === targetYmd) return true;
+  return false;
 }
 
 function countByIndustry(people: Candidate[]): Map<string, number> {
@@ -438,20 +443,15 @@ export function buildDailyNippoReport(params: {
     if (mendanToday) weeklyPeriodicMendanIds.add(rec.id);
   });
 
+  // Count ONLY actual completed paperwork actions on targetYmd (NEVER updatedAt from GAS/server sync)
   let paperworkUpdateCount = 0;
   (params.resignations || []).forEach((r) => {
-    if (
-      utcIsoToJstYmd(r.completedAt) === targetYmd ||
-      utcIsoToJstYmd(r.updatedAt) === targetYmd
-    ) {
+    if (utcIsoToJstYmd(r.completedAt) === targetYmd) {
       paperworkUpdateCount += 1;
     }
   });
   (params.contractChanges || []).forEach((cc) => {
-    if (
-      utcIsoToJstYmd(cc.completedAt) === targetYmd ||
-      utcIsoToJstYmd(cc.updatedAt) === targetYmd
-    ) {
+    if (utcIsoToJstYmd(cc.completedAt) === targetYmd) {
       paperworkUpdateCount += 1;
     }
   });
@@ -466,9 +466,9 @@ export function buildDailyNippoReport(params: {
   lines.push('9:00〜18:00');
 
   if (snsInquiryPeople.length > 0) {
-    lines.push(`・SNS問い合わせ対応（${snsBreakdown}）`);
+    lines.push(`・SNS問い合わせ・連絡対応：${snsInquiryPeople.length}名（${snsBreakdown}）`);
   } else {
-    lines.push('・SNS問い合わせ対応（新規対応 0名）');
+    lines.push('・SNS問い合わせ・連絡対応：0名');
   }
 
   mendanHeldPeople.forEach((p) => {
@@ -550,18 +550,17 @@ export function buildDailyNippoReport(params: {
   lines.push('');
   lines.push('■日報の項目');
   lines.push('＜必ず記入＞');
-  lines.push(
-    `・募集企業名：${
-      postedCompanyNames.length > 0
-        ? postedCompanyNames.map((name, idx) => `${toCircledNumber(idx)}${name}`).join(' ')
-        : '0社'
-    }`
-  );
-  lines.push(
-    `・問い合わせ人数：${snsInquiryPeople.length}名${
-      snsInquiryPeople.length > 0 ? `（${snsBreakdown}）` : ''
-    }`
-  );
+  const postedSummary =
+    postedCompanyNames.length > 0
+      ? `投稿 ${postedCompanyNames.length}社・${fbPostedSlotCount}件（${postedCompanyNames
+          .map((name, idx) => `${toCircledNumber(idx)}${name}`)
+          .join(' ')}）`
+      : '投稿 0社・0件';
+  const snsContactSummary =
+    snsInquiryPeople.length > 0
+      ? `連絡・問い合わせ対応 ${snsInquiryPeople.length}名（${snsBreakdown}）`
+      : '連絡・問い合わせ対応 0名';
+  lines.push(`・SNS募集投稿・問い合わせ対応：${postedSummary} ／ ${snsContactSummary}`);
   lines.push(
     `・面談予定者数：${mendanCombinedPeople.length}名${
       mendanDetailList.length > 0 ? `（${mendanDetailList.join('、')}）` : ''

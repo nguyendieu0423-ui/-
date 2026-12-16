@@ -294,9 +294,6 @@ export function buildContractChangeEigyoMessage(params: {
   const standardDeadlineStep = legalNorm
     ? `③所管の入管へ2週間以内（${legalNorm}まで）に提出`
     : '③所管の入管へ2週間以内に提出';
-  const urgentDeadlineStep = legalNorm
-    ? `③所管の入管へ${legalNorm}までに提出`
-    : '③所管の入管へ変更日から2週間以内に提出';
 
   if (params.mode === 'cc_expired_permit_collect') {
     const expiredWorkplaces = (params.workplaces || []).filter((wp) => {
@@ -333,13 +330,14 @@ export function buildContractChangeEigyoMessage(params: {
 
   if (params.mode === 'cc_urgent' || params.mode === 'cc_internal_overdue_legal_ok') {
     const targetPrefix = count > 1 ? `${count}名` : cleanNames[0] ? `${cleanNames[0]}様` : '1名';
+    const urgencyTag = params.mode === 'cc_urgent' ? '（至急）' : '（期限間近）';
     return [
       'お疲れ様です。',
-      `【${comp}】${targetPrefix}の事業所変更書類お願いいたします。（※提出期限間近のため至急ご対応お願いいたします）`,
+      `【${comp}】${targetPrefix}の事業所変更書類${urgencyTag}お願いいたします。`,
       ...(count > 1 && batchTargetLine ? [batchTargetLine] : []),
       '①こちらの書類を先方へ共有',
       '②ご担当者・署名・署名日をご記入',
-      urgentDeadlineStep,
+      standardDeadlineStep,
       'こちらお願いいたします。',
     ].join('\n');
   }

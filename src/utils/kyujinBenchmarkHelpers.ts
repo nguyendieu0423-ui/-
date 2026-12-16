@@ -2,9 +2,12 @@ import type { Candidate, KyujinCompany, KyujinSlot } from '../types/crm';
 import {
   evaluateCandidateKyujinMatches,
   normalizeCanonicalNationality,
+  normalizeKyujinCompanyName,
 } from './crmHelpers';
 import {
+  buildFreeJinzaiLifecycleCopyText,
   canonicalizeReportIndustry,
+  evaluateFreeJinzaiLifecycleAnalytics,
   type CandidateTrendsAnalysis,
   type SupplyDemandGapItem,
 } from './reportAnalyticsHelpers';
@@ -1588,9 +1591,16 @@ export function buildIndustryGroupedEigyoProposalReport(params: {
     return scoreB - scoreA;
   });
 
+  const lifecycleStats = evaluateFreeJinzaiLifecycleAnalytics(candidates, kyujins);
+  const lifecycleCopyBlock =
+    lifecycleStats.totalEverFreeCount > 0
+      ? buildFreeJinzaiLifecycleCopyText(lifecycleStats)
+      : '';
+
   const fullCopyTextJa = [
     `【業種別 求職者マッチング＆求人開拓・条件改善レポート（${periodRangeLabel}）】`,
     `※ 登録求職者 ${candidates.length}名の実データと現在募集中求人の直接照合結果`,
+    ...(lifecycleCopyBlock ? ['', lifecycleCopyBlock] : []),
     '',
     ...items.map((it) => it.copyTextJa),
   ].join('\n\n');
@@ -1601,5 +1611,208 @@ export function buildIndustryGroupedEigyoProposalReport(params: {
     fullCopyTextJa,
   };
 }
+
+export type KyujinDuplicateBadgeType = 'exact_duplicate' | 'different_site';
+
+export interface KyujinDuplicateSlotMeta {
+  slotKey: string;
+  badgeType: KyujinDuplicateBadgeType;
+  groupIndex: number;
+  exactGroupSize: number;
+  isSecondaryDuplicate: boolean;
+  hasExactDuplicateInGroup: boolean;
+  exactKey: string;
+  baseConditionKey: string;
+}
+
+export interface KyujinDuplicateAnalysisResult {
+  metaBySlotKey: Map<string, KyujinDuplicateSlotMeta>;
+  duplicateSlotCount: number;
+  duplicateGroupCount: number;
+  differentSiteSlotCount: number;
+  extraDuplicateSlotIds: string[];
+}
+
+function normalizeCompanyKeyForDuplicate(rawName = ''): string {
+  const cleaned = normalizeKyujinCompanyName(String(rawName || ''))
+    .replace(/^(?:株式会社|有限会社|合同会社|医療法人|社会福祉法人|（株）|\(株\))\s*/g, '')
+    .replace(/\s*(?:株式会社|有限会社|合同会社|（株）|\(株\))$/g, '')
+    .replace(/[\s　・,、.。()（）\[\]【】\-‐―]+/g, '')
+    .toLowerCase();
+  return cleaned || String(rawName || '').trim().toLowerCase();
+}
+
+function normalizeAreaForDuplicate(raw = ''): string {
+  let s = normalizeJapaneseNumberText(String(raw || ''))
+    .replace(/^(?:日本国内|勤務地[:：]?|エリア[:：]?)/g, '')
+    .replace(/[\s　・,、()（）\[\]【】]+/g, '')
+    .toLowerCase();
+  if (s === '東京') s = '東京都';
+  else if (s === '大阪') s = '大阪府';
+  else if (s === '京都') s = '京都府';
+  else if (
+    /^(?:青森|岩手|宮城|秋田|山形|福島|茨城|栃木|群馬|埼玉|千葉|神奈川|新潟|富山|石川|福井|山梨|長野|岐阜|静岡|愛知|三重|滋賀|兵庫|奈良|和歌山|鳥取|島根|岡山|広島|山口|徳島|香川|愛媛|高知|福岡|佐賀|長崎|熊本|大分|宮崎|鹿児島|沖縄)$/.test(
+      s
+    )
+  ) {
+    s = `${s}県`;
+  }
+  return s;
+}
+
+function normalizeFacilityForDuplicate(raw = ''): string {
+  return normalizeJapaneseNumberText(String(raw || ''))
+    .replace(/[\s　・,、()（）\[\]【】\-‐―_]+/g, '')
+    .toLowerCase();
+}
+
+function buildPayKeyForDuplicate(slot: KyujinSlot): string {
+  const rawSalary = String(slot.salary || '').trim();
+  const rawHourly = String(slot.hourlyWage || '').trim();
+  const parsedMonthly = rawSalary
+    ? extractKyujinSalaryInfo(rawSalary, { assumeBareNumberIsSalary: true })
+    : null;
+  const parsedHourly = rawHourly
+    ? extractKyujinSalaryInfo(rawHourly, { assumeBareNumberIsSalary: true })
+    : null;
+
+  const monthlyPart =
+    parsedMonthly && parsedMonthly.numericAmount
+      ? `${parsedMonthly.salaryType}:${parsedMonthly.numericAmount}`
+      : normalizeJapaneseNumberText(rawSalary).replace(/[\s　,、円]/g, '').toLowerCase();
+  const hourlyPart =
+    parsedHourly && parsedHourly.numericAmount
+      ? `${parsedHourly.salaryType}:${parsedHourly.numericAmount}`
+      : normalizeJapaneseNumberText(rawHourly).replace(/[\s　,、円]/g, '').toLowerCase();
+
+  if (monthlyPart && hourlyPart && monthlyPart !== hourlyPart) {
+    return `${monthlyPart}|${hourlyPart}`;
+  }
+  return monthlyPart || hourlyPart || 'pay_unset';
+}
+
+function buildHolidaysKeyForDuplicate(slot: KyujinSlot): string {
+  const raw = String(slot.holidays || '').trim();
+  if (!raw || /^(?:要確認|未定|未設定|なし|-+)$/.test(raw)) return 'hol_unset';
+  const parsed = parseAnnualHolidaysCount(raw, '');
+  if (parsed.annualDays !== null) {
+    return `days:${parsed.annualDays}`;
+  }
+  return normalizeJapaneseNumberText(raw)
+    .replace(/[\s　・,、()（）\[\]【】]+/g, '')
+    .toLowerCase();
+}
+
+export function analyzeKyujinDuplicates(
+  companies: KyujinCompany[]
+): KyujinDuplicateAnalysisResult {
+  const baseGroups = new Map<
+    string,
+    Array<{ comp: KyujinCompany; slot: KyujinSlot; slotKey: string; exactKey: string }>
+  >();
+
+  for (const comp of companies || []) {
+    const companyKey = normalizeCompanyKeyForDuplicate(comp.companyName) || comp.id;
+    for (const slot of comp.areaBreakdown || []) {
+      const industryKey =
+        normalizeJapaneseNumberText(String(slot.industry || comp.industry || ''))
+          .replace(/[\s　・／\/()（）]+/g, '')
+          .toLowerCase() || 'ind_unset';
+      const payKey = buildPayKeyForDuplicate(slot);
+      const holidaysKey = buildHolidaysKeyForDuplicate(slot);
+      const areaNorm = normalizeAreaForDuplicate(slot.area || '');
+      const facilityNorm = normalizeFacilityForDuplicate(slot.facilityName || '');
+      const locationKey = `${areaNorm}::${facilityNorm}`;
+
+      const baseConditionKey = `${companyKey}::${industryKey}::${payKey}::${holidaysKey}`;
+      const exactKey = `${baseConditionKey}::${locationKey}`;
+      const slotKey = `${comp.id}::${slot.slotId}`;
+
+      const arr = baseGroups.get(baseConditionKey) || [];
+      arr.push({ comp, slot, slotKey, exactKey });
+      baseGroups.set(baseConditionKey, arr);
+    }
+  }
+
+  const metaBySlotKey = new Map<string, KyujinDuplicateSlotMeta>();
+  const extraDuplicateSlotIds: string[] = [];
+  let duplicateSlotCount = 0;
+  let duplicateGroupCount = 0;
+  let differentSiteSlotCount = 0;
+  let visualGroupCounter = 0;
+
+  // Process groups that contain exact duplicates first so group numbers stay clean
+  const multiGroups = Array.from(baseGroups.entries())
+    .filter(([, items]) => items.length >= 2)
+    .sort((a, b) => {
+      const hasExact = (list: typeof a[1]) => {
+        const counts = new Map<string, number>();
+        list.forEach((it) => counts.set(it.exactKey, (counts.get(it.exactKey) || 0) + 1));
+        return Array.from(counts.values()).some((cnt) => cnt >= 2);
+      };
+      return (hasExact(b[1]) ? 1 : 0) - (hasExact(a[1]) ? 1 : 0);
+    });
+
+  for (const [baseConditionKey, items] of multiGroups) {
+    const exactBuckets = new Map<string, typeof items>();
+    for (const item of items) {
+      const b = exactBuckets.get(item.exactKey) || [];
+      b.push(item);
+      exactBuckets.set(item.exactKey, b);
+    }
+
+    const hasAnyExactInBase = Array.from(exactBuckets.values()).some((b) => b.length >= 2);
+    const hasDifferentSitesInBase = exactBuckets.size >= 2;
+    if (!hasAnyExactInBase && !hasDifferentSitesInBase) continue;
+
+    visualGroupCounter += 1;
+    const groupIdx = visualGroupCounter;
+
+    for (const [exactKey, bucket] of exactBuckets.entries()) {
+      if (bucket.length >= 2) {
+        duplicateGroupCount += 1;
+        bucket.forEach((item, idx) => {
+          duplicateSlotCount += 1;
+          const isSecondary = idx > 0;
+          if (isSecondary) {
+            extraDuplicateSlotIds.push(item.slot.slotId);
+          }
+          metaBySlotKey.set(item.slotKey, {
+            slotKey: item.slotKey,
+            badgeType: 'exact_duplicate',
+            groupIndex: groupIdx,
+            exactGroupSize: bucket.length,
+            isSecondaryDuplicate: isSecondary,
+            hasExactDuplicateInGroup: true,
+            exactKey,
+            baseConditionKey,
+          });
+        });
+      } else {
+        const item = bucket[0];
+        differentSiteSlotCount += 1;
+        metaBySlotKey.set(item.slotKey, {
+          slotKey: item.slotKey,
+          badgeType: 'different_site',
+          groupIndex: groupIdx,
+          exactGroupSize: 1,
+          isSecondaryDuplicate: false,
+          hasExactDuplicateInGroup: hasAnyExactInBase,
+          exactKey,
+          baseConditionKey,
+        });
+      }
+    }
+  }
+
+  return {
+    metaBySlotKey,
+    duplicateSlotCount,
+    duplicateGroupCount,
+    differentSiteSlotCount,
+    extraDuplicateSlotIds,
+  };
+}
+
 
 

@@ -831,6 +831,29 @@ export function buildEigyoResignationShareMessage(params: {
       ]
     : ['・入管提出期限：退職日／変更日から2週間以内'];
 
+  const deadlineStep = deadlineYmd
+    ? `③所管の入管へ2週間以内（${deadlineYmd}まで）に提出`
+    : '③所管の入管へ2週間以内に提出';
+
+  if (isChange) {
+    const count = names.length || 1;
+    const targetLine =
+      count > 1
+        ? `【${comp}】${count}名の事業所変更書類${params.isUrgent ? '（至急）' : ''}お願いいたします。`
+        : `【${comp}】${names[0] ? `${names[0]}様` : '対象者様'}の事業所変更書類${params.isUrgent ? '（至急）' : ''}お願いいたします。`;
+    const batchLine =
+      count > 1 && names.length > 0 ? `（対象：${names.map((n) => `${n}様`).join('、')}）` : '';
+    return [
+      'お疲れ様です。',
+      targetLine,
+      ...(batchLine ? [batchLine] : []),
+      '①こちらの書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      deadlineStep,
+      'こちらお願いいたします。',
+    ].join('\n');
+  }
+
   const urgentLines = params.isUrgent
     ? ['※提出期限が迫っておりますため、恐れ入りますがお早めにご対応いただけますと幸いです。']
     : [];
@@ -839,13 +862,13 @@ export function buildEigyoResignationShareMessage(params: {
     ...dateLines,
     '①こちらの書類を先方へ共有',
     '②ご担当者・署名・署名日をご記入',
-    '③所管の入管へ2週間以内に提出',
+    deadlineStep,
     '',
     ...urgentLines,
     'こちらお願いいたします。',
   ];
 
-  if (!isChange && names.length <= 1) {
+  if (names.length <= 1) {
     const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
     return [
       'お疲れ様です。',
@@ -855,13 +878,7 @@ export function buildEigyoResignationShareMessage(params: {
   }
 
   const count = Math.max(names.length, 1);
-  const docKind = isChange
-    ? /1-6|就業場所/.test(rawForm)
-      ? '就業場所変更'
-      : '契約変更'
-    : /3-4|受入れ困難/.test(rawForm)
-    ? '退職・受入れ困難'
-    : '退職';
+  const docKind = /3-4|受入れ困難/.test(rawForm) ? '退職・受入れ困難' : '退職';
 
   return [
     'お疲れ様です。',
@@ -920,15 +937,23 @@ export function buildNyukanEigyoPresetMessage(
   }
 
   if (presetId === 'nyukan_change') {
-    const count = Math.max(names.length, 1);
+    const count = names.length || 1;
+    const deadlineStep = deadlineYmd
+      ? `③所管の入管へ2週間以内（${deadlineYmd}まで）に提出`
+      : '③所管の入管へ2週間以内に提出';
+    const targetLine =
+      count > 1
+        ? `【${comp}】${count}名の事業所変更書類お願いいたします。`
+        : `【${comp}】${names[0] ? `${names[0]}様` : '対象者様'}の事業所変更書類お願いいたします。`;
+    const batchLine =
+      count > 1 && names.length > 0 ? `（対象：${names.map((n) => `${n}様`).join('、')}）` : '';
     return [
       'お疲れ様です。',
-      `${comp} ${count}名の就業場所変更書類お願いいたします。`,
-      ...dateLines,
+      targetLine,
+      ...(batchLine ? [batchLine] : []),
       '①こちらの書類を先方へ共有',
       '②ご担当者・署名・署名日をご記入',
-      '③所管の入管へ2週間以内に提出',
-      '',
+      deadlineStep,
       'こちらお願いいたします。',
     ].join('\n');
   }

@@ -1,6 +1,7 @@
 import type {
   Candidate,
   KyujinCompany,
+  PostNaiteiStage,
   ResignationRecord,
   ResignationTurnoverReasonCategory,
   WeeklyFollowupRecord,
@@ -22,12 +23,16 @@ import {
   extractDeclineReason,
   getEffectiveProposedCompany,
   isActualProposedRecord,
+  isPreJoinNaiteiCandidate,
+  POST_NAITEI_STAGE_OPTIONS,
+  resolvePostNaiteiStage,
   splitDesiredIndustriesSafely,
 } from './crmHelpers';
 import {
   PROPOSED_FAILED_STATUSES,
   PROPOSED_JITAI_STATUSES,
 } from '../data/seedData';
+import { getCandidateFreeJinzaiLifecycle } from './dailySpeedupHelpers';
 
 export type TrendVelocityTag = 'hot_surge' | 'rising' | 'steady' | 'cooling';
 
@@ -752,13 +757,52 @@ export function evaluateCompanyTurnoverRanking(params: {
   });
 }
 
+export function buildCompanyTurnoverPillarLines(
+  turnoverRanking: CompanyTurnoverItem[],
+  lang: 'vi' | 'jp'
+): string[] {
+  const highRiskCompanies = turnoverRanking.filter((c) => c.isHighTurnover);
+  if (lang === 'jp') {
+    return [
+      `【受入企業別 離職率・定着分析】`,
+      highRiskCompanies.length > 0
+        ? `🚨 離職率高（25%以上）警戒企業: ${highRiskCompanies
+            .map(
+              (c) =>
+                `${c.companyName} (${c.turnoverRatePct}% · 離職${c.resignationCount}名 · 主因:${c.topReasonJa})`
+            )
+            .join(' / ')}`
+        : `✅ 離職率25%以上の警戒企業はありません。`,
+      ...turnoverRanking.slice(0, 4).map(
+        (c) =>
+          `  - ${c.companyName}: 離職${c.resignationCount}名 / 支援中${c.activeSupportedCount}名 (離職率 ${c.turnoverRatePct}% · 6ヶ月以内 ${c.earlyTurnoverCount}名)`
+      ),
+    ];
+  }
+  return [
+    `【PHÂN TÍCH TỶ LỆ NGHỈ VIỆC & GIỮ CHÂN THEO CÔNG TY】`,
+    highRiskCompanies.length > 0
+      ? `🚨 Cảnh báo công ty nghỉ việc cao (>=25%): ${highRiskCompanies
+          .map(
+            (c) =>
+              `${c.companyName} (${c.turnoverRatePct}% · Nghỉ ${c.resignationCount} · Lý do: ${c.topReasonVi})`
+          )
+          .join(' / ')}`
+      : `✅ Hiện không có công ty nào vượt ngưỡng cảnh báo nghỉ việc 25%.`,
+    ...turnoverRanking.slice(0, 4).map(
+      (c) =>
+        `  - ${c.companyName}: Nghỉ ${c.resignationCount} / Đang shien ${c.activeSupportedCount} (Tỉ lệ ${c.turnoverRatePct}% · Nghỉ sớm <6T: ${c.earlyTurnoverCount})`
+    ),
+  ];
+}
+
 export function buildThreePillarSummaryLines(params: {
   trends: CandidateTrendsAnalysis;
   turnoverRanking: CompanyTurnoverItem[];
   lang: 'vi' | 'jp';
+  includeTurnoverPillar?: boolean;
 }): string[] {
-  const { trends, turnoverRanking, lang } = params;
-  const highRiskCompanies = turnoverRanking.filter((c) => c.isHighTurnover);
+  const { trends, turnoverRanking, lang, includeTurnoverPillar = true } = params;
   const topInds = trends.industryTrends
     .slice(0, 4)
     .map(
@@ -776,46 +820,32 @@ export function buildThreePillarSummaryLines(params: {
     .join(' / ');
 
   if (lang === 'jp') {
-    return [
+    const lines = [
       ``,
       `【第2の柱：求職者トレンド・人気仕事傾向】`,
       `■ 人気分野: ${topInds || '-'}`,
       `■ 人気エリア: ${topAreas || '-'}`,
       `■ 重視条件TOP3: ${topConds || '-'}`,
       ...trends.proposals.map((p) => `  ${p.titleJa}`),
-      ``,
-      `【第3の柱：受入企業別 離職率・定着分析】`,
-      highRiskCompanies.length > 0
-        ? `🚨 離職率高（25%以上）警戒企業: ${highRiskCompanies
-            .map((c) => `${c.companyName} (${c.turnoverRatePct}% · 離職${c.resignationCount}名 · 主因:${c.topReasonJa})`)
-            .join(' / ')}`
-        : `✅ 離職率25%以上の警戒企業はありません。`,
-      ...turnoverRanking.slice(0, 4).map(
-        (c) =>
-          `  - ${c.companyName}: 離職${c.resignationCount}名 / 支援中${c.activeSupportedCount}名 (離職率 ${c.turnoverRatePct}% · 6ヶ月以内 ${c.earlyTurnoverCount}名)`
-      ),
     ];
+    if (includeTurnoverPillar) {
+      lines.push('', ...buildCompanyTurnoverPillarLines(turnoverRanking, lang));
+    }
+    return lines;
   }
 
-  return [
+  const lines = [
     ``,
     `【TRỤ CỘT 2: XU HƯỚNG VIỆC LÀM & NHU CẦU ỨNG VIÊN】`,
     `■ Ngành hot: ${topInds || '-'}`,
     `■ Khu vực hot: ${topAreas || '-'}`,
     `■ Top 3 điều kiện hỏi nhiều nhất: ${topConds || '-'}`,
     ...trends.proposals.map((p) => `  ${p.titleVi}`),
-    ``,
-    `【TRỤ CỘT 3: TỶ LỆ NGHỈ VIỆC & LÝ DO THEO CÔNG TY】`,
-    highRiskCompanies.length > 0
-      ? `🚨 Cảnh báo công ty nghỉ việc cao (>=25%): ${highRiskCompanies
-          .map((c) => `${c.companyName} (${c.turnoverRatePct}% · Nghỉ ${c.resignationCount} · Lý do: ${c.topReasonVi})`)
-          .join(' / ')}`
-      : `✅ Hiện không có công ty nào vượt ngưỡng cảnh báo nghỉ việc 25%.`,
-    ...turnoverRanking.slice(0, 4).map(
-      (c) =>
-        `  - ${c.companyName}: Nghỉ ${c.resignationCount} / Đang shien ${c.activeSupportedCount} (Tỉ lệ ${c.turnoverRatePct}% · Nghỉ sớm <6T: ${c.earlyTurnoverCount})`
-    ),
   ];
+  if (includeTurnoverPillar) {
+    lines.push('', ...buildCompanyTurnoverPillarLines(turnoverRanking, lang));
+  }
+  return lines;
 }
 
 export type DeclineReasonCategoryKey =
@@ -857,9 +887,38 @@ export interface FreeJinzaiChannelComparisonGroup {
   otherCompanyRatePct: number;
 }
 
+export interface FreeJinzaiConvertedSampleItem {
+  candidateId: string;
+  name: string;
+  companyName: string;
+  origin: 'existing_kyujin' | 'new_eigyo_kyujin';
+  freeStartDate: string;
+  convertedDate: string;
+  conversionDays: number | null;
+}
+
+export interface FreeJinzaiLifecycleStats {
+  totalEverFreeCount: number;
+  convertedCount: number;
+  conversionRatePct: number;
+  pendingActiveCount: number;
+  closedBeforeConversionCount: number;
+  pendingUnconvertedTotalCount: number;
+  avgConversionDays: number;
+  conversionDaysSampleCount: number;
+  convertedToExistingCount: number;
+  avgDaysToExisting: number;
+  existingDaysSampleCount: number;
+  convertedToNewEigyoCount: number;
+  avgDaysToNewEigyo: number;
+  newEigyoDaysSampleCount: number;
+  convertedSamples: FreeJinzaiConvertedSampleItem[];
+}
+
 export interface FreeJinzaiComparisonAnalytics {
   freeJinzai: FreeJinzaiChannelComparisonGroup;
   directNomination: FreeJinzaiChannelComparisonGroup;
+  lifecycle: FreeJinzaiLifecycleStats;
 }
 
 export interface DeclineAndLeadTimeAnalytics {
@@ -886,11 +945,125 @@ function diffYmdDaysNonNegative(fromYmd: string, toYmd: string): number | null {
   return days >= 0 ? days : null;
 }
 
+export function evaluateFreeJinzaiLifecycleAnalytics(
+  candidates: Candidate[],
+  kyujins: KyujinCompany[] = []
+): FreeJinzaiLifecycleStats {
+  let totalEverFreeCount = 0;
+  let convertedCount = 0;
+  let pendingActiveCount = 0;
+  let closedBeforeConversionCount = 0;
+  let allDaysSum = 0;
+  let allDaysSamples = 0;
+  let convertedToExistingCount = 0;
+  let existingDaysSum = 0;
+  let existingDaysSamples = 0;
+  let convertedToNewEigyoCount = 0;
+  let newEigyoDaysSum = 0;
+  let newEigyoDaysSamples = 0;
+  const convertedSamples: FreeJinzaiConvertedSampleItem[] = [];
+
+  for (const c of candidates || []) {
+    const lc = getCandidateFreeJinzaiLifecycle(c, kyujins);
+    if (!lc.everFreeJinzai) continue;
+    totalEverFreeCount += 1;
+
+    if (lc.isConverted && lc.conversionOrigin) {
+      convertedCount += 1;
+      if (lc.conversionDays !== null) {
+        allDaysSum += lc.conversionDays;
+        allDaysSamples += 1;
+      }
+      if (lc.conversionOrigin === 'existing_kyujin') {
+        convertedToExistingCount += 1;
+        if (lc.conversionDays !== null) {
+          existingDaysSum += lc.conversionDays;
+          existingDaysSamples += 1;
+        }
+      } else {
+        convertedToNewEigyoCount += 1;
+        if (lc.conversionDays !== null) {
+          newEigyoDaysSum += lc.conversionDays;
+          newEigyoDaysSamples += 1;
+        }
+      }
+      convertedSamples.push({
+        candidateId: c.id,
+        name: String(c.name || c.fbName || c.id).trim(),
+        companyName: lc.convertedCompany,
+        origin: lc.conversionOrigin,
+        freeStartDate: lc.freeStartDate,
+        convertedDate: lc.convertedDate,
+        conversionDays: lc.conversionDays,
+      });
+    } else if (lc.isClosedWhileFree) {
+      closedBeforeConversionCount += 1;
+    } else {
+      pendingActiveCount += 1;
+    }
+  }
+
+  convertedSamples.sort((a, b) =>
+    (b.convertedDate || '').localeCompare(a.convertedDate || '')
+  );
+
+  return {
+    totalEverFreeCount,
+    convertedCount,
+    conversionRatePct:
+      totalEverFreeCount > 0 ? Math.round((convertedCount / totalEverFreeCount) * 100) : 0,
+    pendingActiveCount,
+    closedBeforeConversionCount,
+    pendingUnconvertedTotalCount: pendingActiveCount + closedBeforeConversionCount,
+    avgConversionDays:
+      allDaysSamples > 0 ? Math.round((allDaysSum / allDaysSamples) * 10) / 10 : 0,
+    conversionDaysSampleCount: allDaysSamples,
+    convertedToExistingCount,
+    avgDaysToExisting:
+      existingDaysSamples > 0 ? Math.round((existingDaysSum / existingDaysSamples) * 10) / 10 : 0,
+    existingDaysSampleCount: existingDaysSamples,
+    convertedToNewEigyoCount,
+    avgDaysToNewEigyo:
+      newEigyoDaysSamples > 0 ? Math.round((newEigyoDaysSum / newEigyoDaysSamples) * 10) / 10 : 0,
+    newEigyoDaysSampleCount: newEigyoDaysSamples,
+    convertedSamples,
+  };
+}
+
+export function buildFreeJinzaiLifecycleCopyText(
+  stats: FreeJinzaiLifecycleStats
+): string {
+  const avgAllStr =
+    stats.conversionDaysSampleCount > 0 ? `${stats.avgConversionDays}日` : '集計中';
+  const avgExistStr =
+    stats.existingDaysSampleCount > 0 ? `${stats.avgDaysToExisting}日` : '-';
+  const avgNewStr =
+    stats.newEigyoDaysSampleCount > 0 ? `${stats.avgDaysToNewEigyo}日` : '-';
+  const lines = [
+    '【🌟 フリー人材 企業決定・転換実績（実数集計）】',
+    `・累計フリー人材提案数：${stats.totalEverFreeCount}名`,
+    `・企業指定へ転換済み（元フリー人材）：${stats.convertedCount}名（転換率 ${stats.conversionRatePct}%・平均転換日数 ${avgAllStr}）`,
+    `  ├ 既存求人（登録済みKyujin）へ転換：${stats.convertedToExistingCount}名（平均 ${avgExistStr}）`,
+    `  └ 新規開拓求人（営業開拓）へ転換：${stats.convertedToNewEigyoCount}名（平均 ${avgNewStr}）`,
+    `・未転換・企業選定中（待機中）：${stats.pendingUnconvertedTotalCount}名（稼働待機 ${stats.pendingActiveCount}名${stats.closedBeforeConversionCount > 0 ? `／転換前辞退・終了 ${stats.closedBeforeConversionCount}名` : ''}）`,
+  ];
+  if (stats.convertedSamples.length > 0) {
+    lines.push('・主な転換実績（直近）：');
+    stats.convertedSamples.slice(0, 6).forEach((s) => {
+      const originLabel = s.origin === 'existing_kyujin' ? '既存求人' : '新規開拓求人';
+      const dayTag = s.conversionDays !== null ? `${s.conversionDays}日` : '日付記録なし';
+      lines.push(`  - ${s.name} → ${s.companyName}（${originLabel}・${dayTag}）`);
+    });
+  }
+  return lines.join('\n');
+}
+
 export function evaluateDeclineAndLeadTimeAnalytics(params: {
   candidates: Candidate[];
+  kyujins?: KyujinCompany[];
   todayYmd?: string;
 }): DeclineAndLeadTimeAnalytics {
-  const { candidates, todayYmd = getJstTodayYmd() } = params;
+  const { candidates, kyujins = [], todayYmd = getJstTodayYmd() } = params;
 
   const reasonCounts: Record<DeclineReasonCategoryKey, number> = {
     interview_delay_long: 0,
@@ -1204,6 +1377,8 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
       acc.totalCount > 0 ? Math.round((acc.otherCompanyCount / acc.totalCount) * 100) : 0,
   });
 
+  const lifecycle = evaluateFreeJinzaiLifecycleAnalytics(candidates, kyujins);
+
   return {
     totalDeclineCases,
     longInterviewDelayCases,
@@ -1216,6 +1391,7 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
     freeJinzaiComparison: {
       freeJinzai: toComparisonGroup(freeAcc),
       directNomination: toComparisonGroup(directAcc),
+      lifecycle,
     },
   };
 }
@@ -1885,13 +2061,17 @@ export function evaluateMultiMetricPeriodReport(params: {
 
 export function buildMonthlyTrendSummaryCopyText(
   report: MultiMetricPeriodReport,
-  lang: 'vi' | 'jp' = 'jp'
+  lang: 'vi' | 'jp' = 'jp',
+  options?: { excludeResignation?: boolean }
 ): string[] {
+  const excludeResignation = Boolean(options?.excludeResignation);
   const lines: string[] = [];
   if (lang === 'jp') {
     lines.push(`【${report.range.labelJa}】`);
     lines.push(
-      `■ 期間実績: 登録 ${report.registeredCount}名 / 面談 ${report.mendanCount}名 / 推薦 ${report.proposedCount}名 / 面接 ${report.interviewCount}名 / 内定 ${report.naiteiCount}名 / 入社 ${report.joinedCount}名 / 退職 ${report.resignedCount}名`
+      `■ 期間実績: 登録 ${report.registeredCount}名 / 面談 ${report.mendanCount}名 / 推薦 ${report.proposedCount}名 / 面接 ${report.interviewCount}名 / 内定 ${report.naiteiCount}名 / 入社 ${report.joinedCount}名${
+        excludeResignation ? '' : ` / 退職 ${report.resignedCount}名`
+      }`
     );
     lines.push(
       `■ 提案前見送り内訳: 面談前見送り(相談終了) ${report.preProposalClosedCount}名 / 面談後・提案不可 ${report.postMendanUnproposableCount}名`
@@ -1901,7 +2081,9 @@ export function buildMonthlyTrendSummaryCopyText(
       lines.push('【📊 月別推移サマリー】');
       report.monthlyRows.forEach((row) => {
         lines.push(
-          `  - ${row.monthYm}: 登録 ${row.registeredCount}名 / 面談 ${row.mendanCount}名 / 推薦 ${row.proposedCount}名 / 内定 ${row.naiteiCount}名 / 入社 ${row.joinedCount}名 / 退職 ${row.resignedCount}名`
+          `  - ${row.monthYm}: 登録 ${row.registeredCount}名 / 面談 ${row.mendanCount}名 / 推薦 ${row.proposedCount}名 / 内定 ${row.naiteiCount}名 / 入社 ${row.joinedCount}名${
+            excludeResignation ? '' : ` / 退職 ${row.resignedCount}名`
+          }`
         );
       });
     }
@@ -1910,7 +2092,9 @@ export function buildMonthlyTrendSummaryCopyText(
 
   lines.push(`【${report.range.labelVi}】`);
   lines.push(
-    `■ Thực tế kỳ này: Đăng ký ${report.registeredCount} · Mendan ${report.mendanCount} · Đề xuất ${report.proposedCount} · Phỏng vấn ${report.interviewCount} · Naitei ${report.naiteiCount} · Nhập cty ${report.joinedCount} · Nghỉ việc ${report.resignedCount}`
+    `■ Thực tế kỳ này: Đăng ký ${report.registeredCount} · Mendan ${report.mendanCount} · Đề xuất ${report.proposedCount} · Phỏng vấn ${report.interviewCount} · Naitei ${report.naiteiCount} · Nhập cty ${report.joinedCount}${
+      excludeResignation ? '' : ` · Nghỉ việc ${report.resignedCount}`
+    }`
   );
   lines.push(
     `■ Dừng trước Teian: Trước Mendan ${report.preProposalClosedCount} · Sau Mendan không thể Teian ${report.postMendanUnproposableCount}`
@@ -1920,10 +2104,262 @@ export function buildMonthlyTrendSummaryCopyText(
     lines.push('【📊 XU HƯỚNG TỪNG THÁNG (月別推移サマリー)】');
     report.monthlyRows.forEach((row) => {
       lines.push(
-        `  - ${row.monthYm}: ĐK ${row.registeredCount} / Mendan ${row.mendanCount} / Đề xuất ${row.proposedCount} / Naitei ${row.naiteiCount} / Nhập cty ${row.joinedCount} / Nghỉ ${row.resignedCount}`
+        `  - ${row.monthYm}: ĐK ${row.registeredCount} / Mendan ${row.mendanCount} / Đề xuất ${row.proposedCount} / Naitei ${row.naiteiCount} / Nhập cty ${row.joinedCount}${
+          excludeResignation ? '' : ` / Nghỉ ${row.resignedCount}`
+        }`
       );
     });
   }
+  return lines;
+}
+
+export type NaiteiChannelSourceKey =
+  | 'personal'
+  | 'company'
+  | 'line'
+  | 'pt'
+  | 'school'
+  | 'other';
+
+export interface NaiteiChannelBreakdownRow {
+  key: NaiteiChannelSourceKey;
+  labelJa: string;
+  labelVi: string;
+  barClass: string;
+  totalRegistered: number;
+  naiteiCount: number;
+  naiteiSharePct: number;
+  conversionRatePct: number;
+}
+
+export interface NaiteiPreJoinPersonItem {
+  candidate: Candidate;
+  displayName: string;
+  companyName: string;
+  progressStatus: string;
+  stage: PostNaiteiStage;
+  visaSubmissionDeadline: string;
+  expectedJoinDate: string;
+  channelKey: NaiteiChannelSourceKey;
+  channelLabelJa: string;
+  visaDeadlineDaysLeft: number | null;
+}
+
+export interface NaiteiPrepAndChannelAnalytics {
+  totalNaiteiAchievers: number;
+  totalCandidatesInScope: number;
+  overallNaiteiRatePct: number;
+  channelRows: NaiteiChannelBreakdownRow[];
+  preJoinList: NaiteiPreJoinPersonItem[];
+  stageCounts: {
+    docs_prep: number;
+    visa_pending: number;
+    visa_approved: number;
+    totalPreJoin: number;
+  };
+}
+
+const NAITEI_ACHIEVED_STATUS_SET = new Set<string>([
+  '内定',
+  '内定承諾',
+  '入社手続き中',
+  '入社済み',
+  '入社済み（他部署引継ぎ完了）',
+]);
+
+export function resolveCandidateChannelSourceKey(
+  cand: Partial<Candidate> = {}
+): NaiteiChannelSourceKey {
+  if (cand._isSchool || cand.channel === 'school') return 'school';
+  const ch = String(cand.channel || 'personal').trim().toLowerCase();
+  if (ch === 'company') return 'company';
+  if (ch === 'line') return 'line';
+  if (ch === 'pt') return 'pt';
+  if (ch === 'other' || ch === 'referral') return 'other';
+  return 'personal';
+}
+
+const NAITEI_CHANNEL_DEFS: Array<{
+  key: NaiteiChannelSourceKey;
+  labelJa: string;
+  labelVi: string;
+  barClass: string;
+}> = [
+  { key: 'personal', labelJa: 'FB個人', labelVi: 'FB個人 (FB cá nhân)', barClass: 'bg-[#16A34A]' },
+  { key: 'company', labelJa: 'FB会社公式', labelVi: 'FB会社公式 (FB công ty)', barClass: 'bg-sky-500' },
+  { key: 'line', labelJa: 'LINE', labelVi: 'LINE', barClass: 'bg-emerald-500' },
+  { key: 'pt', labelJa: 'PT提携', labelVi: 'PT提携 (Đối tác PT)', barClass: 'bg-purple-500' },
+  { key: 'school', labelJa: '日本語学校', labelVi: '日本語学校 (Trường tiếng)', barClass: 'bg-indigo-500' },
+  { key: 'other', labelJa: 'その他・直接紹介', labelVi: 'その他・直接紹介 (Khác/Giới thiệu)', barClass: 'bg-amber-500' },
+];
+
+export function evaluateNaiteiPrepAndChannelAnalytics(params: {
+  candidates: Candidate[];
+  todayYmd?: string;
+}): NaiteiPrepAndChannelAnalytics {
+  const { candidates, todayYmd = getJstTodayYmd() } = params;
+  const regMap: Record<NaiteiChannelSourceKey, number> = {
+    personal: 0,
+    company: 0,
+    line: 0,
+    pt: 0,
+    school: 0,
+    other: 0,
+  };
+  const naiteiMap: Record<NaiteiChannelSourceKey, number> = {
+    personal: 0,
+    company: 0,
+    line: 0,
+    pt: 0,
+    school: 0,
+    other: 0,
+  };
+
+  let totalNaiteiAchievers = 0;
+  const preJoinList: NaiteiPreJoinPersonItem[] = [];
+  const stageCounts = {
+    docs_prep: 0,
+    visa_pending: 0,
+    visa_approved: 0,
+    totalPreJoin: 0,
+  };
+
+  const todayMs = (() => {
+    const m = todayYmd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return Date.now();
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  })();
+
+  (candidates || []).forEach((c) => {
+    const chKey = resolveCandidateChannelSourceKey(c);
+    regMap[chKey] += 1;
+    const st = String(c.progressStatus || '').trim();
+    if (NAITEI_ACHIEVED_STATUS_SET.has(st)) {
+      naiteiMap[chKey] += 1;
+      totalNaiteiAchievers += 1;
+    }
+    if (isPreJoinNaiteiCandidate(c)) {
+      const stage = resolvePostNaiteiStage(c) || 'docs_prep';
+      stageCounts[stage] += 1;
+      stageCounts.totalPreJoin += 1;
+      const visaDeadline = normalizeFlexibleDateToYmd(c.visaSubmissionDeadline) || String(c.visaSubmissionDeadline || '').trim();
+      const joinDate = normalizeFlexibleDateToYmd(c.expectedJoinDate) || String(c.expectedJoinDate || '').trim();
+      let visaDeadlineDaysLeft: number | null = null;
+      const dMatch = visaDeadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (dMatch) {
+        const dMs = Date.UTC(Number(dMatch[1]), Number(dMatch[2]) - 1, Number(dMatch[3]));
+        visaDeadlineDaysLeft = Math.round((dMs - todayMs) / 86400000);
+      }
+      const chDef = NAITEI_CHANNEL_DEFS.find((d) => d.key === chKey) || NAITEI_CHANNEL_DEFS[0];
+      preJoinList.push({
+        candidate: c,
+        displayName: String(c.name || c.fbName || '氏名未設定').trim(),
+        companyName: String(c.naiteiCompany || getEffectiveProposedCompany(c) || '企業未設定').trim(),
+        progressStatus: st,
+        stage,
+        visaSubmissionDeadline: visaDeadline,
+        expectedJoinDate: joinDate,
+        channelKey: chKey,
+        channelLabelJa: chDef.labelJa,
+        visaDeadlineDaysLeft,
+      });
+    }
+  });
+
+  const stagePriority: Record<PostNaiteiStage, number> = {
+    docs_prep: 0,
+    visa_pending: 1,
+    visa_approved: 2,
+  };
+  preJoinList.sort((a, b) => {
+    const sa = stagePriority[a.stage];
+    const sb = stagePriority[b.stage];
+    if (sa !== sb) return sa - sb;
+    const da = a.visaSubmissionDeadline || a.expectedJoinDate || '9999-12-31';
+    const db = b.visaSubmissionDeadline || b.expectedJoinDate || '9999-12-31';
+    return da.localeCompare(db);
+  });
+
+  const channelRows: NaiteiChannelBreakdownRow[] = NAITEI_CHANNEL_DEFS.map((def) => {
+    const totalRegistered = regMap[def.key];
+    const naiteiCount = naiteiMap[def.key];
+    const naiteiSharePct =
+      totalNaiteiAchievers > 0
+        ? Math.round((naiteiCount / totalNaiteiAchievers) * 1000) / 10
+        : 0;
+    const conversionRatePct =
+      totalRegistered > 0
+        ? Math.round((naiteiCount / totalRegistered) * 1000) / 10
+        : 0;
+    return {
+      key: def.key,
+      labelJa: def.labelJa,
+      labelVi: def.labelVi,
+      barClass: def.barClass,
+      totalRegistered,
+      naiteiCount,
+      naiteiSharePct,
+      conversionRatePct,
+    };
+  });
+
+  const totalCandidatesInScope = (candidates || []).length;
+  const overallNaiteiRatePct =
+    totalCandidatesInScope > 0
+      ? Math.round((totalNaiteiAchievers / totalCandidatesInScope) * 1000) / 10
+      : 0;
+
+  return {
+    totalNaiteiAchievers,
+    totalCandidatesInScope,
+    overallNaiteiRatePct,
+    channelRows,
+    preJoinList,
+    stageCounts,
+  };
+}
+
+export function buildNaiteiChannelAndPrepCopyLines(
+  analytics: NaiteiPrepAndChannelAnalytics,
+  lang: 'vi' | 'jp' = 'jp'
+): string[] {
+  const lines: string[] = [];
+  if (lang === 'jp') {
+    lines.push(
+      `【🏆 内定者の流入経路（経由チャネル別内訳 計${analytics.totalNaiteiAchievers}名／全体内定率 ${analytics.overallNaiteiRatePct}%）】`
+    );
+    analytics.channelRows.forEach((r) => {
+      lines.push(
+        `  - ${r.labelJa}: ${r.naiteiCount}名（構成比 ${r.naiteiSharePct}% ／ 登録${r.totalRegistered}名→内定転換率 ${r.conversionRatePct}%）`
+      );
+    });
+    lines.push('');
+    lines.push(
+      `【🛂 内定〜入社前 進捗内訳（計${analytics.stageCounts.totalPreJoin}名）】`
+    );
+    POST_NAITEI_STAGE_OPTIONS.forEach((opt) => {
+      const cnt = analytics.stageCounts[opt.id];
+      lines.push(`  - ${opt.labelJa}: ${cnt}名`);
+    });
+    return lines;
+  }
+
+  lines.push(
+    `【🏆 NGUỒN ỨNG VIÊN ĐẠT NAITEI (Tổng ${analytics.totalNaiteiAchievers} người / Tỷ lệ chung ${analytics.overallNaiteiRatePct}%)】`
+  );
+  analytics.channelRows.forEach((r) => {
+    lines.push(
+      `  - ${r.labelJa}: ${r.naiteiCount} người (Tỷ trọng ${r.naiteiSharePct}% / ĐK ${r.totalRegistered}→Naitei ${r.conversionRatePct}%)`
+    );
+  });
+  lines.push('');
+  lines.push(
+    `【🛂 CHI TIẾT NHÓM 内定〜入社前 (Tổng ${analytics.stageCounts.totalPreJoin} người)】`
+  );
+  POST_NAITEI_STAGE_OPTIONS.forEach((opt) => {
+    const cnt = analytics.stageCounts[opt.id];
+    lines.push(`  - ${opt.labelJa}: ${cnt} người`);
+  });
   return lines;
 }
 

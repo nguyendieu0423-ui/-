@@ -56,6 +56,10 @@ export type ProposedGroupFilter =
   | 'jitai'
   | 'all';
 
+export type PostNaiteiStage = 'docs_prep' | 'visa_pending' | 'visa_approved';
+
+export type NaiteiSubFilter = 'all' | PostNaiteiStage | 'joined';
+
 export type JitaiSubFilter =
   | 'all'
   | '他社内定・支援終了'
@@ -147,6 +151,12 @@ export interface Candidate {
   resumeReminderDate?: string;
   autoDeclinedReason?: string;
   accountLostNote?: string;
+  wasFreeJinzai?: boolean;
+  freeJinzaiStartDate?: string;
+  freeJinzaiConvertedDate?: string;
+  freeJinzaiConvertedCompany?: string;
+  freeJinzaiConversionOrigin?: 'existing_kyujin' | 'new_eigyo_kyujin';
+  postNaiteiStage?: PostNaiteiStage;
   _isSchool?: boolean;
 }
 
@@ -275,6 +285,7 @@ export interface KyujinSlot {
   fbPostedDates?: string[];
   fbPostCount?: number;
   lastFbPostedDate?: string;
+  createdAt?: string;
 }
 
 export interface KyujinCompany {
@@ -293,6 +304,7 @@ export interface KyujinCompany {
   ngConditions?: string[];
   targetVisa?: string;
   acceptedVisas?: string[];
+  createdAt?: string;
   areaBreakdown: KyujinSlot[];
 }
 

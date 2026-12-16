@@ -37,6 +37,8 @@ interface MonthlyKpiPanelProps {
   weeklyFollowups: WeeklyFollowupRecord[];
   monthlyTargets: KpiMonthlyTargetMap;
   kpiSettings: KpiEvaluationSettings;
+  selectedMonth?: string;
+  onSelectMonth?: (monthYm: string) => void;
   onUpdateMonthlyTarget: (monthYm: string, targetPoints: number) => void;
   onUpdateKpiSettings: (next: KpiEvaluationSettings) => void;
   onResetKpiSettings: () => void;
@@ -52,6 +54,8 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
   weeklyFollowups,
   monthlyTargets,
   kpiSettings,
+  selectedMonth: controlledSelectedMonth,
+  onSelectMonth,
   onUpdateMonthlyTarget,
   onUpdateKpiSettings,
   onResetKpiSettings,
@@ -64,7 +68,12 @@ export const MonthlyKpiPanel: React.FC<MonthlyKpiPanelProps> = ({
   const todayYmd = getJstTodayYmd();
   const currentYm = todayYmd.slice(0, 7);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentYm);
+  const [internalSelectedMonth, setInternalSelectedMonth] = useState<string>(currentYm);
+  const selectedMonth = controlledSelectedMonth || internalSelectedMonth;
+  const setSelectedMonth = (nextYm: string) => {
+    setInternalSelectedMonth(nextYm);
+    onSelectMonth?.(nextYm);
+  };
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [simPersonal, setSimPersonal] = useState<number>(0);
   const [simReferral, setSimReferral] = useState<number>(0);

@@ -1,6 +1,7 @@
 import type {
   Candidate,
   ContractChangeRecord,
+  KyujinCompany,
   ResignationRecord,
   WeeklyFollowupRecord,
 } from '../types/crm';
@@ -14,6 +15,7 @@ import {
   hasCandidateKaigoFukushishi,
   isPlaceholderExtractionVal,
   normalizeJobChangeReason,
+  normalizeKyujinCompanyName,
   parseChatIntoUpdates,
   parseFlexibleDateToTimestamp,
   stripRemarkParenNote,
@@ -313,12 +315,22 @@ export function parseCandidateReplyQuickPatch(
     /^(?:[-・*•\s]*)?(?:希望分野|希望職種|希望業種|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?)\s*[：:]/im.test(
       normalizedInput
     );
+  const hasExplicitExperienceLabel =
+    /^(?:[-・*•\s]*)?(?:日本での職歴(?:・経験(?:・資格詳細)?)?|職歴|経験詳細|kinh\s*nghiệm(?:\s*&\s*bằng\s*cấp.*)?)\s*[：:]/im.test(
+      normalizedInput
+    );
   const hasDesiredJobIntent =
-    /(?:探してい|希望|転職したい|やりたい|nguyện\s*vọng|muốn\s*(?:tìm|làm|chuyển|đổi)|đang\s*tìm|cần\s*tìm|xin\s*việc|mong\s*muốn)/i.test(
+    /(?:探してい|探して|希望|転職したい|転職を|やりた|働きた|nguyện\s*vọng|muốn\s*(?:tìm|làm|chuyển|đổi)|đang\s*tìm|cần\s*tìm|xin\s*việc|mong\s*muốn)/i.test(
+      normalizedInput
+    );
+  const hasCurrentWorkSignal =
+    /(?:今(?:は|まで|私は)?|現在|いま|hiện(?:\s*tại)?|đang\s*làm|từng\s*làm|前職|以前は?|働いて(?:い|ま)|やって(?:い|ま)|勤めて(?:い|ま)|勤務して(?:い|ま)|仕事(?:を|は)(?:やって|して))/i.test(
       normalizedInput
     );
   const isSentenceLikeFbValue = (v: string): boolean =>
-    /[。？！?!、]|(?:です|ます|ました|ている|やって|働いて|探して|私は|今私は|現在)/.test(v);
+    /[。？！?!、]|(?:です|ます|ました|ている|てます|やって|働いて|探して|して|私は|今私は|現在|仕事を|hiện\s*đang|đang\s*làm|tìm\s*việc)/i.test(
+      v
+    );
 
   const kvCopyKeys: Array<keyof Candidate> = [
     'kintoneId',
@@ -358,18 +370,32 @@ export function parseCandidateReplyQuickPatch(
     if (typeof val === 'string' && val.trim() && !isPlaceholderExtractionVal(val)) {
       const trimmedVal = val.trim();
       if (key === 'fbName') {
-        if (isSentenceLikeFbValue(trimmedVal)) continue;
-        if (existingPerson?.fbName && existingPerson.fbName.trim() && !hasExplicitFbLabel) {
+        // NEVER overwrite FBアカウント名 from candidate reply messages unless explicitly labeled as FB名/FBアカウント名
+        if (!hasExplicitFbLabel || isSentenceLikeFbValue(trimmedVal)) {
+          continue;
+        }
+        if (existingPerson?.fbName && existingPerson.fbName.trim()) {
           continue;
         }
       }
       if (key === 'desiredIndustry') {
+        if (!hasExplicitIndustryLabel && !hasDesiredJobIntent) {
+          if (existingPerson?.desiredIndustry?.trim() || hasCurrentWorkSignal) {
+            continue;
+          }
+        }
+      }
+      if (key === 'japanExperience') {
+        const existingExp = String(existingPerson?.japanExperience || '').trim();
         if (
-          existingPerson?.desiredIndustry &&
-          existingPerson.desiredIndustry.trim() &&
-          !hasExplicitIndustryLabel &&
-          !hasDesiredJobIntent
+          !hasExplicitExperienceLabel &&
+          existingExp &&
+          !isPlaceholderExtractionVal(existingExp) &&
+          !/^(?:未経験|なし|無)$/.test(existingExp)
         ) {
+          (updates as Record<string, unknown>)[key] = existingExp.includes(trimmedVal)
+            ? existingExp
+            : `${existingExp}／${trimmedVal}`;
           continue;
         }
       }
@@ -1237,20 +1263,334 @@ export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
   return lines.join('\n');
 }
 
-export function isFreeJinzaiCandidate(person: Partial<Candidate> = {}): boolean {
-  const effective = String(getEffectiveProposedCompany(person) || '').trim();
-  const direct = String(person.proposedCompany || '').trim();
-  if (
-    effective.includes(FREE_JINZAI_COMPANY_VALUE) ||
-    direct.includes(FREE_JINZAI_COMPANY_VALUE)
-  ) {
-    return true;
+const EMPTY_FREE_COMPANY_RX = /^(?:-|—|ー|－|なし|無|未設定|未定|不明|n\/a|none|null)$/i;
+const FREE_JINZAI_CLOSED_STATUS_RX =
+  /^(?:他社内定・支援終了|辞退|辞退（連絡途絶）|連絡途絶（対応終了）|見送り（面談前）|面談後・提案不可|不合格|お見送り|内定辞退|選考中辞退)$/;
+
+function isCleanSpecificCompanyName(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s || EMPTY_FREE_COMPANY_RX.test(s)) return '';
+  if (s.includes(FREE_JINZAI_COMPANY_VALUE)) return '';
+  return s;
+}
+
+function getCurrentSpecificProposedCompany(person: Partial<Candidate> = {}): string {
+  const naitei = isCleanSpecificCompanyName(person.naiteiCompany);
+  if (naitei) return naitei;
+  const direct = isCleanSpecificCompanyName(person.proposedCompany);
+  if (direct) return direct;
+  const effective = isCleanSpecificCompanyName(getEffectiveProposedCompany(person));
+  if (effective && !String(person.proposedCompany || '').includes(FREE_JINZAI_COMPANY_VALUE)) {
+    return effective;
   }
-  return Array.isArray(person.proposalHistory)
-    ? person.proposalHistory.some((h) =>
-        String(h.companyName || '').includes(FREE_JINZAI_COMPANY_VALUE)
+  if (Array.isArray(person.proposalHistory) && person.proposalHistory.length > 0) {
+    const validEntries = person.proposalHistory.filter((h) => {
+      const c = String(h?.companyName || '').trim();
+      return Boolean(c) && !EMPTY_FREE_COMPANY_RX.test(c) && h?.actionType !== 'sent';
+    });
+    if (validEntries.length > 0) {
+      const latest = validEntries[validEntries.length - 1];
+      const latestSpec = isCleanSpecificCompanyName(latest?.companyName);
+      if (latestSpec) return latestSpec;
+    }
+  }
+  return '';
+}
+
+function extractDateFromTextLine(line: string, fallbackYear: string): string {
+  const isoM = line.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
+  if (isoM) {
+    return `${isoM[1]}-${isoM[2].padStart(2, '0')}-${isoM[3].padStart(2, '0')}`;
+  }
+  const mdM = line.match(/\b(\d{1,2})\/(\d{1,2})\b/);
+  if (mdM && /^\d{4}$/.test(fallbackYear)) {
+    return `${fallbackYear}-${mdM[1].padStart(2, '0')}-${mdM[2].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+function diffFreeLifecycleDays(fromYmd: string, toYmd: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) {
+    return null;
+  }
+  const [fy, fm, fd] = fromYmd.split('-').map(Number);
+  const [ty, tm, td] = toYmd.split('-').map(Number);
+  const days = Math.floor(
+    (Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000
+  );
+  return days >= 0 && days <= 180 ? days : null;
+}
+
+export function isFreeJinzaiCandidate(person: Partial<Candidate> = {}): boolean {
+  const naitei = isCleanSpecificCompanyName(person.naiteiCompany);
+  if (naitei) return false;
+  const direct = String(person.proposedCompany || '').trim();
+  if (direct && !EMPTY_FREE_COMPANY_RX.test(direct)) {
+    return direct.includes(FREE_JINZAI_COMPANY_VALUE);
+  }
+  const effective = String(getEffectiveProposedCompany(person) || '').trim();
+  if (effective && !EMPTY_FREE_COMPANY_RX.test(effective)) {
+    return effective.includes(FREE_JINZAI_COMPANY_VALUE);
+  }
+  if (Array.isArray(person.proposalHistory) && person.proposalHistory.length > 0) {
+    const validEntries = person.proposalHistory.filter((h) => {
+      const c = String(h?.companyName || '').trim();
+      return Boolean(c) && !EMPTY_FREE_COMPANY_RX.test(c) && h?.actionType !== 'sent';
+    });
+    if (validEntries.length > 0) {
+      const latest = validEntries[validEntries.length - 1];
+      return String(latest?.companyName || '').includes(FREE_JINZAI_COMPANY_VALUE);
+    }
+  }
+  return false;
+}
+
+export function classifyCompanyOriginInKyujinCatalog(
+  companyName: string,
+  kyujins: KyujinCompany[] = [],
+  freeStartYmd = ''
+): 'existing_kyujin' | 'new_eigyo_kyujin' {
+  const raw = String(companyName || '').trim();
+  if (!raw) return 'new_eigyo_kyujin';
+  const codeMatch = raw.match(/#([A-Za-z]?\d{2,5})/);
+  const targetCode = codeMatch ? codeMatch[1].toLowerCase() : '';
+  const stripped = raw
+    .replace(/[#＃][A-Za-z0-9_-]+/g, ' ')
+    .replace(/[（(][^()（）]*[)）]/g, ' ')
+    .trim();
+  const normTarget = normalizeKyujinCompanyName(stripped).toLowerCase();
+
+  for (const comp of kyujins || []) {
+    const kNorm = normalizeKyujinCompanyName(comp.companyName || '').toLowerCase();
+    const nameMatched =
+      Boolean(normTarget && kNorm) &&
+      (kNorm === normTarget ||
+        (normTarget.length >= 3 && (kNorm.includes(normTarget) || normTarget.includes(kNorm))));
+    const codeMatched =
+      Boolean(targetCode) &&
+      (comp.areaBreakdown || []).some(
+        (sl) => String(sl.jobCode || '').replace(/^#+/, '').trim().toLowerCase() === targetCode
+      );
+    if (nameMatched || (codeMatched && !normTarget)) {
+      const compCreated = normalizeFlexibleDateToYmd(comp.createdAt?.slice(0, 10));
+      const matchedSlot = targetCode
+        ? (comp.areaBreakdown || []).find(
+            (sl) => String(sl.jobCode || '').replace(/^#+/, '').trim().toLowerCase() === targetCode
+          )
+        : undefined;
+      const slotCreated = normalizeFlexibleDateToYmd(matchedSlot?.createdAt?.slice(0, 10));
+      const refCreated = slotCreated || compCreated;
+      if (freeStartYmd && refCreated && refCreated > freeStartYmd) {
+        return 'new_eigyo_kyujin';
+      }
+      return 'existing_kyujin';
+    }
+  }
+  return 'new_eigyo_kyujin';
+}
+
+export interface CandidateFreeJinzaiLifecycle {
+  everFreeJinzai: boolean;
+  isCurrentlyFreeJinzai: boolean;
+  isConverted: boolean;
+  freeStartDate: string;
+  convertedDate: string;
+  convertedCompany: string;
+  conversionOrigin: 'existing_kyujin' | 'new_eigyo_kyujin' | null;
+  conversionDays: number | null;
+  isClosedWhileFree: boolean;
+}
+
+export function getCandidateFreeJinzaiLifecycle(
+  person: Partial<Candidate> = {},
+  kyujins: KyujinCompany[] = []
+): CandidateFreeJinzaiLifecycle {
+  const currentSpecificCompany = getCurrentSpecificProposedCompany(person);
+  const directStr = String(person.proposedCompany || '').trim();
+  const effectiveStr = String(getEffectiveProposedCompany(person) || '').trim();
+  const hist = Array.isArray(person.proposalHistory) ? person.proposalHistory : [];
+  const hasFreeInHist = hist.some((h) =>
+    String(h?.companyName || '').includes(FREE_JINZAI_COMPANY_VALUE)
+  );
+  const combinedNotes = `${person.memo || ''}\n${person.negotiationLog || ''}`;
+  const hasFreeInNotes = /フリー人材/.test(combinedNotes);
+  const hasFreeInTimeline = Array.isArray(person.lifecycleTimeline)
+    ? person.lifecycleTimeline.some((ev) =>
+        /フリー人材/.test(`${ev?.titleJa || ''} ${ev?.detail || ''}`)
       )
     : false;
+
+  const everFreeJinzai = Boolean(
+    person.wasFreeJinzai ||
+      person.freeJinzaiStartDate ||
+      directStr.includes(FREE_JINZAI_COMPANY_VALUE) ||
+      effectiveStr.includes(FREE_JINZAI_COMPANY_VALUE) ||
+      hasFreeInHist ||
+      hasFreeInNotes ||
+      hasFreeInTimeline
+  );
+
+  if (!everFreeJinzai) {
+    return {
+      everFreeJinzai: false,
+      isCurrentlyFreeJinzai: false,
+      isConverted: false,
+      freeStartDate: '',
+      convertedDate: '',
+      convertedCompany: '',
+      conversionOrigin: null,
+      conversionDays: null,
+      isClosedWhileFree: false,
+    };
+  }
+
+  const isCurrentlyFreeJinzai = isFreeJinzaiCandidate(person);
+  const convertedCompany = !isCurrentlyFreeJinzai
+    ? currentSpecificCompany || String(person.freeJinzaiConvertedCompany || '').trim()
+    : '';
+  const isConverted = !isCurrentlyFreeJinzai && Boolean(convertedCompany);
+
+  const fallbackYear =
+    normalizeFlexibleDateToYmd(person.proposalDate)?.slice(0, 4) ||
+    normalizeFlexibleDateToYmd(person.registeredDate)?.slice(0, 4) ||
+    normalizeFlexibleDateToYmd(person.updatedAt?.slice(0, 10))?.slice(0, 4) ||
+    getJstTodayYmd().slice(0, 4);
+
+  let freeStartDate = normalizeFlexibleDateToYmd(person.freeJinzaiStartDate);
+  if (!freeStartDate) {
+    const freeHistDates = hist
+      .filter((h) => String(h?.companyName || '').includes(FREE_JINZAI_COMPANY_VALUE))
+      .map((h) => normalizeFlexibleDateToYmd(h?.date))
+      .filter(Boolean)
+      .sort();
+    freeStartDate = freeHistDates[0] || '';
+  }
+  if (!freeStartDate && hasFreeInNotes) {
+    const freeLines = combinedNotes
+      .split(/\r?\n/)
+      .filter((l) => l.includes(FREE_JINZAI_COMPANY_VALUE));
+    for (const ln of freeLines) {
+      const d = extractDateFromTextLine(ln, fallbackYear);
+      if (d) {
+        freeStartDate = d;
+        break;
+      }
+    }
+  }
+  if (!freeStartDate && isCurrentlyFreeJinzai) {
+    freeStartDate =
+      normalizeFlexibleDateToYmd(person.proposalDate) ||
+      normalizeFlexibleDateToYmd(person.mendanDate) ||
+      normalizeFlexibleDateToYmd(person.registeredDate);
+  }
+  if (!freeStartDate) {
+    freeStartDate =
+      normalizeFlexibleDateToYmd(person.mendanDate) ||
+      normalizeFlexibleDateToYmd(person.registeredDate);
+  }
+
+  let convertedDate = '';
+  if (isConverted) {
+    convertedDate = normalizeFlexibleDateToYmd(person.freeJinzaiConvertedDate);
+    if (!convertedDate) {
+      const specificHistDates = hist
+        .filter((h) => {
+          const c = isCleanSpecificCompanyName(h?.companyName);
+          return Boolean(c) && h?.actionType !== 'sent';
+        })
+        .map((h) => normalizeFlexibleDateToYmd(h?.date))
+        .filter((d) => Boolean(d) && (!freeStartDate || d >= freeStartDate))
+        .sort();
+      convertedDate = specificHistDates[0] || '';
+    }
+    if (!convertedDate) {
+      const propYmd = normalizeFlexibleDateToYmd(person.proposalDate);
+      if (propYmd && (!freeStartDate || propYmd >= freeStartDate)) {
+        convertedDate = propYmd;
+      }
+    }
+    if (!convertedDate) {
+      const cleanCompName = normalizeKyujinCompanyName(
+        convertedCompany.replace(/[#＃][A-Za-z0-9_-]+/g, '')
+      );
+      const lines = combinedNotes.split(/\r?\n/);
+      for (const ln of lines) {
+        if (cleanCompName && ln.includes(cleanCompName)) {
+          const d = extractDateFromTextLine(ln, fallbackYear);
+          if (d && (!freeStartDate || d >= freeStartDate)) {
+            convertedDate = d;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const conversionOrigin: 'existing_kyujin' | 'new_eigyo_kyujin' | null = isConverted
+    ? person.freeJinzaiConversionOrigin ||
+      classifyCompanyOriginInKyujinCatalog(convertedCompany, kyujins, freeStartDate)
+    : null;
+
+  const conversionDays =
+    isConverted && freeStartDate && convertedDate
+      ? diffFreeLifecycleDays(freeStartDate, convertedDate)
+      : null;
+
+  const st = String(person.progressStatus || '').trim();
+  const isClosedWhileFree =
+    isCurrentlyFreeJinzai && FREE_JINZAI_CLOSED_STATUS_RX.test(st);
+
+  return {
+    everFreeJinzai: true,
+    isCurrentlyFreeJinzai,
+    isConverted,
+    freeStartDate,
+    convertedDate,
+    convertedCompany,
+    conversionOrigin,
+    conversionDays,
+    isClosedWhileFree,
+  };
+}
+
+export function buildFreeJinzaiTransitionPatch(
+  prevPerson: Partial<Candidate> | undefined,
+  nextTargetCompany: string,
+  actionDateYmd: string,
+  kyujins: KyujinCompany[] = []
+): Partial<Candidate> {
+  const cleanNext = String(nextTargetCompany || '').trim();
+  const todayYmd = normalizeFlexibleDateToYmd(actionDateYmd) || getJstTodayYmd();
+  if (!cleanNext || EMPTY_FREE_COMPANY_RX.test(cleanNext)) {
+    return {};
+  }
+  if (cleanNext.includes(FREE_JINZAI_COMPANY_VALUE)) {
+    return {
+      wasFreeJinzai: true,
+      freeJinzaiStartDate:
+        normalizeFlexibleDateToYmd(prevPerson?.freeJinzaiStartDate) || todayYmd,
+    };
+  }
+  const prevLifecycle = prevPerson
+    ? getCandidateFreeJinzaiLifecycle(prevPerson, kyujins)
+    : null;
+  if (!prevLifecycle || !prevLifecycle.everFreeJinzai) {
+    return {};
+  }
+  const startYmd = prevLifecycle.freeStartDate || normalizeFlexibleDateToYmd(prevPerson?.proposalDate) || todayYmd;
+  const convertedYmd =
+    normalizeFlexibleDateToYmd(prevPerson?.freeJinzaiConvertedDate) || todayYmd;
+  const origin =
+    prevPerson?.freeJinzaiConversionOrigin ||
+    classifyCompanyOriginInKyujinCatalog(cleanNext, kyujins, startYmd);
+
+  return {
+    wasFreeJinzai: true,
+    freeJinzaiStartDate: startYmd,
+    freeJinzaiConvertedDate: convertedYmd,
+    freeJinzaiConvertedCompany: cleanNext,
+    freeJinzaiConversionOrigin: origin,
+  };
 }
 
 // ============================================================================
