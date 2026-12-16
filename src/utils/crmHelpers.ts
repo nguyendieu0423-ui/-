@@ -3692,6 +3692,7 @@ export const extractNormalizedKyujinConditions = (params: {
   text?: string;
   minJlpt?: string;
   employmentType?: string;
+  existingTargetNationalities?: string[];
   existingExcludedNationalities?: string[];
   existingExcludedGenders?: string[];
   existingRequiresInJapan?: boolean;
@@ -3700,6 +3701,11 @@ export const extractNormalizedKyujinConditions = (params: {
   existingNgConditions?: string[];
 }) => {
   const text = String(params.text || '');
+  const targetNats = new Set<string>(
+    (params.existingTargetNationalities || [])
+      .map((n) => normalizeCanonicalNationality(n))
+      .filter(Boolean)
+  );
   const excludedNats = new Set<string>(
     (params.existingExcludedNationalities || [])
       .map((n) => normalizeCanonicalNationality(n))
@@ -3716,6 +3722,37 @@ export const extractNormalizedKyujinConditions = (params: {
   const reqLabels = new Set<string>(
     (params.existingRequiredConditions || []).map((s) => String(s || '').trim()).filter(Boolean)
   );
+
+  // Detect positive nationality whitelist e.g. "ベトナム人のみ", "ミャンマー限定", "対象国籍：ベトナム"
+  for (const entry of CANONICAL_NAT_ALIASES) {
+    const onlyRx = new RegExp(
+      `(?:${entry.rx.source})(?:人|国籍)?\\s*(?:のみ|限定|専用|だけ|に限定)`,
+      'i'
+    );
+    const taggedOnlyRx = new RegExp(
+      `(?:対象国籍|募集国籍|採用国籍|国籍)\\s*[：:|｜\\s]*(?:は)?\\s*[^\\n。()（）]{0,20}(?:${entry.rx.source})[^\\n。()（）]{0,16}(?:のみ|限定)`,
+      'i'
+    );
+    const viOnlyRx = new RegExp(
+      `(?:chỉ\\s*tuyển|chỉ\\s*nhận)\\s*(?:người\\s*)?(?:${entry.rx.source})`,
+      'i'
+    );
+    if (onlyRx.test(text) || taggedOnlyRx.test(text) || viOnlyRx.test(text)) {
+      targetNats.add(entry.canonical);
+    }
+  }
+  const taggedTargetNatM = text.match(
+    /(?:対象国籍|募集国籍|採用国籍)\s*[：:|｜]\s*([^\n。()（）]{2,40})/g
+  );
+  if (taggedTargetNatM) {
+    for (const seg of taggedTargetNatM) {
+      if (/不問|多国籍|問わず|全国籍|制限なし/.test(seg)) continue;
+      const matched = CANONICAL_NAT_ALIASES.filter((e) => e.rx.test(seg)).map((e) => e.canonical);
+      if (matched.length >= 1 && matched.length <= 2) {
+        matched.forEach((n) => targetNats.add(n));
+      }
+    }
+  }
 
   // Detect NG nationalities in Japanese / Vietnamese text
   const natNgChunks: string[] = [];
@@ -3749,10 +3786,13 @@ export const extractNormalizedKyujinConditions = (params: {
       excludedNats.add(entry.canonical);
       ngLabels.add(entry.ngLabel);
     }
-    if (excludedNats.has(entry.canonical)) {
+    if (excludedNats.has(entry.canonical) && !targetNats.has(entry.canonical)) {
       ngLabels.add(entry.ngLabel);
     }
   }
+  targetNats.forEach((tn) => {
+    excludedNats.delete(tn);
+  });
 
   // Detect NG genders
   if (
@@ -3821,6 +3861,7 @@ export const extractNormalizedKyujinConditions = (params: {
   }
 
   return {
+    targetNationalities: Array.from(targetNats),
     excludedNationalities: Array.from(excludedNats),
     excludedGenders: Array.from(excludedGenders),
     requiresInJapan,
@@ -3878,6 +3919,7 @@ export const evaluateCandidateKyujinMatches = (
     const compConds = extractNormalizedKyujinConditions({
       text: `${comp.companyName || ''}`,
       employmentType: comp.employmentType,
+      existingTargetNationalities: comp.targetNationalities,
       existingExcludedNationalities: comp.excludedNationalities,
       existingExcludedGenders: comp.excludedGenders,
       existingRequiresInJapan: comp.requiresInJapan,
@@ -3893,6 +3935,10 @@ export const evaluateCandidateKyujinMatches = (
         text: `${sl.jobDescription || ''} ${sl.experienceDetail || ''} ${sl.careQualification || ''} ${sl.facilityType || ''}`,
         minJlpt: sl.minJlpt,
         employmentType: sl.employmentType || comp.employmentType,
+        existingTargetNationalities: [
+          ...compConds.targetNationalities,
+          ...(sl.targetNationalities || []),
+        ],
         existingExcludedNationalities: [
           ...compConds.excludedNationalities,
           ...(sl.excludedNationalities || []),
@@ -3907,7 +3953,13 @@ export const evaluateCandidateKyujinMatches = (
         existingNgConditions: [...compConds.ngConditions, ...(sl.ngConditions || [])],
       });
 
-      // Strict NG filtering: hide any job whose NG exclusions match the candidate
+      // Strict Whitelist & NG filtering: hide any job whose target/NG constraints mismatch the candidate
+      if (
+        slotConds.targetNationalities.length > 0 &&
+        (!candNat || !slotConds.targetNationalities.includes(candNat))
+      ) {
+        return;
+      }
       if (candNat && slotConds.excludedNationalities.includes(candNat)) {
         return;
       }
@@ -4297,6 +4349,9 @@ const formatKyujinExperienceForJp = (expReq = '', careQual = ''): string => {
   return jpOnly || '未経験OK';
 };
 
+const VI_DIACRITIC_CHAR_RX =
+  /[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠàáâãèéêìíòóôõùúăđĩũơƯĂẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂẾưăạảấầẩẫậắằẳẵặẹẻẽềềểếỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪễệỉịọỏốồổỗộớờởỡợụủứừỬỮỰỲỴÝỶỸửữựỳỵỷỹ]/;
+
 const sanitizeTextForJpOutput = (raw = ''): string => {
   const s = stripKyujinFormBoilerplate(String(raw || '').trim());
   if (!s) return '';
@@ -4304,7 +4359,13 @@ const sanitizeTextForJpOutput = (raw = ''): string => {
     return '応相談';
   }
   if (/^(?:xác nhận khi phỏng vấn|cần xác nhận)$/i.test(s)) return '要確認';
-  return s
+  let out = s
+    .replace(/Có đào tạo bài bản từ đầu,?\s*ưu tiên ứng viên vui vẻ giao tiếp được\.?/gi, '未経験からの丁寧な研修あり・明るくコミュニケーションできる方優遇')
+    .replace(/Ưu tiên có kinh nghiệm chăm sóc tại viện hoặc chứng chỉ Shoninsha\.?/gi, '施設での介護経験者・初任者研修修了者優遇')
+    .replace(/Cần có bằng lái xe thường tại Nhật,?\s*công ty hỗ trợ thi nâng bằng\.?/gi, '日本の普通自動車免許必須（入社後の免許取得支援あり）')
+    .replace(/Không yêu cầu kinh nghiệm nhà hàng trước đó,?\s*đào tạo bài bản\.?/gi, '飲食店未経験OK・丁寧な研修制度あり')
+    .replace(/Nhận du học sinh\s*\/\s*người giữ visa gia đình,?\s*bao ăn 1 bữa\.?/gi, '留学生・家族滞在歓迎（まかない1食付き）')
+    .replace(/Tuần\s*3[-〜~]?5\s*buổi\s*\(?tối đa\s*28h\/tuần\s*cho\s*DHS\)?/gi, '週3〜5日（留学生は週28時間以内）')
     .replace(/Không yêu cầu kinh nghiệm\s*\(未経験OK\)/gi, '未経験OK')
     .replace(/Yêu cầu có kinh nghiệm\s*\(経験者必須\)/gi, '経験者必須')
     .replace(/Ưu tiên có kinh nghiệm(?:\s*\/\s*Không yêu cầu bắt buộc)?\s*\(未経験可・経験者優遇\)/gi, '未経験可・経験者優遇')
@@ -4313,6 +4374,7 @@ const sanitizeTextForJpOutput = (raw = ''): string => {
     .replace(/Không yêu cầu kinh nghiệm/gi, '未経験OK')
     .replace(/Yêu cầu có kinh nghiệm/gi, '経験者必須')
     .replace(/Baito\s*\/\s*Làm thêm\s*\(アルバイト・パート\)/gi, 'アルバイト・パート')
+    .replace(/Nhân viên chính thức\s*\(正社員\)/gi, '正社員')
     .replace(/Nhân viên chính thức\s*\/\s*Chuyển đổi visa\s*\(正社員・登用\)/gi, '正社員・登用')
     .replace(/Tokutei Ginou\s*\(特定技能\)/gi, '特定技能')
     .replace(/日勤のみ\s*\(Chỉ ca ngày\)/gi, '日勤のみ')
@@ -4330,10 +4392,38 @@ const sanitizeTextForJpOutput = (raw = ''): string => {
     .replace(/\bTrao đổi khi phỏng vấn\b/gi, '応相談')
     .replace(/\bXác nhận khi phỏng vấn\b/gi, '要確認')
     .replace(/\bThỏa thuận\b/gi, '応相談')
+    .replace(/\bKhông hỗ trợ\b/gi, '支給なし')
     .replace(/\bKhông có\b|\bKhông\b/gi, 'なし')
+    .replace(/\bCó thưởng\b/gi, '賞与あり')
+    .replace(/\bBao ăn\s*(\d+)?\s*bữa\b/gi, 'まかないあり')
+    .replace(/\bĐào tạo bài bản\b/gi, '丁寧な研修あり')
     .replace(/\btháng\b/gi, 'ヶ月')
     .replace(/\bngày\/tuần\b/gi, '日/週')
+    .replace(/\bngày\/tháng\b/gi, '日/月')
+    .replace(/\bngày\/năm\b/gi, '日/年')
+    .replace(/\bvạn yên\b/gi, '万円')
+    .replace(/\byên\b/gi, '円')
     .replace(/\s*[|｜]+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  // Strip any residual Vietnamese sentences/tokens so JP output NEVER leaks Vietnamese
+  if (VI_DIACRITIC_CHAR_RX.test(out)) {
+    const cleanedParts = out
+      .split(/\s*(?:\/|／|;|；|\n)\s*/)
+      .map((part) => part.replace(/\([^)]*[À-Ỹà-ỹĐđ][^)]*\)/g, '').trim())
+      .filter((part) => part && !VI_DIACRITIC_CHAR_RX.test(part));
+    out = cleanedParts.join('・');
+    if (VI_DIACRITIC_CHAR_RX.test(out)) {
+      out = out
+        .replace(/[A-Za-zÀ-Ỹà-ỹĐđ]*[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠàáâãèéêìíòóôõùúăđĩũơƯĂẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂẾưăạảấầẩẫậắằẳẵặẹẻẽềềểếỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪễệỉịọỏốồổỗộớờởỡợụủứừỬỮỰỲỴÝỶỸửữựỳỵỷỹ][A-Za-zÀ-Ỹà-ỹĐđ0-9.,-]*/g, '')
+        .replace(/\s*[（(]\s*[)）]\s*/g, '')
+        .replace(/^[・、,\s/]+|[・、,\s/]+$/g, '')
+        .trim();
+    }
+  }
+  return out
+    .replace(/\(\s*\)|（\s*）/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 };
@@ -5240,6 +5330,145 @@ export const buildAnonymousJobPostText = (
     preservePipes: true,
     preserveTokens: [anonJobCode],
   });
+};
+
+export const buildCandidateFacingAnonymousIntroCopy = (
+  comp: KyujinCompany,
+  slot: KyujinSlot
+): string => {
+  const viText = buildAnonymousJobPostText(comp, slot, 'vi');
+  const jpText = buildAnonymousJobPostText(comp, slot, 'jp');
+  return [
+    '================ 🇻🇳 TIẾNG VIỆT ================',
+    viText,
+    '',
+    '================ 🇯🇵 日本語 ================',
+    jpText,
+  ].join('\n');
+};
+
+export interface KyujinSlotCandidateMatchItem {
+  candidate: Candidate;
+  score: number;
+  reasons: string[];
+  industryMatched: boolean;
+  areaMatched: boolean;
+}
+
+export interface KyujinSlotCandidateMatchSummary {
+  matchedCandidates: KyujinSlotCandidateMatchItem[];
+  excludedByJlptCount: number;
+  excludedByNationalityCount: number;
+  totalActivePool: number;
+}
+
+const CLOSED_OR_HIRED_MATCH_STATUS_RX =
+  /^(?:内定済み?|入社手続き中|入社済み|入社済み（他部署引継ぎ完了）|他社決定|辞退|辞退（連絡途絶）|連絡途絶（対応終了）|見送り（面談前）|面談後・提案不可|不合格|お見送り)$/;
+
+export const findMatchingCandidatesForKyujinSlot = (
+  comp: KyujinCompany,
+  slot: KyujinSlot,
+  candidates: Candidate[],
+  lang: 'vi' | 'jp' = 'jp'
+): KyujinSlotCandidateMatchSummary => {
+  const activePool = (candidates || []).filter((c) => {
+    const st = String(c.progressStatus || '').trim();
+    return !CLOSED_OR_HIRED_MATCH_STATUS_RX.test(st);
+  });
+
+  const singleSlotComp: KyujinCompany = {
+    ...comp,
+    recruitmentStatus: '募集中',
+    areaBreakdown: [{ ...slot, recruitmentStatus: '募集中' }],
+  };
+
+  const slotConds = extractNormalizedKyujinConditions({
+    text: `${comp.companyName || ''} ${slot.jobDescription || ''} ${slot.experienceDetail || ''} ${slot.careQualification || ''} ${slot.facilityType || ''}`,
+    minJlpt: slot.minJlpt,
+    employmentType: slot.employmentType || comp.employmentType,
+    existingTargetNationalities: [
+      ...(comp.targetNationalities || []),
+      ...(slot.targetNationalities || []),
+    ],
+    existingExcludedNationalities: [
+      ...(comp.excludedNationalities || []),
+      ...(slot.excludedNationalities || []),
+    ],
+    existingExcludedGenders: [
+      ...(comp.excludedGenders || []),
+      ...(slot.excludedGenders || []),
+    ],
+    existingRequiresInJapan: Boolean(comp.requiresInJapan || slot.requiresInJapan),
+    existingRequiresTokutei: Boolean(comp.requiresTokutei || slot.requiresTokutei),
+    existingRequiredConditions: slot.requiredConditions,
+    existingNgConditions: [...(comp.ngConditions || []), ...(slot.ngConditions || [])],
+  });
+  const reqJlptScore = jlptRank(slot.minJlpt || '要確認');
+
+  const matchedCandidates: KyujinSlotCandidateMatchItem[] = [];
+  let excludedByJlptCount = 0;
+  let excludedByNationalityCount = 0;
+
+  for (const cand of activePool) {
+    const candNat = normalizeCanonicalNationality(cand.nationality || '');
+    const natBlocked =
+      (slotConds.targetNationalities.length > 0 &&
+        (!candNat || !slotConds.targetNationalities.includes(candNat))) ||
+      (Boolean(candNat) && slotConds.excludedNationalities.includes(candNat));
+
+    const evalRes = evaluateCandidateKyujinMatches(cand, [singleSlotComp], lang);
+    const hit = evalRes.matches[0];
+    if (hit) {
+      const candJlptScore = jlptRank(cand.jlpt);
+      const jlptBlocked =
+        reqJlptScore >= 3 && candJlptScore > 0 && candJlptScore < reqJlptScore;
+      if (jlptBlocked) {
+        excludedByJlptCount += 1;
+        continue;
+      }
+      matchedCandidates.push({
+        candidate: cand,
+        score: hit.score,
+        reasons: hit.reasons,
+        industryMatched: Boolean(hit.industryMatched),
+        areaMatched: Boolean(hit.areaMatched),
+      });
+    } else if (natBlocked) {
+      // Check if candidate matches the industry & gender/in-Japan when nationality is relaxed
+      const relaxedComp: KyujinCompany = {
+        ...singleSlotComp,
+        targetNationalities: undefined,
+        excludedNationalities: undefined,
+        areaBreakdown: [
+          {
+            ...slot,
+            recruitmentStatus: '募集中',
+            targetNationalities: undefined,
+            excludedNationalities: undefined,
+            jobDescription: '',
+            experienceDetail: '',
+            ngConditions: [],
+          },
+        ],
+      };
+      const relaxedEval = evaluateCandidateKyujinMatches(cand, [relaxedComp], lang);
+      if (relaxedEval.matches.length > 0) {
+        excludedByNationalityCount += 1;
+      }
+    }
+  }
+
+  matchedCandidates.sort((a, b) => {
+    if (a.areaMatched !== b.areaMatched) return a.areaMatched ? -1 : 1;
+    return b.score - a.score;
+  });
+
+  return {
+    matchedCandidates,
+    excludedByJlptCount,
+    excludedByNationalityCount,
+    totalActivePool: activePool.length,
+  };
 };
 
 export const buildCandidateAnonJobInviteMessage = (
@@ -6291,6 +6520,9 @@ export const normalizeKyujinItem = (
   const compJobDescription = cleanLegacyStr(
     comp.jobDescription ?? comp.job_description ?? comp.description
   );
+  const compTargetNats = toSafeStringArray(
+    comp.targetNationalities ?? comp.target_nationalities
+  );
   const compExcludedNats = toSafeStringArray(
     comp.excludedNationalities ?? comp.excluded_nationalities
   );
@@ -6408,6 +6640,10 @@ export const normalizeKyujinItem = (
       text: `${cleanDesc} ${slExpDetail} ${slCareQual}`,
       minJlpt: slotMinJlpt,
       employmentType: slEmploymentType,
+      existingTargetNationalities: [
+        ...compTargetNats,
+        ...toSafeStringArray(sl.targetNationalities ?? sl.target_nationalities),
+      ],
       existingExcludedNationalities: [
         ...compExcludedNats,
         ...toSafeStringArray(sl.excludedNationalities ?? sl.excluded_nationalities),
@@ -6591,6 +6827,7 @@ export const normalizeKyujinItem = (
       experienceRequirement: expReq,
       experienceDetail: stripKyujinPdfNoise(slExpDetail),
       jobDescription: cleanDesc,
+      targetNationalities: conds.targetNationalities,
       excludedNationalities: conds.excludedNationalities,
       excludedGenders: conds.excludedGenders,
       requiresInJapan: conds.requiresInJapan,
@@ -7070,9 +7307,17 @@ const extractDetailedKyujinSpecs = (
     shiftTime = '';
   }
 
+  const explicitAnnualHolidayM = cleanedText.match(
+    /(?:年間休日日数|年間休日|年間公休)\s*[：:|｜\s]*(?:約|合計|最低)?\s*(\d{2,3}\s*日[^\n|｜]{0,30})/i
+  );
   const holidayM =
     cleanedText.match(/(?:年間休日日数|年間休日|休日(?:・休暇)?)\s*[：:|｜\s]*([^\n|｜]{2,60})/i);
-  const holidays = holidayM ? holidayM[1].trim() : '';
+  const rawHolidayVal = (explicitAnnualHolidayM ? explicitAnnualHolidayM[1] : holidayM ? holidayM[1] : '').trim();
+  const strippedHolidayBoilerplate = rawHolidayVal
+    .replace(/(?:産前産後休暇|産前[・／/]?産後休暇|育児休暇|育児休業|介護休暇|介護休業|慶弔休暇|特別休暇|リフレッシュ休暇|夏季休暇|年末年始休暇|年次有給休暇|有給休暇|シフトに基づく休日|シフト制による休日)/g, ' ')
+    .replace(/^[・•●■◆、,\/／\s]+|[・•●■◆、,\/／\s]+$/g, '')
+    .trim();
+  const holidays = strippedHolidayBoilerplate || (/週休|年間休日|\d+\s*日/.test(rawHolidayVal) ? rawHolidayVal : '');
 
   const overtimeM = cleanedText.match(
     /(?:月平均残業時間|平均残業時間|残業時間|時間外労働(?:時間)?|残業(?!(?:代|手当)))\s*[：:|｜\s]*([^\n|｜]{1,45})/i
@@ -8216,6 +8461,7 @@ export const parseRawKyujinTextFallback = (rawText: string, sourceTitle = 'Text 
       specialBenefits: specs.specialBenefits || sharedSpecs.specialBenefits,
       experienceRequirement: normalizeKyujinExperienceRequirement('', block),
       jobDescription: sanitizeJobDescriptionForCandidate(extractedDesc),
+      targetNationalities: conds.targetNationalities,
       excludedNationalities: conds.excludedNationalities,
       excludedGenders: conds.excludedGenders,
       requiresInJapan: conds.requiresInJapan,
@@ -9881,7 +10127,7 @@ const CONSULTANT_CONTENT_RX =
   /(?:chào bạn[,.!]?\s*bên (?:mình|em|anh|chị)|bên (?:mình|anh|chị) (?:hỗ trợ|đang tuyển|gửi bạn|xin thêm)|bạn có (?:n|jlpt|bằng) mấy|thẻ ngoại kiều (?:của )?bạn|bạn gửi (?:mình|ad) xem|mình gửi (?:bạn )?(?:\d+ )?(?:đơn|job|lịch mendan)|hẹn bạn mendan|chúng tôi xin phép)/i;
 
 const CANDIDATE_CONTENT_RX =
-  /(?:bên (?:anh|chị|ad|mình) có đơn|em (?:đang|muốn|cần) tìm|mình (?:đang|muốn|cần) tìm|em có (?:n[1-5]|jft)|mình có (?:n[1-5]|jft)|em đang (?:ở|làm)|hạn thẻ (?:của )?(?:em|mình)|lương thực nhận|em tên là|mình tên là|cho em hỏi|xin việc|chuyển visa|chuyển việc)/i;
+  /(?:bên (?:anh|chị|ad|mình) có đơn|em (?:đang|muốn|cần) tìm|mình (?:đang|muốn|cần) tìm|em có (?:n[1-5]|jft)|mình có (?:n[1-5]|jft)|em đang (?:ở|làm)|hạn thẻ (?:của )?(?:em|mình)|lương thực nhận|em tên là|mình tên là|cho em hỏi|xin việc|chuyển visa|chuyển việc|私は|今私は|現在.{0,24}(?:働いて|やって|して)|仕事を(?:やって|して)|探してい|転職したい)/i;
 
 const extractCandidateLinesOnly = (rawText: string): {
   cleanedLines: string[];
@@ -10762,7 +11008,20 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     }
   }
 
-  // Fallback for FB Nickname ONLY (do NOT promote to legal name)
+  const isLikelyMessageSentenceNotName = (val = ''): boolean => {
+    const v = String(val || '').trim();
+    if (!v) return true;
+    if (/[。？！?!、]/.test(v)) return true;
+    if (/(?:です|ます|ました|ている|ており|やって|働いて|探して|したい|ください|お願い|から|けど|ので)$/.test(v)) {
+      return true;
+    }
+    if (/(?:私は|僕は|今は|現在|仕事を|働いて|やってい|hiện\s*đang|đang\s*làm|tôi\s*đang|em\s*đang|mình\s*đang|tìm\s*việc|xin\s*hỏi|chào\s*bạn)/i.test(v)) {
+      return true;
+    }
+    return false;
+  };
+
+  // Fallback for FB Nickname ONLY (do NOT promote to legal name, and NEVER use full reply sentences)
   if (
     !updates.fbName &&
     !fbNameField.present &&
@@ -10770,7 +11029,8 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     !/^(?:https?|ftp|mailto)$/i.test(detectedSpeakerFbName) &&
     !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(detectedSpeakerFbName) &&
     !isPlaceholderExtractionVal(detectedSpeakerFbName) &&
-    !isInvalidDisplayName(detectedSpeakerFbName)
+    !isInvalidDisplayName(detectedSpeakerFbName) &&
+    !isLikelyMessageSentenceNotName(detectedSpeakerFbName)
   ) {
     updates.fbName = detectedSpeakerFbName;
   } else if (
@@ -10778,11 +11038,12 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     !fbNameField.present &&
     !updates.name &&
     cleanedLines.length > 0 &&
-    cleanedLines[0].length <= 40 &&
-    !/[:：。?!？！]/.test(cleanedLines[0]) &&
+    cleanedLines[0].length <= 36 &&
+    !/[:：。?!？！、]/.test(cleanedLines[0]) &&
     !/https?:\/\/|(?:facebook\.com|fb\.com|m\.me)\//i.test(cleanedLines[0]) &&
     !isPlaceholderExtractionVal(cleanedLines[0]) &&
     !isInvalidDisplayName(cleanedLines[0]) &&
+    !isLikelyMessageSentenceNotName(cleanedLines[0]) &&
     !CONSULTANT_CONTENT_RX.test(cleanedLines[0]) &&
     !CANDIDATE_CONTENT_RX.test(cleanedLines[0]) &&
     !/^(?:em|anh|chị|bạn|chào|alo|hello|hi|xin chào)\b/i.test(cleanedLines[0])
@@ -11251,30 +11512,46 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
       updates.desiredIndustry = val;
     }
   } else if (!explicitIndustryField.present) {
-    if (/介護|特養|デイサービス|グループホーム|有料老人|shoninsha|初任者|viện de|viện có phí|kaigo|điều\s*dưỡng|hộ\s*lý/i.test(candText)) {
-      updates.desiredIndustry = '介護';
-    } else if (/外食|レストラン|居酒屋|キッチン|ngoại\s*thực|nhà\s*hàng|quán\s*ăn|ẩm\s*thực|phục\s*vụ\s*bàn|bếp/i.test(candText)) {
-      updates.desiredIndustry = '外食業';
-    } else if (/chế\s*biến\s*thực\s*phẩm|飲食料品|食品|bento|弁当|cơm\s*hộp|bánh\s*kẹo|thực\s*phẩm/i.test(candText)) {
-      updates.desiredIndustry = '飲食料品製造業';
-    } else if (/xây\s*dựng|建設|giàn\s*giáo|cốp\s*pha|sắt\s*thép\s*xây|nội\s*thất/i.test(candText)) {
-      updates.desiredIndustry = '建設';
-    } else if (/cơ\s*khí|gia\s*công\s*kim\s*loại|hàn|tiện|phay|cnc|素形材|産業機械|工場|製造|nhà\s*máy|xưởng|điện\s*tử|lắp\s*ráp/i.test(candText)) {
-      updates.desiredIndustry = '素形材・産業機械・電気電子情報関連製造業';
-    } else if (/bảo\s*dưỡng\s*ô\s*tô|sửa\s*chữa\s*ô\s*tô|自動車整備/i.test(candText)) {
-      updates.desiredIndustry = '自動車整備';
-    } else if (/(?:tài\s*xế|(?<!bằng\s*)lái\s*xe|vận\s*tải|ドライバー|トラック|運送|(?<!運転免許)運転)/i.test(candText)) {
-      updates.desiredIndustry = '自動車運送業';
-    } else if (/khách\s*sạn|lưu\s*trú|ホテル|宿泊|フロント|buồng\s*phòng/i.test(candText)) {
-      updates.desiredIndustry = '宿泊';
-    } else if (/nông\s*nghiệp|農業|trồng\s*trọt|chăn\s*nuôi/i.test(candText)) {
-      updates.desiredIndustry = '農業';
-    } else if (/vệ\s*sinh\s*tòa\s*nhà|building\s*clean|ビルクリーニング|清掃|dọn\s*dẹp/i.test(candText)) {
-      updates.desiredIndustry = 'ビルクリーニング';
-    } else if (/コンビニ|小売|bán\s*lẻ|siêu\s*thị/i.test(candText)) {
-      updates.desiredIndustry = 'コンビニ・小売（アルバイト）';
-    } else if (/技人国|技術[・･\s]*人文|国際業務|通訳|翻訳|事務|営業|kỹ\s*sư|phiên\s*dịch/i.test(candText)) {
-      updates.desiredIndustry = '技術・人文知識・国際業務（通訳・事務・管理等）';
+    // Only infer desiredIndustry from clauses expressing job-seeking / desired future role;
+    // ignore current/past work descriptions (e.g. "今私は居酒屋の仕事をやっています") unless paired with desire intent.
+    const CURRENT_WORK_CLAUSE_RX =
+      /(?:^|[\s、,])(?:今(?:は|まで)?|現在|いま|hiện(?:\s*tại)?|trước\s*đây|đang\s*làm|từng\s*làm|làm\s*(?:việc\s*)?(?:ở|tại)|前職|以前は?|働いてい|やってい|勤めてい|勤務してい|仕事を(?:やって|して))/i;
+    const DESIRED_INTENT_CLAUSE_RX =
+      /(?:探してい|希望|転職したい|やりたい|応募|紹介|変えたい|目指|nguyện\s*vọng|muốn\s*(?:tìm|làm|chuyển|đổi|ứng\s*tuyển)|đang\s*tìm|cần\s*tìm|xin\s*việc|mong\s*muốn)/i;
+    const candClauses = candText
+      .split(/(?:\r?\n|(?<=[。\.!?！？]))/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const industryInferenceText = candClauses
+      .filter((cl) => !CURRENT_WORK_CLAUSE_RX.test(cl) || DESIRED_INTENT_CLAUSE_RX.test(cl))
+      .join('\n');
+
+    if (industryInferenceText) {
+      if (/介護|特養|デイサービス|グループホーム|有料老人|shoninsha|初任者|viện de|viện có phí|kaigo|điều\s*dưỡng|hộ\s*lý/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '介護';
+      } else if (/外食|レストラン|居酒屋|キッチン|ngoại\s*thực|nhà\s*hàng|quán\s*ăn|ẩm\s*thực|phục\s*vụ\s*bàn|bếp/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '外食業';
+      } else if (/chế\s*biến\s*thực\s*phẩm|飲食料品|食品|bento|弁当|cơm\s*hộp|bánh\s*kẹo|thực\s*phẩm/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '飲食料品製造業';
+      } else if (/xây\s*dựng|建設|giàn\s*giáo|cốp\s*pha|sắt\s*thép\s*xây|nội\s*thất/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '建設';
+      } else if (/cơ\s*khí|gia\s*công\s*kim\s*loại|hàn|tiện|phay|cnc|素形材|産業機械|工場|製造|nhà\s*máy|xưởng|điện\s*tử|lắp\s*ráp/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '素形材・産業機械・電気電子情報関連製造業';
+      } else if (/bảo\s*dưỡng\s*ô\s*tô|sửa\s*chữa\s*ô\s*tô|自動車整備/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '自動車整備';
+      } else if (/(?:tài\s*xế|(?<!bằng\s*)lái\s*xe|vận\s*tải|ドライバー|トラック|運送|(?<!運転免許)運転)/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '自動車運送業';
+      } else if (/khách\s*sạn|lưu\s*trú|ホテル|宿泊|フロント|buồng\s*phòng/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '宿泊';
+      } else if (/nông\s*nghiệp|農業|trồng\s*trọt|chăn\s*nuôi/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '農業';
+      } else if (/vệ\s*sinh\s*tòa\s*nhà|building\s*clean|ビルクリーニング|清掃|dọn\s*dẹp/i.test(industryInferenceText)) {
+        updates.desiredIndustry = 'ビルクリーニング';
+      } else if (/コンビニ|小売|bán\s*lẻ|siêu\s*thị/i.test(industryInferenceText)) {
+        updates.desiredIndustry = 'コンビニ・小売（アルバイト）';
+      } else if (/技人国|技術[・･\s]*人文|国際業務|通訳|翻訳|事務|営業|kỹ\s*sư|phiên\s*dịch/i.test(industryInferenceText)) {
+        updates.desiredIndustry = '技術・人文知識・国際業務（通訳・事務・管理等）';
+      }
     }
   }
 
@@ -11372,6 +11649,23 @@ export const parseChatIntoUpdates = (chatText = '', uiLang: 'vi' | 'jp' = 'vi') 
     if (/rouken|老健/i.test(candText)) facilities.push('老健');
     if (facilities.length > 0) {
       expParts.push(`施設経験：${facilities.join('・')}`);
+    }
+    const currentWorkClauses = candText
+      .split(/(?:\r?\n|(?<=[。\.!?！？]))/)
+      .map((s) => s.trim())
+      .filter(
+        (cl) =>
+          cl.length >= 4 &&
+          cl.length <= 120 &&
+          /(?:今(?:は|まで)?|現在|いま|hiện(?:\s*tại)?|đang\s*làm|前職|以前は?|働いてい|やってい|勤めてい|勤務してい|仕事を(?:やって|して))/i.test(
+            cl
+          ) &&
+          !/(?:探してい|希望|転職したい|nguyện\s*vọng|muốn\s*(?:tìm|chuyển)|đang\s*tìm)/i.test(cl)
+      );
+    for (const cw of currentWorkClauses.slice(0, 2)) {
+      if (!expParts.some((p) => p.includes(cw))) {
+        expParts.push(cw);
+      }
     }
     if (upcomingExamNote) {
       expParts.push(upcomingExamNote);
@@ -13047,50 +13341,150 @@ export const evaluateKyujinFbPostingRotation = (
   };
 };
 
+const translateKyujinIndustryToEn = (raw = ''): string => {
+  const s = String(raw || '').trim();
+  if (/介護|kaigo/i.test(s)) return 'Nursing Care (Kaigo)';
+  if (/外食|レストラン|居酒屋|飲食店/i.test(s)) return 'Food Service / Restaurant';
+  if (/宿泊|ホテル|旅館/i.test(s)) return 'Hotel & Hospitality';
+  if (/飲食料品|食品製造/i.test(s)) return 'Food Manufacturing';
+  if (/ビルクリーニング|清掃/i.test(s)) return 'Building Cleaning';
+  if (/自動車運送|ドライバー|運送/i.test(s)) return 'Transport & Logistics';
+  if (/物流|倉庫/i.test(s)) return 'Logistics & Warehouse';
+  if (/建設/i.test(s)) return 'Construction';
+  if (/自動車整備/i.test(s)) return 'Auto Maintenance';
+  if (/農業/i.test(s)) return 'Agriculture';
+  return 'Tokutei Ginou';
+};
+
+const sanitizeTextForEnMmOutput = (raw = '', fallback = ''): string => {
+  const s = stripKyujinFormBoilerplate(String(raw || '').trim());
+  if (!s) return fallback;
+  let out = s
+    .replace(/Có đào tạo bài bản từ đầu,?\s*ưu tiên ứng viên vui vẻ giao tiếp được\.?/gi, 'Full training provided from scratch; cheerful communication preferred')
+    .replace(/Ưu tiên có kinh nghiệm chăm sóc tại viện hoặc chứng chỉ Shoninsha\.?/gi, 'Care experience or Shoninsha certification preferred')
+    .replace(/Cần có bằng lái xe thường tại Nhật,?\s*công ty hỗ trợ thi nâng bằng\.?/gi, 'Japanese regular driver license required; upgrade support provided')
+    .replace(/Không yêu cầu kinh nghiệm nhà hàng trước đó,?\s*đào tạo bài bản\.?/gi, 'No prior restaurant experience required; full training provided')
+    .replace(/Nhận du học sinh\s*\/\s*người giữ visa gia đình,?\s*bao ăn 1 bữa\.?/gi, 'Students & Dependent visa holders welcome; 1 free meal included')
+    .replace(/Tuần\s*3[-〜~]?5\s*buổi\s*\(?tối đa\s*28h\/tuần\s*cho\s*DHS\)?/gi, '3-5 shifts/week (max 28h/week for students)')
+    .replace(/Không yêu cầu kinh nghiệm\s*\(未経験OK\)/gi, 'No experience required')
+    .replace(/Yêu cầu có kinh nghiệm\s*\(経験者必須\)/gi, 'Experience required')
+    .replace(/Ưu tiên có kinh nghiệm(?:\s*\/\s*Không yêu cầu bắt buộc)?\s*\(未経験可・経験者優遇\)/gi, 'No experience required (experienced preferred)')
+    .replace(/Không yêu cầu kinh nghiệm/gi, 'No experience required')
+    .replace(/Yêu cầu có kinh nghiệm/gi, 'Experience required')
+    .replace(/自社寮あり/g, 'Company Dormitory Available')
+    .replace(/借上げ宿舎あり/g, 'Company-leased Housing Available')
+    .replace(/寮・社宅あり/g, 'Dormitory / Housing Support Available')
+    .replace(/❌?\s*提供無/g, 'No company housing provided')
+    .replace(/⚠️?\s*要確認/g, 'Ask for details')
+    .replace(/完全週休(\d+)日制/g, '$1 days off/week')
+    .replace(/週休(\d+)日制/g, '$1 days off/week')
+    .replace(/年間休日(?:日数)?/g, 'Annual holidays: ')
+    .replace(/(\d+)\s*日\s*\/\s*年/g, '$1 days/year')
+    .replace(/(\d+)\s*日/g, '$1 days')
+    .replace(/年(\d+)回/g, '$1 times/year')
+    .replace(/約\s*/g, 'Est. ')
+    .replace(/月給/g, 'Monthly ')
+    .replace(/時給/g, 'Hourly ')
+    .replace(/(\d+(?:\.\d+)?)\s*万円/g, '$10,000 JPY')
+    .replace(/(\d[\d,]*)\s*円/g, '$1 JPY')
+    .replace(/日常会話/g, 'Daily Conversation')
+    .replace(/不問/g, 'No requirement')
+    .replace(/応相談/g, 'Negotiable')
+    .replace(/夜勤含む/g, 'incl. night shift')
+    .replace(/夜勤なし|日勤のみ/g, 'Day shift only')
+    .replace(/シフト制/g, 'Shift work')
+    .replace(/寮費控除後/g, 'after dorm fee')
+    .replace(/昇給あり/g, 'Salary raise available')
+    .replace(/まかない無料/g, 'Free staff meal')
+    .replace(/業績連動/g, 'Performance-based')
+    .replace(/\bTrao đổi khi phỏng vấn\b|\bThỏa thuận\b/gi, 'Negotiable')
+    .replace(/\bXác nhận khi phỏng vấn\b/gi, 'Confirm at interview')
+    .replace(/\bKhông hỗ trợ\b|\bKhông có\b/gi, 'None')
+    .replace(/\s*[|｜]+\s*/g, ' / ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (VI_DIACRITIC_CHAR_RX.test(out)) {
+    const cleanedParts = out
+      .split(/\s*(?:\/|／|;|；|\n)\s*/)
+      .map((part) => part.replace(/\([^)]*[À-Ỹà-ỹĐđ][^)]*\)/g, '').trim())
+      .filter((part) => part && !VI_DIACRITIC_CHAR_RX.test(part));
+    out = cleanedParts.join(' / ');
+    if (VI_DIACRITIC_CHAR_RX.test(out)) {
+      out = out
+        .replace(/[A-Za-zÀ-Ỹà-ỹĐđ]*[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠàáâãèéêìíòóôõùúăđĩũơƯĂẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂẾưăạảấầẩẫậắằẳẵặẹẻẽềềểếỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪễệỉịọỏốồổỗộớờởỡợụủứừỬỮỰỲỴÝỶỸửữựỳỵỷỹ][A-Za-zÀ-Ỹà-ỹĐđ0-9.,-]*/g, '')
+        .replace(/\(\s*\)|（\s*）/g, '')
+        .replace(/^[・、,\s/]+|[・、,\s/]+$/g, '')
+        .trim();
+    }
+  }
+  return out || fallback;
+};
+
 export const buildFbJobRecruitPostCopy = (
   comp: KyujinCompany,
   slot: KyujinSlot,
   lang: 'vi' | 'jp' | 'en' | 'mm' = 'vi'
 ): string => {
   if (lang === 'jp') {
-    const body = buildAnonymousJobPostText(comp, slot, 'jp');
+    const body = buildAnonymousJobPostText(comp, slot, 'jp')
+      .split('\n')
+      .map((line) => (VI_DIACRITIC_CHAR_RX.test(line) ? sanitizeTextForJpOutput(line) : line))
+      .join('\n');
     return `${body}\n\n📩 ご応募・オンライン面談（無料）のご予約はこちら：\n👉 ${SHARED_MENDAN_BOOKING_URL}`;
   }
 
   const jobCode = formatAnonymousJobCodeBadge(comp, slot);
-  const industry = slot.industry || comp.industry || 'Tokutei Ginou';
+  const industryEn = translateKyujinIndustryToEn(slot.industry || comp.industry || '');
   const rawArea = formatPublicArea(slot.area || '') || slot.area || 'Japan';
   const cleanArea =
-    anonymizeKyujinTextForCandidate(rawArea, comp, slot, 'en')
-      .replace(/(?:当施設|当事業所|当該企業|Cơ sở tuyển dụng|Doanh nghiệp đối tác)/g, '')
-      .replace(/^[（(\s、・/:：]+|[）)\s、・/:：]+$/g, '')
-      .trim() || 'Japan';
-  const salary = String(slot.salary || '').trim() || 'Negotiable';
-  const netSalary = String(slot.estimatedNetSalary || '').trim();
+    sanitizeTextForEnMmOutput(
+      anonymizeKyujinTextForCandidate(rawArea, comp, slot, 'en')
+        .replace(/(?:当施設|当事業所|当該企業|Cơ sở tuyển dụng|Doanh nghiệp đối tác)/g, '')
+        .replace(/^[（(\s、・/:：]+|[）)\s、・/:：]+$/g, '')
+        .trim(),
+      'Japan'
+    ) || 'Japan';
+  const salary = sanitizeTextForEnMmOutput(slot.salary || slot.hourlyWage || '', 'Negotiable');
+  const netSalary = slot.estimatedNetSalary
+    ? sanitizeTextForEnMmOutput(slot.estimatedNetSalary, '')
+    : '';
+  const bonusDetailEn = slot.bonusDetail ? sanitizeTextForEnMmOutput(slot.bonusDetail, '') : '';
   const bonus =
     slot.bonus === '賞与あり'
-      ? slot.bonusDetail
-        ? `Yes (${slot.bonusDetail})`
+      ? bonusDetailEn
+        ? `Yes (${bonusDetailEn})`
         : 'Yes'
       : slot.bonus === '賞与なし'
       ? 'No'
       : 'Ask for details';
-  const minJlpt = String(slot.minJlpt || '').trim() || 'N4 / Conversational';
-  const holidays = String(slot.holidays || '').trim() || 'Shift / Negotiable';
-  const housing = String(slot.housingSupport || '').trim() || 'Dorm / Housing support available';
-  const jobDescEn =
-    anonymizeKyujinTextForCandidate(
-      sanitizeJobDescriptionForCandidate(slot.jobDescription || ''),
-      comp,
-      slot,
-      'en'
-    ) || 'Details shared during consultation';
+  const minJlpt = sanitizeTextForEnMmOutput(slot.minJlpt || '', 'N4 / Conversational');
+  const holidays = sanitizeTextForEnMmOutput(slot.holidays || '', 'Shift / Negotiable');
+  const housing = sanitizeTextForEnMmOutput(
+    slot.housingSupport || '',
+    'Dorm / Housing support available'
+  );
+  const expEn = sanitizeTextForEnMmOutput(
+    `${slot.experienceRequirement || ''} ${slot.experienceDetail || ''}`.trim(),
+    'No experience required'
+  );
+  const rawDescClean = anonymizeKyujinTextForCandidate(
+    sanitizeJobDescriptionForCandidate(slot.jobDescription || ''),
+    comp,
+    slot,
+    'en'
+  );
+  const jobDescEn = sanitizeTextForEnMmOutput(
+    rawDescClean,
+    `${industryEn} operations (details shared during consultation)`
+  );
 
   if (lang === 'en') {
     return [
-      `📢 [JOB OPENING ${jobCode} | ${industry}]`,
+      `📢 [JOB OPENING ${jobCode} | ${industryEn}]`,
       `📍 Location: ${cleanArea}`,
       `💼 Job Details: ${jobDescEn}`,
+      `✨ Experience: ${expEn}`,
       `🗣️ Japanese Level: ${minJlpt}`,
       `💰 Salary: ${salary}${netSalary ? ` (Est. take-home: ${netSalary})` : ''}`,
       `🎁 Bonus: ${bonus}`,
@@ -13106,16 +13500,17 @@ export const buildFbJobRecruitPostCopy = (
   if (lang === 'mm') {
     const bonusMm =
       slot.bonus === '賞与あり'
-        ? slot.bonusDetail
-          ? `ရှိပါသည် (${slot.bonusDetail})`
+        ? bonusDetailEn
+          ? `ရှိပါသည် (${bonusDetailEn})`
           : 'ရှိပါသည်'
         : slot.bonus === '賞与なし'
         ? 'မရှိပါ'
         : 'မေးမြန်းနိုင်ပါသည်';
     return [
-      `📢 [အလုပ်နံပါတ် ${jobCode} | ${industry} (Tokutei Ginou)]`,
+      `📢 [အလုပ်နံပါတ် ${jobCode} | ${industryEn} (Tokutei Ginou)]`,
       `📍 တည်နေရာ - ${cleanArea}`,
       `💼 အလုပ်အကြောင်းအရာ - ${jobDescEn}`,
+      `✨ အတွေ့အကြုံ - ${expEn}`,
       `🗣️ ဂျပန်စာအဆင့် - ${minJlpt}`,
       `💰 လစာ - ${salary}${netSalary ? ` (အသားတင်ခန့်မှန်း - ${netSalary})` : ''}`,
       `🎁 ဘောနပ်စ် - ${bonusMm}`,

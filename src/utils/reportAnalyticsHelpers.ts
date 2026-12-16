@@ -160,20 +160,39 @@ function extractCandidateMonthYm(c: Candidate): string {
   return '';
 }
 
-function normalizeTrendIndustry(raw?: string): string[] {
+export function canonicalizeReportIndustry(raw?: string): string[] {
   const tokens = splitDesiredIndustriesSafely(raw || '');
   const mapped: string[] = [];
   for (const t of tokens) {
-    if (/外食|飲食店|居酒屋|レストラン|nhà hàng/i.test(t)) mapped.push('外食');
-    else if (/介護|kaigo/i.test(t)) mapped.push('介護');
-    else if (/宿泊|ホテル|旅館|khách sạn/i.test(t)) mapped.push('宿泊');
-    else if (/飲食料品|食品製造|弁当|惣菜|chế biến thực phẩm/i.test(t)) mapped.push('食品製造');
-    else if (/ビルクリーニング|清掃|vệ sinh/i.test(t)) mapped.push('ビルクリーニング');
-    else if (/物流|倉庫|梱包|仕分け/i.test(t)) mapped.push('物流倉庫');
-    else if (/自動車運送|ドライバー|トラック|タクシー|lái xe|vận tải/i.test(t)) mapped.push('自動車運送');
-    else if (t) mapped.push(t);
+    if (/外食|飲食店|居酒屋|レストラン|restaurant|nhà hàng|飲食・接客/i.test(t)) {
+      mapped.push('外食業');
+    } else if (/介護|kaigo|nursing\s*care|điều dưỡng/i.test(t)) {
+      mapped.push('介護');
+    } else if (/宿泊|ホテル|旅館|\bhotel\b|khách sạn/i.test(t)) {
+      mapped.push('宿泊');
+    } else if (/飲食料品|食品製造|弁当|惣菜|food\s*manufactur|chế biến thực phẩm/i.test(t)) {
+      mapped.push('飲食料品製造業');
+    } else if (/ビルクリーニング|清掃|building\s*clean|vệ sinh/i.test(t)) {
+      mapped.push('ビルクリーニング');
+    } else if (/物流|倉庫|梱包|仕分け/i.test(t)) {
+      mapped.push('物流倉庫');
+    } else if (/自動車運送|ドライバー|トラック|タクシー|lái xe|vận tải/i.test(t)) {
+      mapped.push('自動車運送業');
+    } else if (/建設|xây dựng/i.test(t)) {
+      mapped.push('建設');
+    } else if (/自動車整備|bảo dưỡng/i.test(t)) {
+      mapped.push('自動車整備');
+    } else if (/農業|nông nghiệp/i.test(t)) {
+      mapped.push('農業');
+    } else if (t) {
+      mapped.push(t);
+    }
   }
   return Array.from(new Set(mapped));
+}
+
+function normalizeTrendIndustry(raw?: string): string[] {
+  return canonicalizeReportIndustry(raw);
 }
 
 function normalizeTrendArea(raw?: string): string {
@@ -827,6 +846,22 @@ export interface CompanyInterviewLeadTimeItem {
   isOver7DaysAlert: boolean;
 }
 
+export interface FreeJinzaiChannelComparisonGroup {
+  totalCount: number;
+  leadTimeSampleCount: number;
+  avgWaitDays: number;
+  interviewedCount: number;
+  declineOrOtherCount: number;
+  declineOrOtherRatePct: number;
+  otherCompanyCount: number;
+  otherCompanyRatePct: number;
+}
+
+export interface FreeJinzaiComparisonAnalytics {
+  freeJinzai: FreeJinzaiChannelComparisonGroup;
+  directNomination: FreeJinzaiChannelComparisonGroup;
+}
+
 export interface DeclineAndLeadTimeAnalytics {
   totalDeclineCases: number;
   longInterviewDelayCases: number;
@@ -836,6 +871,7 @@ export interface DeclineAndLeadTimeAnalytics {
   totalLeadTimeSamples: number;
   alertOver7DaysCompaniesCount: number;
   companyLeadTimes: CompanyInterviewLeadTimeItem[];
+  freeJinzaiComparison: FreeJinzaiComparisonAnalytics;
 }
 
 function diffYmdDaysNonNegative(fromYmd: string, toYmd: string): number | null {
@@ -905,6 +941,31 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
 
   let overallTotalLeadDays = 0;
   let totalLeadTimeSamples = 0;
+
+  interface ComparisonAcc {
+    totalCount: number;
+    leadDaysSum: number;
+    leadSamples: number;
+    interviewedCount: number;
+    declineOrOtherCount: number;
+    otherCompanyCount: number;
+  }
+  const freeAcc: ComparisonAcc = {
+    totalCount: 0,
+    leadDaysSum: 0,
+    leadSamples: 0,
+    interviewedCount: 0,
+    declineOrOtherCount: 0,
+    otherCompanyCount: 0,
+  };
+  const directAcc: ComparisonAcc = {
+    totalCount: 0,
+    leadDaysSum: 0,
+    leadSamples: 0,
+    interviewedCount: 0,
+    declineOrOtherCount: 0,
+    otherCompanyCount: 0,
+  };
 
   for (const c of candidates) {
     const st = String(c.progressStatus || '').trim();
@@ -979,32 +1040,53 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
       }
     }
 
-    // 2. Per-Company Interview Scheduling Lead Time
+    // Track 🌟 フリー人材 vs Direct Company Nomination across all 推薦済み records
     const rawComp = getEffectiveProposedCompany(c);
-    if (!rawComp || !proposalYmd) continue;
-
-    let leadDays: number | null = null;
+    const isProposedRec = isActualProposedRecord(c);
+    let compLeadDays: number | null = null;
     let isInterviewed = false;
     let isWaiting = false;
 
-    if (interviewYmd) {
-      leadDays = diffYmdDaysNonNegative(proposalYmd, interviewYmd);
-      if (leadDays !== null) {
-        isInterviewed = true;
+    if (proposalYmd) {
+      if (interviewYmd) {
+        compLeadDays = diffYmdDaysNonNegative(proposalYmd, interviewYmd);
+        if (compLeadDays !== null) {
+          isInterviewed = true;
+        }
+      } else if (['企業提案中', '書類選考中', '面接調整中'].includes(st)) {
+        compLeadDays = diffYmdDaysNonNegative(proposalYmd, todayYmd);
+        if (compLeadDays !== null) {
+          isWaiting = true;
+        }
+      } else if (PROPOSED_JITAI_STATUSES.includes(st) || PROPOSED_FAILED_STATUSES.includes(st)) {
+        const endRefYmd =
+          normalizeFlexibleDateToYmd(c.lastContactDate) ||
+          normalizeFlexibleDateToYmd(c.updatedAt?.slice(0, 10)) ||
+          todayYmd;
+        compLeadDays = diffYmdDaysNonNegative(proposalYmd, endRefYmd);
       }
-    } else if (['企業提案中', '書類選考中', '面接調整中'].includes(st)) {
-      leadDays = diffYmdDaysNonNegative(proposalYmd, todayYmd);
-      if (leadDays !== null) {
-        isWaiting = true;
-      }
-    } else if (PROPOSED_JITAI_STATUSES.includes(st) || PROPOSED_FAILED_STATUSES.includes(st)) {
-      const endRefYmd =
-        normalizeFlexibleDateToYmd(c.lastContactDate) ||
-        normalizeFlexibleDateToYmd(c.updatedAt?.slice(0, 10)) ||
-        todayYmd;
-      leadDays = diffYmdDaysNonNegative(proposalYmd, endRefYmd);
     }
 
+    if (isProposedRec) {
+      const isFreeJinzai = /フリー人材/i.test(rawComp || String(c.proposedCompany || ''));
+      const acc = isFreeJinzai ? freeAcc : directAcc;
+      acc.totalCount += 1;
+      if (isInterviewed) acc.interviewedCount += 1;
+      const isOtherComp =
+        st === '他社内定・支援終了' || /他社内定|他社決定|他社/i.test(rawReason);
+      const isDeclineOrOther =
+        PROPOSED_JITAI_STATUSES.includes(st) || isOtherComp || /辞退/i.test(rawReason);
+      if (isDeclineOrOther) acc.declineOrOtherCount += 1;
+      if (isOtherComp) acc.otherCompanyCount += 1;
+      if (compLeadDays !== null && compLeadDays >= 0 && compLeadDays <= 180) {
+        acc.leadDaysSum += compLeadDays;
+        acc.leadSamples += 1;
+      }
+    }
+
+    // 2. Per-Company Interview Scheduling Lead Time
+    if (!rawComp || !proposalYmd) continue;
+    const leadDays = compLeadDays;
     if (leadDays === null || leadDays < 0 || leadDays > 180) continue;
 
     const bucket = ensureLeadBucket(rawComp);
@@ -1109,6 +1191,19 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
     (item) => item.isOver7DaysAlert
   ).length;
 
+  const toComparisonGroup = (acc: ComparisonAcc): FreeJinzaiChannelComparisonGroup => ({
+    totalCount: acc.totalCount,
+    leadTimeSampleCount: acc.leadSamples,
+    avgWaitDays: acc.leadSamples > 0 ? Math.round((acc.leadDaysSum / acc.leadSamples) * 10) / 10 : 0,
+    interviewedCount: acc.interviewedCount,
+    declineOrOtherCount: acc.declineOrOtherCount,
+    declineOrOtherRatePct:
+      acc.totalCount > 0 ? Math.round((acc.declineOrOtherCount / acc.totalCount) * 100) : 0,
+    otherCompanyCount: acc.otherCompanyCount,
+    otherCompanyRatePct:
+      acc.totalCount > 0 ? Math.round((acc.otherCompanyCount / acc.totalCount) * 100) : 0,
+  });
+
   return {
     totalDeclineCases,
     longInterviewDelayCases,
@@ -1118,6 +1213,10 @@ export function evaluateDeclineAndLeadTimeAnalytics(params: {
     totalLeadTimeSamples,
     alertOver7DaysCompaniesCount,
     companyLeadTimes,
+    freeJinzaiComparison: {
+      freeJinzai: toComparisonGroup(freeAcc),
+      directNomination: toComparisonGroup(directAcc),
+    },
   };
 }
 

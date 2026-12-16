@@ -381,11 +381,11 @@ export const SourceAndNationalityDonuts: React.FC<{
 // 3. 前月 vs 今月 職種別トレンド比較グラフ (Grouped Dual-Bar SVG Chart)
 // ============================================================================
 const CORE_TREND_INDUSTRIES = [
-  '外食',
+  '外食業',
   '介護',
   '宿泊',
   'ビルクリーニング',
-  '食品製造',
+  '飲食料品製造業',
   '物流倉庫',
 ];
 
@@ -505,7 +505,11 @@ export const IndustryMomComparisonChart: React.FC<{
             const curX = groupCenter + gap / 2;
 
             const shortName =
-              r.industry === 'ビルクリーニング' ? 'ビル清掃' : r.industry;
+              r.industry === 'ビルクリーニング'
+                ? 'ビル清掃'
+                : r.industry === '飲食料品製造業'
+                ? '食品製造'
+                : r.industry;
             const deltaText = r.delta > 0 ? `+${r.delta}` : String(r.delta);
             const deltaColor =
               r.delta > 0 ? '#15803D' : r.delta < 0 ? '#B91C1C' : '#64748B';

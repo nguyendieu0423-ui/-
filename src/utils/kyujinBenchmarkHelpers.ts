@@ -1,5 +1,13 @@
 import type { Candidate, KyujinCompany, KyujinSlot } from '../types/crm';
-import type { SupplyDemandGapItem } from './reportAnalyticsHelpers';
+import {
+  evaluateCandidateKyujinMatches,
+  normalizeCanonicalNationality,
+} from './crmHelpers';
+import {
+  canonicalizeReportIndustry,
+  type CandidateTrendsAnalysis,
+  type SupplyDemandGapItem,
+} from './reportAnalyticsHelpers';
 import {
   computeKyujinTotalMonthlyIncome,
   extractKyujinSalaryInfo,
@@ -220,6 +228,8 @@ export function detectKyujinNationalityRestriction(
   barrierTextJa: string;
 } {
   const fullText = [
+    ...(slot.targetNationalities || []),
+    ...(comp.targetNationalities || []),
     ...(slot.excludedNationalities || []),
     ...(comp.excludedNationalities || []),
     ...(slot.requiredConditions || []),
@@ -236,7 +246,15 @@ export function detectKyujinNationalityRestriction(
     .filter(Boolean)
     .join('\n');
 
-  const onlySet = new Set<string>();
+  const onlySet = new Set<string>(
+    [...(slot.targetNationalities || []), ...(comp.targetNationalities || [])]
+      .map((raw) => {
+        const s = String(raw || '').trim();
+        const found = BENCHMARK_NAT_LIST.find((n) => n.rx.test(s));
+        return found ? found.canonical : s.replace(/人$/, '');
+      })
+      .filter(Boolean)
+  );
   const ngSet = new Set<string>(
     [...(slot.excludedNationalities || []), ...(comp.excludedNationalities || [])]
       .map((raw) => {
@@ -1278,4 +1296,310 @@ export function buildBatchKyujinAggregateReport(
     nippoSummaryTextJa,
   };
 }
+
+export interface IndustryGroupedEigyoItem {
+  industry: string;
+  demandCount: number;
+  activePoolCount: number;
+  openSlots: number;
+  matchedExactCount: number;
+  excludedByN2Count: number;
+  excludedByNatCount: number;
+  relaxedMatchCount: number;
+  avgScore: number;
+  bottleneckCounts: Record<KyujinBottleneckKey, number>;
+  bottleneckSummaryJa: string;
+  copyTextJa: string;
+}
+
+export interface IndustryGroupedEigyoReportResult {
+  periodRangeLabel: string;
+  industries: IndustryGroupedEigyoItem[];
+  fullCopyTextJa: string;
+}
+
+const EIGYO_CLOSED_CANDIDATE_STATUS_RX =
+  /^(?:入社済み|入社済み（他部署引継ぎ完了）|他社決定|辞退|辞退（連絡途絶）|連絡途絶（対応終了）|見送り（面談前）|面談後・提案不可|不合格|お見送り)$/;
+
+export function buildIndustryGroupedEigyoProposalReport(params: {
+  candidates: Candidate[];
+  kyujins: KyujinCompany[];
+  trends: CandidateTrendsAnalysis;
+  periodRangeLabel: string;
+}): IndustryGroupedEigyoReportResult {
+  const { candidates, kyujins, trends, periodRangeLabel } = params;
+
+  const openSlotsByInd = new Map<string, Array<{ company: KyujinCompany; slot: KyujinSlot }>>();
+  (kyujins || []).forEach((comp) => {
+    if (comp.recruitmentStatus === '募集終了') return;
+    (comp.areaBreakdown || []).forEach((sl) => {
+      if (sl.recruitmentStatus === '募集終了') return;
+      const rawInd = String(sl.industry || comp.industry || '').trim();
+      const canonList = canonicalizeReportIndustry(rawInd);
+      const ind = canonList[0] || rawInd || 'その他';
+      const arr = openSlotsByInd.get(ind) || [];
+      arr.push({ company: comp, slot: sl });
+      openSlotsByInd.set(ind, arr);
+    });
+  });
+
+  const demandByInd = new Map<string, number>();
+  (trends.supplyDemandGaps || []).forEach((g) => {
+    const ind = canonicalizeReportIndustry(g.industry)[0] || g.industry;
+    demandByInd.set(ind, (demandByInd.get(ind) || 0) + g.candidateDemand);
+  });
+
+  const candsByInd = new Map<string, Candidate[]>();
+  const activeCandsByInd = new Map<string, Candidate[]>();
+  (candidates || []).forEach((c) => {
+    const inds = canonicalizeReportIndustry(c.desiredIndustry || '');
+    const isClosed = EIGYO_CLOSED_CANDIDATE_STATUS_RX.test(String(c.progressStatus || '').trim());
+    inds.forEach((ind) => {
+      const list = candsByInd.get(ind) || [];
+      list.push(c);
+      candsByInd.set(ind, list);
+      if (!isClosed) {
+        const actList = activeCandsByInd.get(ind) || [];
+        actList.push(c);
+        activeCandsByInd.set(ind, actList);
+      }
+    });
+  });
+
+  const allIndustries = Array.from(
+    new Set([
+      ...Array.from(openSlotsByInd.keys()),
+      ...Array.from(demandByInd.keys()),
+      ...Array.from(candsByInd.keys()),
+    ])
+  ).filter((ind) => ind && ind !== 'その他' && ind !== '未設定');
+
+  const items: IndustryGroupedEigyoItem[] = allIndustries.map((industry) => {
+    const indSlotPairs = openSlotsByInd.get(industry) || [];
+    const activePool = activeCandsByInd.get(industry) || [];
+    const demandCount = Math.max(
+      demandByInd.get(industry) || 0,
+      (candsByInd.get(industry) || []).length
+    );
+
+    const bottleneckCounts: Record<KyujinBottleneckKey, number> = {
+      low_salary: 0,
+      low_holidays: 0,
+      no_housing: 0,
+      high_reqs: 0,
+      poor_listing: 0,
+    };
+    const evaluatedSlots = indSlotPairs.map(({ company, slot }) => {
+      const evaluation = evaluateKyujinMarketBenchmark(company, slot);
+      evaluation.bottlenecks.forEach((b) => {
+        bottleneckCounts[b] += 1;
+      });
+      return {
+        company,
+        slot,
+        evaluation,
+        jobCodeTag: formatKyujinJobCodeTag(slot),
+        issueSummaryJa: summarizeSlotIssuesJa(evaluation),
+      };
+    });
+    const avgScore =
+      evaluatedSlots.length > 0
+        ? Math.round(
+            evaluatedSlots.reduce((s, x) => s + x.evaluation.score, 0) / evaluatedSlots.length
+          )
+        : 0;
+
+    // Build company groups for exact, N2-relaxed, Nat-relaxed, and fully relaxed matching
+    const groupByComp = (
+      transformSlot: (sl: KyujinSlot) => KyujinSlot,
+      stripCompNat = false
+    ): KyujinCompany[] => {
+      const map = new Map<string, KyujinCompany>();
+      indSlotPairs.forEach(({ company, slot }) => {
+        const key = company.id || company.companyName;
+        const base = map.get(key) || {
+          ...company,
+          ...(stripCompNat ? { targetNationalities: undefined, excludedNationalities: undefined } : {}),
+          areaBreakdown: [],
+        };
+        base.areaBreakdown = [...(base.areaBreakdown || []), transformSlot(slot)];
+        map.set(key, base);
+      });
+      return Array.from(map.values());
+    };
+
+    const exactComps = groupByComp((sl) => sl, false);
+    const n2RelaxedComps = groupByComp(
+      (sl) => ({
+        ...sl,
+        minJlpt: /^N[12]$/i.test(String(sl.minJlpt || '')) ? '不問' : sl.minJlpt,
+      }),
+      false
+    );
+    const natRelaxedComps = groupByComp(
+      (sl) => ({
+        ...sl,
+        targetNationalities: undefined,
+        excludedNationalities: undefined,
+        jobDescription: '',
+        experienceDetail: '',
+        ngConditions: [],
+      }),
+      true
+    );
+    const fullRelaxedComps = groupByComp(
+      (sl) => ({
+        ...sl,
+        minJlpt: /^N[12]$/i.test(String(sl.minJlpt || '')) ? '不問' : sl.minJlpt,
+        targetNationalities: undefined,
+        excludedNationalities: undefined,
+        jobDescription: '',
+        experienceDetail: '',
+        ngConditions: [],
+      }),
+      true
+    );
+
+    const hasJlptScore = (cand: Candidate) => {
+      const lv = String(cand.jlpt || '').toUpperCase();
+      return lv === 'N1' ? 5 : lv === 'N2' ? 4 : lv === 'N3' ? 3 : lv === 'N4' ? 2 : lv === 'N5' ? 1 : 0;
+    };
+    const isMatchPassingJlpt = (cand: Candidate, matchSlot: KyujinSlot): boolean => {
+      const req = String(matchSlot.minJlpt || '').toUpperCase();
+      const reqRank = req === 'N1' ? 5 : req === 'N2' ? 4 : req === 'N3' ? 3 : req === 'N4' ? 2 : req === 'N5' ? 1 : 0;
+      if (reqRank === 0) return true;
+      const cRank = hasJlptScore(cand);
+      if (cRank === 0) return true;
+      return cRank >= reqRank;
+    };
+
+    let matchedExactCount = 0;
+    let excludedByN2Count = 0;
+    let excludedByNatCount = 0;
+    let relaxedMatchCount = 0;
+
+    if (indSlotPairs.length > 0 && activePool.length > 0) {
+      for (const cand of activePool) {
+        const exactRes = evaluateCandidateKyujinMatches(cand, exactComps, 'jp');
+        const exactValid = exactRes.matches.some((m) => isMatchPassingJlpt(cand, m.slot));
+        if (exactValid) {
+          matchedExactCount += 1;
+          relaxedMatchCount += 1;
+          continue;
+        }
+        const n2Res = evaluateCandidateKyujinMatches(cand, n2RelaxedComps, 'jp');
+        const n2Valid = n2Res.matches.some((m) => isMatchPassingJlpt(cand, m.slot));
+        if (n2Valid) {
+          excludedByN2Count += 1;
+        }
+        const natRes = evaluateCandidateKyujinMatches(cand, natRelaxedComps, 'jp');
+        const natValid = natRes.matches.some((m) => isMatchPassingJlpt(cand, m.slot));
+        if (natValid) {
+          excludedByNatCount += 1;
+        }
+        const fullRes = evaluateCandidateKyujinMatches(cand, fullRelaxedComps, 'jp');
+        const fullValid = fullRes.matches.some((m) => isMatchPassingJlpt(cand, m.slot));
+        if (fullValid) {
+          relaxedMatchCount += 1;
+        }
+      }
+    }
+
+    const bottleneckSummaryJa =
+      (Object.keys(bottleneckCounts) as KyujinBottleneckKey[])
+        .filter((k) => bottleneckCounts[k] > 0)
+        .sort((a, b) => bottleneckCounts[b] - bottleneckCounts[a])
+        .map((k) => `${KYUJIN_BOTTLENECK_META[k].labelJa} ${bottleneckCounts[k]}件`)
+        .join(' ／ ') || '大きな条件ボトルネックなし';
+
+    const topWeakSlots = [...evaluatedSlots]
+      .filter((it) => it.evaluation.bottlenecks.length > 0)
+      .sort((a, b) => a.evaluation.score - b.evaluation.score)
+      .slice(0, 3)
+      .map(
+        (it) =>
+          `  ・${it.company.companyName || '対象企業'}${it.jobCodeTag}（${it.slot.area || '地域要確認'}・${it.evaluation.rank}ランク/${it.evaluation.score}点）：${it.issueSummaryJa}`
+      );
+
+    const actionLines: string[] = [];
+    if (indSlotPairs.length === 0 && demandCount > 0) {
+      actionLines.push(
+        `  → 現在募集中求人が0枠のため、対象候補者（稼働中${activePool.length}名）向けに新規求人の緊急開拓をお願いいたします。`
+      );
+    } else if (demandCount > indSlotPairs.length * 2) {
+      actionLines.push(
+        `  → 候補者需要（${demandCount}名）に対して募集枠（${indSlotPairs.length}枠）が不足しているため、新規企業開拓・追加枠の確認をお願いいたします。`
+      );
+    }
+    if (excludedByN2Count > 0 || excludedByNatCount > 0) {
+      actionLines.push(
+        `  → 日本語N2条件・国籍制限を緩和いただいた場合、紹介可能母数が実数 ${matchedExactCount}名 → ${relaxedMatchCount}名へ拡大します。`
+      );
+    }
+    if (bottleneckCounts.no_housing > 0) {
+      actionLines.push(
+        `  → 社宅・住宅支援なしの案件が${bottleneckCounts.no_housing}件ございます（借上げ社宅・住宅手当のご相談で全国紹介が可能になります）。`
+      );
+    }
+    if (actionLines.length === 0) {
+      actionLines.push(
+        `  → 現行求人のSNS訴求を継続しつつ、書類提出後3日以内の迅速な面接設定で決定率を高めます。`
+      );
+    }
+
+    const lines = [
+      `【${industry}】`,
+      `・求職者需要：${demandCount}名（うち稼働中・検討可能 ${activePool.length}名） ／ 募集中求人：${indSlotPairs.length}枠${indSlotPairs.length > 0 ? `（平均採用力 ${avgScore}点）` : ''}`,
+      indSlotPairs.length > 0
+        ? `・現行条件での実マッチ候補者：実数 ${matchedExactCount}名${
+            relaxedMatchCount > matchedExactCount
+              ? `（条件緩和時：${matchedExactCount}名 → ${relaxedMatchCount}名／N2除外 ${excludedByN2Count}名・国籍除外 ${excludedByNatCount}名）`
+              : ''
+          }`
+        : `・現行条件での実マッチ候補者：0名（求人枠なし）`,
+      ...(indSlotPairs.length > 0 ? [`・主な採用ボトルネック：${bottleneckSummaryJa}`] : []),
+      ...(topWeakSlots.length > 0 ? [`・要確認/改善対象案件：`, ...topWeakSlots] : []),
+      `・営業部へのご提案：`,
+      ...actionLines,
+    ];
+
+    // Touch normalizeCanonicalNationality import cleanly if unused locally
+    void normalizeCanonicalNationality;
+
+    return {
+      industry,
+      demandCount,
+      activePoolCount: activePool.length,
+      openSlots: indSlotPairs.length,
+      matchedExactCount,
+      excludedByN2Count,
+      excludedByNatCount,
+      relaxedMatchCount,
+      avgScore,
+      bottleneckCounts,
+      bottleneckSummaryJa,
+      copyTextJa: lines.join('\n'),
+    };
+  });
+
+  items.sort((a, b) => {
+    const scoreA = a.demandCount + a.openSlots * 2;
+    const scoreB = b.demandCount + b.openSlots * 2;
+    return scoreB - scoreA;
+  });
+
+  const fullCopyTextJa = [
+    `【業種別 求職者マッチング＆求人開拓・条件改善レポート（${periodRangeLabel}）】`,
+    `※ 登録求職者 ${candidates.length}名の実データと現在募集中求人の直接照合結果`,
+    '',
+    ...items.map((it) => it.copyTextJa),
+  ].join('\n\n');
+
+  return {
+    periodRangeLabel,
+    industries: items,
+    fullCopyTextJa,
+  };
+}
+
 

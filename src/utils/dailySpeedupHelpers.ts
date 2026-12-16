@@ -305,6 +305,21 @@ export function parseCandidateReplyQuickPatch(
 
   // Run full Key-Value parser first so ALL structured "Nhãn: Giá trị" fields are populated
   const kvParsed = parseChatIntoUpdates(normalizedInput, 'vi');
+  const hasExplicitFbLabel =
+    /^(?:[-・*•\s]*)?(?:tên\s*(?:nick\s*)?(?:fb|facebook|messenger)|nick\s*(?:fb|facebook)|fb\s*アカウント名?|fb\s*名|facebook\s*アカウント名?|facebook\s*名|messenger名|アカウント名)\s*[：:]/im.test(
+      normalizedInput
+    );
+  const hasExplicitIndustryLabel =
+    /^(?:[-・*•\s]*)?(?:希望分野|希望職種|希望業種|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?)\s*[：:]/im.test(
+      normalizedInput
+    );
+  const hasDesiredJobIntent =
+    /(?:探してい|希望|転職したい|やりたい|nguyện\s*vọng|muốn\s*(?:tìm|làm|chuyển|đổi)|đang\s*tìm|cần\s*tìm|xin\s*việc|mong\s*muốn)/i.test(
+      normalizedInput
+    );
+  const isSentenceLikeFbValue = (v: string): boolean =>
+    /[。？！?!、]|(?:です|ます|ました|ている|やって|働いて|探して|私は|今私は|現在)/.test(v);
+
   const kvCopyKeys: Array<keyof Candidate> = [
     'kintoneId',
     'fbName',
@@ -341,7 +356,24 @@ export function parseCandidateReplyQuickPatch(
   for (const key of kvCopyKeys) {
     const val = kvParsed[key];
     if (typeof val === 'string' && val.trim() && !isPlaceholderExtractionVal(val)) {
-      (updates as Record<string, unknown>)[key] = val.trim();
+      const trimmedVal = val.trim();
+      if (key === 'fbName') {
+        if (isSentenceLikeFbValue(trimmedVal)) continue;
+        if (existingPerson?.fbName && existingPerson.fbName.trim() && !hasExplicitFbLabel) {
+          continue;
+        }
+      }
+      if (key === 'desiredIndustry') {
+        if (
+          existingPerson?.desiredIndustry &&
+          existingPerson.desiredIndustry.trim() &&
+          !hasExplicitIndustryLabel &&
+          !hasDesiredJobIntent
+        ) {
+          continue;
+        }
+      }
+      (updates as Record<string, unknown>)[key] = trimmedVal;
     }
   }
   if (kvParsed.jlpt && kvParsed.jlpt !== '要確認' && !isPlaceholderExtractionVal(kvParsed.jlpt)) {

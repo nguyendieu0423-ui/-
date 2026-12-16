@@ -53,7 +53,10 @@ import {
   SupplyDemandComparisonChart,
   type DonutSlice,
 } from './components/ReportVisualCharts';
-import { evaluateResidenceAreaMarketAnalysis } from './utils/reportAnalyticsHelpers';
+import {
+  canonicalizeReportIndustry,
+  evaluateResidenceAreaMarketAnalysis,
+} from './utils/reportAnalyticsHelpers';
 import { DateTimeQuickPicker } from './components/DateTimeQuickPicker';
 import { exportRirekishoStandardExcel } from './utils/rirekishoExcelExporter';
 import { ReplyPersonalityModal } from './components/ReplyPersonalityModal';
@@ -132,7 +135,9 @@ import {
   auditCandidatesNationalities,
   buildAnonymousJobPostText,
   buildCandidateAnonJobInviteMessage,
+  buildCandidateFacingAnonymousIntroCopy,
   buildEigyoFollowUpPresetMessage,
+  findMatchingCandidatesForKyujinSlot,
   buildRirekishoFallbackFromText,
   buildRirekishoStandaloneHtml,
   buildSmartReplyMessages,
@@ -236,6 +241,7 @@ import {
   aggregateKyujinRankSummary,
   buildBatchKyujinAggregateReport,
   buildCompanyKyujinAggregateReport,
+  buildIndustryGroupedEigyoProposalReport,
   buildKyujinDiagnosisReport,
   buildShortageEigyoRequestMessage,
   evaluateKyujinMarketBenchmark,
@@ -956,6 +962,7 @@ export default function App() {
     companyId: string;
     slotId: string;
     companyName: string;
+    targetNationalitiesText: string;
     excludedNationalitiesText: string;
     excludedGenders: string[];
     requiresInJapan: boolean;
@@ -963,6 +970,10 @@ export default function App() {
     acceptedVisas: string[];
     extraRequiredText: string;
     extraNgText: string;
+  } | null>(null);
+  const [kyujinMatchModal, setKyujinMatchModal] = useState<{
+    company: KyujinCompany;
+    slot: KyujinSlot;
   } | null>(null);
   const [kyujinAddModal, setKyujinAddModal] = useState<{
     companyName: string;
@@ -7744,17 +7755,39 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     };
   }, [kyujins]);
 
-  const kyujinBottleneckSummary = useMemo(
-    () => aggregateKyujinBottlenecks(kyujins),
-    [kyujins]
-  );
+  const kyujinBottleneckSummary = useMemo(() => {
+    if (activeTab !== 'kyujin' && activeTab !== 'report' && !dailyNippoModal) {
+      return {
+        totalOpenSlots: 0,
+        items: [],
+        slotKeyMap: {
+          low_salary: new Set<string>(),
+          low_holidays: new Set<string>(),
+          no_housing: new Set<string>(),
+          high_reqs: new Set<string>(),
+          poor_listing: new Set<string>(),
+        },
+      };
+    }
+    return aggregateKyujinBottlenecks(kyujins);
+  }, [kyujins, activeTab, dailyNippoModal]);
 
-  const kyujinRankSummary = useMemo(
-    () => aggregateKyujinRankSummary(kyujins),
-    [kyujins]
-  );
+  const kyujinRankSummary = useMemo(() => {
+    if (activeTab !== 'kyujin' && activeTab !== 'report' && !dailyNippoModal) {
+      return {
+        totalOpenSlots: 0,
+        avgScore: 0,
+        rankCounts: { S: 0, A: 0, B: 0, C: 0 },
+        rankPcts: { S: 0, A: 0, B: 0, C: 0 },
+        priorityItems: [],
+        cRankItems: [],
+      };
+    }
+    return aggregateKyujinRankSummary(kyujins);
+  }, [kyujins, activeTab, dailyNippoModal]);
 
   const filteredKyujinCompanies = useMemo(() => {
+    if (activeTab !== 'kyujin') return [];
     const q = kyujinSearch.trim().toLowerCase();
     return kyujins
       .map((comp) => {
@@ -8868,6 +8901,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     const {
       companyId,
       slotId,
+      targetNationalitiesText,
       excludedNationalitiesText,
       excludedGenders,
       requiresInJapan,
@@ -8876,6 +8910,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       extraRequiredText,
       extraNgText,
     } = kyujinConditionModal;
+    const targetNats = targetNationalitiesText
+      .split(/[,、・\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     const nats = excludedNationalitiesText
       .split(/[,、・\s]+/)
       .map((s) => s.trim())
@@ -8906,6 +8944,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             text: `${sl.jobDescription || ''} ${sl.experienceDetail || ''}`,
             minJlpt: sl.minJlpt,
             employmentType: sl.employmentType || comp.employmentType,
+            existingTargetNationalities: targetNats,
             existingExcludedNationalities: nats,
             existingExcludedGenders: excludedGenders,
             existingRequiresInJapan: requiresInJapan,
@@ -8917,6 +8956,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             ...sl,
             acceptedVisas: normalizedVisas.length > 0 ? normalizedVisas : undefined,
             targetVisa: normalizedVisas.length > 0 ? normalizedVisas.join(' / ') : sl.targetVisa,
+            targetNationalities: merged.targetNationalities,
             excludedNationalities: merged.excludedNationalities,
             excludedGenders: merged.excludedGenders,
             requiresInJapan: merged.requiresInJapan,
@@ -8927,6 +8967,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
         return normalizeKyujinItem({
           ...comp,
+          targetNationalities: undefined,
           excludedNationalities: undefined,
           excludedGenders: undefined,
           requiresInJapan: undefined,
@@ -8941,8 +8982,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     requestImmediateServerSave();
     showToast(
       uiLang === 'jp'
-        ? '✅ 求人の必須条件・対象ビザ・NG条件を更新しました'
-        : '✅ Đã cập nhật điều kiện, loại Visa tuyển dụng & điều kiện NG'
+        ? '✅ 求人の対象国籍・必須条件・対象ビザ・NG条件を更新しました'
+        : '✅ Đã cập nhật Quốc tịch tuyển, điều kiện Visa & điều kiện NG'
     );
   };
 
@@ -16560,6 +16601,33 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={() =>
+                                        setKyujinMatchModal({ company: comp, slot: sl })
+                                      }
+                                      className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                                    >
+                                      🎯 合う求職者を見る
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const text = buildCandidateFacingAnonymousIntroCopy(
+                                          comp,
+                                          sl
+                                        );
+                                        const ok = await copyTextSafely(text);
+                                        showToast(
+                                          ok
+                                            ? '📋 求職者向け紹介文コピー（VI/JP）しました'
+                                            : t.toasts.copyFailed
+                                        );
+                                      }}
+                                      className="rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100 whitespace-nowrap cursor-pointer"
+                                    >
+                                      💬 求職者向け紹介文コピー（VI/JP）
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => {
                                         setPreviewModal({ company: comp, slot: sl });
                                         setPreviewTargetCandidateId('');
@@ -16954,6 +17022,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         companyId: comp.id,
                                         slotId: sl.slotId,
                                         companyName: comp.companyName,
+                                        targetNationalitiesText: (
+                                          sl.targetNationalities || []
+                                        ).join(', '),
                                         excludedNationalitiesText: (
                                           sl.excludedNationalities || []
                                         ).join(', '),
@@ -16969,6 +17040,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   >
                                     🪪 ビザ・{t.kyujinConds.editNgBtn}
                                   </button>
+                                  {(sl.targetNationalities || []).length > 0 && (
+                                    <span className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 whitespace-nowrap">
+                                      🎯 対象: {(sl.targetNationalities || []).join('・')}のみ
+                                    </span>
+                                  )}
+                                  {(sl.excludedNationalities || []).length > 0 && (
+                                    <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 whitespace-nowrap">
+                                      🚫 NG: {(sl.excludedNationalities || []).join('・')}
+                                    </span>
+                                  )}
                                 </div>
 
                                 {/* ROW 4: 1-Line Market Benchmark Bar + Collapsible 5-Detail Accordion */}
@@ -17501,8 +17582,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     const fallback = t.cardLabels.unset;
                     industryCountsMap[fallback] = (industryCountsMap[fallback] || 0) + 1;
                   } else {
+                    const canonSet = new Set<string>();
                     parts.forEach((part) => {
-                      industryCountsMap[part] = (industryCountsMap[part] || 0) + 1;
+                      const canonList = canonicalizeReportIndustry(part);
+                      if (canonList.length > 0) {
+                        canonList.forEach((cName) => canonSet.add(cName));
+                      } else {
+                        canonSet.add(part);
+                      }
+                    });
+                    canonSet.forEach((indName) => {
+                      industryCountsMap[indName] = (industryCountsMap[indName] || 0) + 1;
                     });
                   }
                 });
@@ -17553,7 +17643,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 let housingAvailableSlots = 0;
                 kyujins.forEach((c) => {
                   (c.areaBreakdown || []).forEach((sl) => {
-                    const ind = String(sl.industry || c.industry || '特定技能').trim();
+                    const rawInd = String(sl.industry || c.industry || '特定技能').trim();
+                    const ind = canonicalizeReportIndustry(rawInd)[0] || rawInd;
                     if (!kyujinByIndustryMap[ind]) {
                       kyujinByIndustryMap[ind] = { total: 0, open: 0, bonus: 0 };
                     }
@@ -17637,7 +17728,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   todayYmd,
                 });
 
-                const handleCopyBossReport = async () => {
+                const handleCopyBossReport = async (
+                  scope: 'overall' | 'resignation' | 'kpi' | 'all'
+                ) => {
                   const todayStr = getJstTodayYmd();
                   const channelLines = channelBreakdown
                     .map((c) => `  - ${c.label}: ${c.count}${t.report.peopleUnit} (${c.pct}%)`)
@@ -17670,16 +17763,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     liveKpiReport,
                     uiLang === 'jp' ? 'jp' : 'vi'
                   );
-                  const summaryText =
+
+                  const overallSummaryText =
                     uiLang === 'jp'
                       ? [
-                          `【特定技能・人材紹介 進捗サマリー (${todayStr})】`,
+                          `【特定技能・人材紹介 全体集計サマリー (${todayStr})】`,
                           periodRange.labelJa,
                           `■ 対象登録人材: ${periodCandidates.length}名（全期間累計 ${allPeopleCombined.length}名）`,
                           `■ 企業提案済み・選考中: ${periodProposed.length}名（内定・入社準備: ${naiteiActiveCount}名）`,
                           `■ 保有求人: ${kyujinStats.totalCompanies}社・${kyujinStats.totalSlots}枠（募集中: ${kyujinStats.openSlots}枠）`,
-                          `■ 退職者サポート: ${resigTotal}名（手続完了: ${resigCompleted}名・${resigCompletionRate}% / 求職者転換: ${resigConvertedCount}名・${resigConversionRate}% / 期限注意: ${resignationAlerts.length}名）`,
-                          resigTopCompanies ? `  └ 主な退職元企業: ${resigTopCompanies}` : '',
                           ``,
                           ...periodTrendLines,
                           ``,
@@ -17689,20 +17781,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           `【選考パイプライン (6段階)】`,
                           pipeLines,
                           ``,
-                          kpiSectionText,
-                          ``,
                           ...pillar23Lines,
-                        ]
-                          .filter((line) => line !== null && line !== undefined)
-                          .join('\n')
+                        ].join('\n')
                       : [
-                          `【BÁO CÁO TÓM TẮT TUYỂN DỤNG TOKUTEI (${todayStr})】`,
+                          `【BÁO CÁO TỔNG HỢP CHUNG TOKUTEI (${todayStr})】`,
                           periodRange.labelVi,
                           `■ Số ứng viên trong kỳ: ${periodCandidates.length} người (Tổng lũy kế ${allPeopleCombined.length})`,
                           `■ Đã tiến cử / Đang tuyển: ${periodProposed.length} người (Naitei / Nhập công ty: ${naiteiActiveCount} người)`,
                           `■ Kho đơn hàng Kyujin: ${kyujinStats.totalCompanies} công ty · ${kyujinStats.totalSlots} vị trí (Đang mở: ${kyujinStats.openSlots})`,
-                          `■ Hỗ trợ nghỉ việc: ${resigTotal} hồ sơ (Hoàn tất giấy tờ: ${resigCompleted} [${resigCompletionRate}%] · Chuyển sang ứng viên: ${resigConvertedCount} [${resigConversionRate}%] · Sắp đến hạn: ${resignationAlerts.length})`,
-                          resigTopCompanies ? `  └ Công ty cũ nhiều nhất: ${resigTopCompanies}` : '',
                           ``,
                           ...periodTrendLines,
                           ``,
@@ -17712,14 +17798,74 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           `【Phễu tiến độ tuyển chọn (6 giai đoạn)】`,
                           pipeLines,
                           ``,
-                          kpiSectionText,
-                          ``,
                           ...pillar23Lines,
+                        ].join('\n');
+
+                  const resigMonthSummary = resigMonthRows
+                    .slice(0, 5)
+                    .map((m) => `  - ${m.ym}: ${m.count}${t.report.peopleUnit}`)
+                    .join('\n');
+                  const resigIndustrySummary = resigIndustryRows
+                    .map((i) => `${i.industry}:${i.count}`)
+                    .join(' / ');
+                  const resigNatSummary = resigNatRows
+                    .map((n) => `${n.nat}:${n.count}`)
+                    .join(' / ');
+
+                  const resignationSummaryText =
+                    uiLang === 'jp'
+                      ? [
+                          `【退職者分析・定着率レポート (${todayStr})】`,
+                          periodRange.labelJa,
+                          `■ 退職者サポート総数: ${resigTotal}名`,
+                          `■ 書類手続完了: ${resigCompleted}名（完了率 ${resigCompletionRate}%）`,
+                          `■ 求職者転換: ${resigConvertedCount}名（転換率 ${resigConversionRate}%）`,
+                          `■ 期限アラート中: ${resignationAlerts.length}名`,
+                          resigTopCompanies ? `■ 主な退職元企業: ${resigTopCompanies}` : '',
+                          resigIndustrySummary ? `■ 分野別内訳: ${resigIndustrySummary}` : '',
+                          resigNatSummary ? `■ 国籍別内訳: ${resigNatSummary}` : '',
+                          resigMonthSummary ? `■ 月別退職者推移:\n${resigMonthSummary}` : '',
                         ]
-                          .filter((line) => line !== null && line !== undefined)
+                          .filter(Boolean)
+                          .join('\n')
+                      : [
+                          `【BÁO CÁO PHÂN TÍCH NGƯỜI NGHỈ VIỆC (${todayStr})】`,
+                          periodRange.labelVi,
+                          `■ Tổng hồ sơ hỗ trợ nghỉ việc: ${resigTotal} người`,
+                          `■ Hoàn tất giấy tờ: ${resigCompleted} người (${resigCompletionRate}%)`,
+                          `■ Chuyển sang ứng viên tìm việc: ${resigConvertedCount} người (${resigConversionRate}%)`,
+                          `■ Hồ sơ sắp đến hạn: ${resignationAlerts.length} người`,
+                          resigTopCompanies ? `■ Công ty cũ nhiều nhất: ${resigTopCompanies}` : '',
+                          resigIndustrySummary ? `■ Theo ngành: ${resigIndustrySummary}` : '',
+                          resigNatSummary ? `■ Theo quốc tịch: ${resigNatSummary}` : '',
+                          resigMonthSummary ? `■ Biến động theo tháng:\n${resigMonthSummary}` : '',
+                        ]
+                          .filter(Boolean)
                           .join('\n');
-                  const ok = await copyTextSafely(summaryText);
-                  showToast(ok ? t.report.copiedBossSummaryToast : t.toasts.copyFailed);
+
+                  const textToCopy =
+                    scope === 'overall'
+                      ? overallSummaryText
+                      : scope === 'resignation'
+                      ? resignationSummaryText
+                      : scope === 'kpi'
+                      ? kpiSectionText
+                      : [overallSummaryText, resignationSummaryText, kpiSectionText].join('\n\n');
+
+                  const ok = await copyTextSafely(textToCopy);
+                  const scopeLabel =
+                    scope === 'overall'
+                      ? '全体集計のみ'
+                      : scope === 'resignation'
+                      ? '退職者集計のみ'
+                      : scope === 'kpi'
+                      ? '月別KPIのみ'
+                      : '全部まとめ（総合）';
+                  showToast(
+                    ok
+                      ? `📋 「${scopeLabel}」レポートをコピーしました`
+                      : t.toasts.copyFailed
+                  );
                 };
 
                 const applyQuickPreset = (preset: ReportPeriodPreset) => {
@@ -17728,7 +17874,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                 return (
                   <div className="space-y-4">
-                    {/* Report Header + View Filter + Copy Boss Summary CTA */}
+                    {/* Report Header + View Filter + 4 Split Copy Buttons */}
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
                       <div>
                         <h2 className="text-sm font-bold text-[#0F172A]">
@@ -17766,14 +17912,36 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             </button>
                           ))}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyBossReport()}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer whitespace-nowrap"
-                        >
-                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                          {t.report.copyBossSummaryBtn}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyBossReport('overall')}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-900 hover:bg-sky-100 cursor-pointer whitespace-nowrap"
+                          >
+                            📋 全体集計のみコピー
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyBossReport('resignation')}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                          >
+                            📋 退職者集計のみコピー
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyBossReport('kpi')}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+                          >
+                            📋 月別KPIのみコピー
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyBossReport('all')}
+                            className="inline-flex items-center gap-1 rounded-md bg-[#16A34A] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#15803D] cursor-pointer whitespace-nowrap"
+                          >
+                            📋 全部まとめコピー（総合）
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -19099,6 +19267,114 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                 </div>
                               </div>
                             )}
+
+                            {/* Industry-Grouped 156-Candidate Matching & Eigyo Proposal Report (Lazy: computed only in Report tab) */}
+                            {(() => {
+                              const industryEigyoReport = buildIndustryGroupedEigyoProposalReport({
+                                candidates: allPeopleCombined,
+                                kyujins,
+                                trends: candidateTrends,
+                                periodRangeLabel: periodRange.labelJa,
+                              });
+                              if (industryEigyoReport.industries.length === 0) return null;
+                              return (
+                                <div className="rounded-md border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <h4 className="text-xs font-bold text-indigo-950">
+                                        🏭 業種別 候補者マッチング＆営業部向け条件改善レポート（実数照合）
+                                      </h4>
+                                      <p className="text-[11px] text-[#475569]">
+                                        登録求職者 {allPeopleCombined.length}名の実データと募集中求人を業種別に直接照合（N2・国籍制限の緩和効果も実数試算）
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const ok = await copyTextSafely(
+                                          industryEigyoReport.fullCopyTextJa
+                                        );
+                                        showToast(
+                                          ok
+                                            ? '📋 全業種の分析・提案レポートをコピーしました'
+                                            : t.toasts.copyFailed
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                      📋 全業種まとめコピー
+                                    </button>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                                    {industryEigyoReport.industries.map((indItem) => (
+                                      <div
+                                        key={indItem.industry}
+                                        className="rounded-md border border-indigo-200 bg-white p-3 space-y-2 text-xs shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-1.5">
+                                          <div className="flex items-center gap-1.5">
+                                            <span className="font-bold text-[#0F172A]">
+                                              【{indItem.industry}】
+                                            </span>
+                                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#475569] tabular-nums">
+                                              需要 {indItem.demandCount}名 / 求人 {indItem.openSlots}枠
+                                            </span>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={async () => {
+                                              const ok = await copyTextSafely(indItem.copyTextJa);
+                                              showToast(
+                                                ok
+                                                  ? `📋 【${indItem.industry}】のレポートをコピーしました`
+                                                  : t.toasts.copyFailed
+                                              );
+                                            }}
+                                            className="rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+                                          >
+                                            📋 この業種だけコピー
+                                          </button>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                                          <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-bold text-emerald-800">
+                                            実マッチ: {indItem.matchedExactCount}名
+                                          </span>
+                                          {indItem.relaxedMatchCount > indItem.matchedExactCount && (
+                                            <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-bold text-amber-900">
+                                              緩和後: {indItem.matchedExactCount}名 → {indItem.relaxedMatchCount}名
+                                            </span>
+                                          )}
+                                          {indItem.excludedByN2Count > 0 && (
+                                            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                              N2除外: {indItem.excludedByN2Count}名
+                                            </span>
+                                          )}
+                                          {indItem.excludedByNatCount > 0 && (
+                                            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                              国籍除外: {indItem.excludedByNatCount}名
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        {indItem.openSlots > 0 && (
+                                          <div className="text-[11px] text-[#475569] leading-snug">
+                                            <span className="font-semibold text-[#0F172A]">課題：</span>
+                                            {indItem.bottleneckSummaryJa}
+                                          </div>
+                                        )}
+
+                                        <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2 font-sans text-[10.5px] leading-relaxed text-[#334155]">
+                                          {indItem.copyTextJa}
+                                        </pre>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })()}
@@ -19802,6 +20078,68 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           </span>
                         </div>
                       </div>
+
+                      {/* 🌟 フリー人材 vs 🏢 企業指定推薦 Speed & Decline Comparison */}
+                      {(() => {
+                        const fj = declineAndLeadTime.freeJinzaiComparison.freeJinzai;
+                        const dn = declineAndLeadTime.freeJinzaiComparison.directNomination;
+                        const dayDiff = Number((fj.avgWaitDays - dn.avgWaitDays).toFixed(1));
+                        const rateDiff = fj.declineOrOtherRatePct - dn.declineOrOtherRatePct;
+                        return (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-xs font-bold text-[#0F172A]">
+                                🌟 フリー人材 vs 🏢 企業指定推薦（面接待機スピード・辞退/他社決定率 比較）
+                              </div>
+                              {(fj.totalCount > 0 || dn.totalCount > 0) && (
+                                <span className="rounded border border-amber-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900 tabular-nums">
+                                  {dayDiff > 0
+                                    ? `⚠️ フリー人材は指定推薦比 +${dayDiff}日待機`
+                                    : dayDiff < 0
+                                    ? `✅ フリー人材は指定推薦比 ${dayDiff}日短縮`
+                                    : '⚖️ 待機日数差 0日'}
+                                  {' · '}
+                                  {rateDiff >= 0 ? `辞退/他社決定 +${rateDiff}pt` : `辞退/他社決定 ${rateDiff}pt`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                              <div className="rounded border border-amber-300 bg-white p-2.5 flex items-center justify-between gap-3">
+                                <div>
+                                  <div className="font-bold text-amber-900">🌟 フリー人材</div>
+                                  <div className="text-[11px] text-[#64748B]">
+                                    対象推薦 {fj.totalCount}名（うち面接済 {fj.interviewedCount}名）
+                                  </div>
+                                </div>
+                                <div className="text-right font-mono tabular-nums">
+                                  <div className="text-sm font-bold text-[#0F172A]">
+                                    平均待機 {fj.avgWaitDays}日
+                                  </div>
+                                  <div className="text-[11px] font-bold text-rose-700">
+                                    辞退・他社決定 {fj.declineOrOtherRatePct}% ({fj.declineOrOtherCount}名)
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="rounded border border-sky-200 bg-white p-2.5 flex items-center justify-between gap-3">
+                                <div>
+                                  <div className="font-bold text-sky-900">🏢 企業指定推薦</div>
+                                  <div className="text-[11px] text-[#64748B]">
+                                    対象推薦 {dn.totalCount}名（うち面接済 {dn.interviewedCount}名）
+                                  </div>
+                                </div>
+                                <div className="text-right font-mono tabular-nums">
+                                  <div className="text-sm font-bold text-[#0F172A]">
+                                    平均待機 {dn.avgWaitDays}日
+                                  </div>
+                                  <div className="text-[11px] font-bold text-sky-800">
+                                    辞退・他社決定 {dn.declineOrOtherRatePct}% ({dn.declineOrOtherCount}名)
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
                         {/* Left: Decline reason breakdown */}
@@ -23719,6 +24057,131 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         />
       )}
 
+      {/* MODAL: LAZY KYUJIN -> MATCHING CANDIDATES VIEWER */}
+      {kyujinMatchModal && (() => {
+        const matchSummary = findMatchingCandidatesForKyujinSlot(
+          kyujinMatchModal.company,
+          kyujinMatchModal.slot,
+          allPeopleCombined,
+          uiLang
+        );
+        const codeTag = formatAnonymousJobCodeBadge(
+          kyujinMatchModal.company,
+          kyujinMatchModal.slot
+        );
+        return (
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+            <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-[#0F172A] shadow-2xl space-y-3">
+              <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-2.5">
+                <div>
+                  <h3 className="text-base font-bold text-[#0F172A]">
+                    🎯 合う求職者一覧｜{kyujinMatchModal.company.companyName} ({codeTag})
+                  </h3>
+                  <p className="text-[11px] text-[#64748B]">
+                    {kyujinMatchModal.slot.industry || kyujinMatchModal.company.industry} ·{' '}
+                    {formatPublicArea(kyujinMatchModal.slot.area) || kyujinMatchModal.slot.area} ·{' '}
+                    JLPT {kyujinMatchModal.slot.minJlpt || '要確認'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setKyujinMatchModal(null)}
+                  className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  {t.close}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
+                  <span className="font-bold text-emerald-900">
+                    実マッチ: {matchSummary.matchedCandidates.length}名
+                  </span>
+                  {matchSummary.excludedByJlptCount > 0 && (
+                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                      JLPT要件で除外: {matchSummary.excludedByJlptCount}名
+                    </span>
+                  )}
+                  {matchSummary.excludedByNationalityCount > 0 && (
+                    <span className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                      国籍条件で除外: {matchSummary.excludedByNationalityCount}名
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const introText = buildCandidateFacingAnonymousIntroCopy(
+                      kyujinMatchModal.company,
+                      kyujinMatchModal.slot
+                    );
+                    const ok = await copyTextSafely(introText);
+                    showToast(
+                      ok
+                        ? '📋 求職者向け紹介文（VI/JP）をコピーしました'
+                        : t.toasts.copyFailed
+                    );
+                  }}
+                  className="rounded border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-800 hover:bg-teal-50 cursor-pointer"
+                >
+                  💬 求職者向け紹介文コピー（VI/JP）
+                </button>
+              </div>
+
+              {matchSummary.matchedCandidates.length === 0 ? (
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-5 text-center text-xs text-[#64748B]">
+                  現行条件（分野・ビザ・国籍・日本語要件）に一致する稼働中求職者が0名です。
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {matchSummary.matchedCandidates.slice(0, 30).map((item) => {
+                    const c = item.candidate;
+                    const displayName = getCandidateDisplayName(c, uiLang);
+                    return (
+                      <div
+                        key={c.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                              {item.score}%
+                            </span>
+                            <span className="font-bold text-[#0F172A]">{displayName}</span>
+                            <span className="rounded bg-white border border-[#E2E8F0] px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                              {c.nationality || '国籍不明'}
+                            </span>
+                            <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
+                              {c.jlpt || '要確認'}
+                            </span>
+                            <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                              {c.progressStatus}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#475569]">
+                            希望勤務地: {c.desiredArea || '不問'} · {item.reasons.join(' / ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setKyujinMatchModal(null);
+                            setDrawerCandidateId(c.id);
+                          }}
+                          className="shrink-0 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:border-[#16A34A] hover:text-[#16A34A] cursor-pointer"
+                        >
+                          👤 詳細を開く
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* MODAL 5: CANDIDATE-FACING KYUJIN PREVIEW */}
       {previewModal && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
@@ -25966,10 +26429,30 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </h3>
             <div className="mt-4 space-y-3 text-xs">
               <div>
-                <label className="mb-1 block font-semibold text-[#0F172A]">
+                <label className="mb-1 block font-semibold text-sky-900">
                   {uiLang === 'jp'
-                    ? 'NG国籍（カンマ区切り・例: ネパール, ミャンマー）'
-                    : 'Quốc tịch NG (cách nhau bằng dấu phẩy, VD: ネパール, ミャンマー)'}
+                    ? '① 対象国籍（指定がある場合のみ・例: ベトナム, ミャンマー）'
+                    : '① Quốc tịch tuyển dụng (nếu chỉ định riêng, VD: ベトナム, ミャンマー)'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="ベトナム, ミャンマー（空欄＝国籍不問）"
+                  value={kyujinConditionModal.targetNationalitiesText}
+                  onChange={(e) =>
+                    setKyujinConditionModal({
+                      ...kyujinConditionModal,
+                      targetNationalitiesText: e.target.value,
+                    })
+                  }
+                  className="w-full rounded-md border border-sky-200 bg-sky-50/40 px-3 py-2 text-[#0F172A] focus:border-sky-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-semibold text-rose-900">
+                  {uiLang === 'jp'
+                    ? '② NG国籍（除外したい国・例: ネパール, インドネシア）'
+                    : '② Quốc tịch NG (muốn loại trừ, VD: ネパール, インドネシア)'}
                 </label>
                 <input
                   type="text"

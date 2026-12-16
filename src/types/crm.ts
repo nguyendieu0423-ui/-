@@ -259,6 +259,7 @@ export interface KyujinSlot {
   experienceRequirement?: string;
   experienceDetail?: string;
   jobDescription?: string;
+  targetNationalities?: string[];
   excludedNationalities?: string[];
   excludedGenders?: string[];
   requiresInJapan?: boolean;
@@ -283,6 +284,7 @@ export interface KyujinCompany {
   industry: string;
   employmentType?: KyujinEmploymentType;
   recruitmentStatus: string;
+  targetNationalities?: string[];
   excludedNationalities?: string[];
   excludedGenders?: string[];
   requiresInJapan?: boolean;

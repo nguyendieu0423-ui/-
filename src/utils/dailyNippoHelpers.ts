@@ -264,25 +264,13 @@ function extractCandidateCreatedJstYmd(c: Candidate): string {
 }
 
 function isSnsInquiryOnTargetDay(c: Candidate, targetYmd: string): boolean {
-  // 1) Newly registered on targetYmd
-  if (extractCandidateCreatedJstYmd(c) === targetYmd) return true;
-  // 2) Explicitly recorded first reply / initial contact on targetYmd
-  if (normalizeFlexibleDateToYmd(c.firstContactDate) === targetYmd) return true;
-  // 3) Legacy fallback ONLY for 新規相談 records explicitly marked replied/sent on targetYmd
-  //    (never count updatedAt profile edits or status/proposal edits on older leads)
-  const st = String(c.progressStatus || '').trim();
-  if (st === '新規相談' && !c.registeredDate && !c.firstContactDate) {
-    if (utcIsoToJstYmd(c.lastSentAt) === targetYmd) return true;
-    if (
-      normalizeFlexibleDateToYmd(c.lastContactDate) === targetYmd &&
-      (c.replyQueueStatus === 'replied' ||
-        c.replyQueueStatus === 'waiting_reply' ||
-        (c.contactAttemptCount || 0) === 1)
-    ) {
-      return true;
-    }
+  // Strictly count ONLY candidates newly registered on targetYmd (登録日 = 報告日).
+  // Never count edits/views/syncs (updatedAt, lastContactDate, lastSentAt, or firstContactDate on older records).
+  const regYmd = normalizeFlexibleDateToYmd(c.registeredDate);
+  if (regYmd) {
+    return regYmd === targetYmd;
   }
-  return false;
+  return extractCandidateCreatedJstYmd(c) === targetYmd;
 }
 
 function countByIndustry(people: Candidate[]): Map<string, number> {
