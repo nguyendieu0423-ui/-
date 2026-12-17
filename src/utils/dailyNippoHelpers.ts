@@ -550,17 +550,18 @@ export function buildDailyNippoReport(params: {
   lines.push('');
   lines.push('■日報の項目');
   lines.push('＜必ず記入＞');
-  const postedSummary =
-    postedCompanyNames.length > 0
-      ? `投稿 ${postedCompanyNames.length}社・${fbPostedSlotCount}件（${postedCompanyNames
-          .map((name, idx) => `${toCircledNumber(idx)}${name}`)
-          .join(' ')}）`
-      : '投稿 0社・0件';
-  const snsContactSummary =
-    snsInquiryPeople.length > 0
-      ? `連絡・問い合わせ対応 ${snsInquiryPeople.length}名（${snsBreakdown}）`
-      : '連絡・問い合わせ対応 0名';
-  lines.push(`・SNS募集投稿・問い合わせ対応：${postedSummary} ／ ${snsContactSummary}`);
+  lines.push(
+    `・募集企業名：${
+      postedCompanyNames.length > 0
+        ? postedCompanyNames.map((name, idx) => `${toCircledNumber(idx)}${name}`).join(' ')
+        : 'なし'
+    }`
+  );
+  lines.push(
+    `・問い合わせ人数：${snsInquiryPeople.length}名${
+      snsInquiryPeople.length > 0 && snsBreakdown ? `（${snsBreakdown}）` : ''
+    }`
+  );
   lines.push(
     `・面談予定者数：${mendanCombinedPeople.length}名${
       mendanDetailList.length > 0 ? `（${mendanDetailList.join('、')}）` : ''

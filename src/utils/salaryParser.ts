@@ -24,10 +24,10 @@ export const normalizeJapaneseNumberText = (raw: string): string => {
 };
 
 const NON_SALARY_PREFIX_REGEX =
-  /(?:夜勤手当|宿直手当|交通費|通勤手当|寮費|社宅費|家賃|光熱費|住宅手当|資格手当|家族手当|扶養手当|皆勤手当|処遇改善(?:加算)?|賞与|ボーナス|一時金|退職金|初期費用|控除(?!後)|社会保険|残業代|時間外手当|時給換算|上限|年収|想定年収|モデル年収|手取り|控除後)\s*[:：]?\s*[^\n,;、/／|]{0,36}$/i;
+  /(?:夜勤手当|宿直手当|交通費|通勤手当|寮費|社宅費|家賃|光熱費|住宅手当|資格手当|家族手当|扶養手当|皆勤手当|処遇改善(?:加算)?|賞与|ボーナス|一時金|退職金|初期費用|控除(?!後)|社会保険|残業代|時間外手当|時給換算|参考時給|時給目安|上限|年収|想定年収|モデル年収|手取り|控除後)\s*[:：]?\s*[^\n,;、/／|]{0,36}$/i;
 
 const SALARY_LABEL_SOURCE =
-  '(?:想定月収|総支給額?|基本給|月給|時給|給与形態|給与|賃金|報酬|月収|Lương(?:\\s*(?:cơ bản|tháng|giờ|thực nhận))?|Salary)';
+  '(?:想定月収|総支給額?|基本給|月給|時給(?!換算|目安)|給与形態|給与|賃金|報酬|月収|Lương(?:\\s*(?:cơ bản|tháng|giờ|thực nhận))?|Salary)';
 
 const SALARY_LINE_LABEL_REGEX = new RegExp(
   `^\\s*(?:[・●■▪▶★◆【\\[\\(]?\\s*)?(${SALARY_LABEL_SOURCE})\\s*[】\\]\\)]?\\s*(?:[:：|｜\\t]|\\s{2,}|(?=\\d|時給|月給))(.*)$`,
@@ -44,14 +44,15 @@ const NON_SALARY_UNIT_FOLLOWING_REGEX =
 
 export const stripKyujinFormBoilerplate = (raw: string): string => {
   return String(raw || '')
-    .replace(/社会保険加入事業者か[^\n]*/g, '')
-    .replace(/(?:所定外労働|時間外労働|固定残業代|残業)(?:の有無)?\s*[（(]?\s*はあるか[、,]?\s*あれば何時間か\s*[)）]?/g, '')
-    .replace(/はあるか[、,]?\s*あれば何時間か/g, '')
-    .replace(/国内引っ越し(?:移動)?負担[^\n]*/g, '')
-    .replace(/引っ越し移動負担[^\n]*/g, '')
-    .replace(/敷金礼金(?:等)?(?:の)?会社負担[^\n]*/g, '')
+    .replace(/社会保険加入事業者か[^\n|｜]*/g, '')
+    .replace(
+      /(?:(?:所定外労働|時間外労働|固定残業代|残業)(?:の有無)?\s*[（(]?\s*)?[^\n|｜]{0,18}はあるか[、,]?\s*あれば[^\n|｜]*/g,
+      ''
+    )
+    .replace(/(?:家賃控除額は実費を上回る|実費を上回る金額)[^\n。]*/g, '')
     .replace(/全額支給\s*[・/／\s]*上限あり\s*[・/／\s]*支給なし/g, '')
-    .replace(/(?:支給あり\s*[・/／\s]*支給なし|無\s+有(?:\s+上限\s*円)?|有\s+無(?:\s+上限\s*円)?)/g, '')
+    .replace(/(?:支給あり\s*[・/／\s]*支給なし|無\s+有(?:\s+上限\s*円)?|有\s+無(?:\s+上限\s*円)?)(?=$|[\s\n|｜])/g, '')
+    .replace(/(?:国内引っ越し(?:移動)?負担|引っ越し移動負担|敷金礼金(?:等)?(?:の)?会社負担)\s*[：:|｜\s]*(?:無\s*有|有\s*無)?\s*(?:上限\s*円)?(?=$|[\s\n|｜])/g, '')
     .replace(/上限\s*円(?:\s|$)/g, ' ')
     .replace(/[①②③④⑤]\s*未経験者が(?:夜勤に入るまで[^\n。]{0,40}|[^\n。]{0,12}$)/g, '')
     .replace(/[（(]例[)）][^\n]{0,45}/g, '')
@@ -153,7 +154,7 @@ const extractAmountSegment = (
     if (!/\d/.test(normalized)) return null;
   }
 
-  const hasHourlyHint = /時給|Lương giờ|\/h\b|時間給/i.test(normalized);
+  const hasHourlyHint = /時給(?!換算|目安)|Lương giờ|\/h\b|時間給/i.test(normalized);
   const hasMonthlyHint = /月給|基本給|想定月収|総支給|月収|Lương tháng|\/月/i.test(normalized);
 
   // Skip ranges that are clearly dates/times/phones/postal codes
@@ -303,7 +304,9 @@ export const extractKyujinSalaryInfo = (
     };
   }
 
-  const normalizedText = normalizeJapaneseNumberText(text);
+  const normalizedText = normalizeJapaneseNumberText(text)
+    .replace(/[（(]\s*(?:※\s*)?(?:参考\s*)?(?:時給換算|時給目安|参考時給)[^\n)）]{0,60}[)）]/g, ' ')
+    .replace(/(?:^|\n|\|)\s*(?:※\s*)?(?:参考\s*)?(?:時給換算|時給目安|参考時給)\s*[：:|｜\s]*[^\n|｜]*/g, '\n');
   const lines = normalizedText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -424,6 +427,7 @@ export const extractKyujinSalaryFromRows = (rows: unknown[][] = []): ParsedKyuji
     for (let c = 0; c < row.length; c++) {
       const cell = normalizeJapaneseNumberText(String(row[c] || '')).trim();
       if (!cell || !labelRegex.test(cell)) continue;
+      if (/時給換算|時給目安|参考時給/.test(cell)) continue;
       // Ignore allowance / non-salary headers that accidentally contain a word like 報酬/給与規定 etc if clearly unrelated
       if (/交通費|夜勤手当|賞与|寮費|住宅手当/.test(cell) && !/給与|月給|時給|基本給|想定月収|賃金/.test(cell)) {
         continue;
@@ -433,16 +437,17 @@ export const extractKyujinSalaryFromRows = (rows: unknown[][] = []): ParsedKyuji
         ? 100
         : /月給|基本給/i.test(cell)
         ? 90
-        : /時給/i.test(cell)
+        : /時給(?!換算|目安)/i.test(cell)
         ? 85
         : /給与|賃金|報酬|Salary|Lương/i.test(cell)
         ? 80
         : 70;
 
       // 1) Try same cell first
-      const sameCellExtracted = extractAmountSegment(cell, { allowBareNumber: true });
+      const cleanedCell = cell.replace(/[（(]?\s*(?:参考\s*)?(?:時給換算|時給目安|参考時給)[^\n)）|｜]*[)）]?/g, ' ').trim();
+      const sameCellExtracted = extractAmountSegment(cleanedCell, { allowBareNumber: true });
       if (sameCellExtracted) {
-        candidates.push({ priority, parsed: classifyRawMatch(sameCellExtracted, cell) });
+        candidates.push({ priority, parsed: classifyRawMatch(sameCellExtracted, cleanedCell) });
         continue;
       }
 
@@ -450,14 +455,16 @@ export const extractKyujinSalaryFromRows = (rows: unknown[][] = []): ParsedKyuji
       const rightJoined = row
         .slice(c + 1, Math.min(row.length, c + 7))
         .map((v) => String(v || '').trim())
-        .filter(Boolean)
-        .join(' ');
+        .filter((v) => v && !/時給換算|時給目安|参考時給/.test(v))
+        .join(' ')
+        .replace(/[（(]?\s*(?:参考\s*)?(?:時給換算|時給目安|参考時給)[^\n)）|｜]*[)）]?/g, ' ')
+        .trim();
       if (rightJoined) {
         const rightExtracted = extractAmountSegment(rightJoined, { allowBareNumber: true });
         if (rightExtracted) {
           candidates.push({
             priority,
-            parsed: classifyRawMatch(rightExtracted, `${cell} ${rightJoined}`),
+            parsed: classifyRawMatch(rightExtracted, `${cleanedCell} ${rightJoined}`),
           });
           continue;
         }
@@ -568,17 +575,27 @@ export const getKyujinSlotSalaryDisplayMeta = (
     };
   }
 
-  const combined = rawHourly || rawSalary;
+  const parsedSalaryOnly = rawSalary
+    ? extractKyujinSalaryInfo(rawSalary, { assumeBareNumberIsSalary: true })
+    : null;
   const parsed = extractKyujinSalaryInfo(
     rawHourly ? `時給 ${rawHourly}` : rawSalary,
     { assumeBareNumberIsSalary: true }
   );
 
+  const hasMonthlySalaryValue =
+    !isBaito &&
+    Boolean(rawSalary) &&
+    !/要確認/.test(rawSalary) &&
+    !/時給(?!換算|目安)/.test(rawSalary) &&
+    parsedSalaryOnly?.salaryType === 'monthly';
+
   const isHourly =
-    Boolean(rawHourly) ||
-    /時給/.test(rawSalary) ||
-    parsed.salaryType === 'hourly' ||
-    (isBaito && (parsed.numericAmount === null || parsed.numericAmount < 10000));
+    !hasMonthlySalaryValue &&
+    (Boolean(rawHourly) ||
+      /時給(?!換算|目安)/.test(rawSalary) ||
+      parsed.salaryType === 'hourly' ||
+      (isBaito && (parsed.numericAmount === null || parsed.numericAmount < 10000)));
 
   if (isHourly) {
     const cleanHourly = (rawHourly || rawSalary).replace(/^時給[：:\s]*/i, '').trim();

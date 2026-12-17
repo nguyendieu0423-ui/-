@@ -241,6 +241,12 @@ import {
   JOB_CHANGE_REASON_OPTIONS,
   mapJobChangeReasonToShortLabel,
   normalizeJobChangeReason,
+  formatKyujinExperienceStorageValue,
+  normalizeKyujinExperienceLevel,
+  syncRequiredConditionsWithExperience,
+  buildCandidateLifecycleLinkSets,
+  hasCandidatePostOfferLifecycleAccess,
+  type KyujinExperienceLevel,
 } from './utils/crmHelpers';
 import {
   aggregateKyujinBottlenecks,
@@ -810,6 +816,10 @@ export default function App() {
   const [nyukanSupportOrgs, setNyukanSupportOrgs] = useState<RegisteredSupportOrgMaster[]>(() =>
     readFallbackNyukanSupportOrgs()
   );
+  const candidateLifecycleLinkSets = useMemo(
+    () => buildCandidateLifecycleLinkSets(contractChanges, resignations),
+    [contractChanges, resignations]
+  );
   const [drawerNyukanModal, setDrawerNyukanModal] = useState<{
     isOpen: boolean;
     candidate: Candidate | null;
@@ -986,6 +996,7 @@ export default function App() {
     requiresInJapan: boolean;
     requiresTokutei: boolean;
     acceptedVisas: string[];
+    experienceLevel: KyujinExperienceLevel;
     extraRequiredText: string;
     extraNgText: string;
   } | null>(null);
@@ -1050,6 +1061,7 @@ export default function App() {
     slot: KyujinSlot;
     lang: 'vi' | 'jp' | 'en' | 'mm';
     text: string;
+    openSeq: number;
   } | null>(null);
   const [examReminderPrompt, setExamReminderPrompt] = useState<{
     personId: string;
@@ -8401,12 +8413,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     slot: KyujinSlot,
     initialLang?: 'vi' | 'jp' | 'en' | 'mm'
   ) => {
+    const liveCompany = kyujins.find((c) => c.id === company.id) || company;
+    const liveSlot =
+      liveCompany.areaBreakdown?.find((s) => s.slotId === slot.slotId) || slot;
     const lang: 'vi' | 'jp' | 'en' | 'mm' = initialLang || (uiLang === 'jp' ? 'jp' : 'vi');
     setFbPostPreviewModal({
-      company,
-      slot,
+      company: liveCompany,
+      slot: liveSlot,
       lang,
-      text: buildFbJobRecruitPostCopy(company, slot, lang),
+      text: buildFbJobRecruitPostCopy(liveCompany, liveSlot, lang),
+      openSeq: Date.now(),
     });
   };
 
@@ -9074,6 +9090,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       requiresInJapan,
       requiresTokutei,
       acceptedVisas,
+      experienceLevel,
       extraRequiredText,
       extraNgText,
     } = kyujinConditionModal;
@@ -9085,10 +9102,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       .split(/[,、・\s]+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const reqs = extraRequiredText
+    const rawReqs = extraRequiredText
       .split(/[,、\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const hasExpReqInReqs = rawReqs.some((token) =>
+      /^(?:経験必須|経験者必須|実務経験必須)$/i.test(token)
+    );
+    const effectiveExpLevel: KyujinExperienceLevel = hasExpReqInReqs
+      ? '経験者必須'
+      : experienceLevel;
+    const reqs = syncRequiredConditionsWithExperience(rawReqs, effectiveExpLevel);
     const ngs = extraNgText
       .split(/[,、\n]+/)
       .map((s) => s.trim())
@@ -9119,6 +9143,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             existingRequiredConditions: reqs,
             existingNgConditions: ngs,
           });
+          const syncedMergedReqs = syncRequiredConditionsWithExperience(
+            merged.requiredConditions,
+            effectiveExpLevel
+          );
           return {
             ...sl,
             acceptedVisas: normalizedVisas.length > 0 ? normalizedVisas : undefined,
@@ -9128,7 +9156,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             excludedGenders: merged.excludedGenders,
             requiresInJapan: merged.requiresInJapan,
             requiresTokutei: effectiveRequiresTokutei,
-            requiredConditions: merged.requiredConditions,
+            experienceRequirement: formatKyujinExperienceStorageValue(effectiveExpLevel),
+            requiredConditions: syncedMergedReqs,
             ngConditions: merged.ngConditions,
           };
         });
@@ -10872,6 +10901,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         if (comp.id !== companyId) return comp;
         const updatedSlots = (comp.areaBreakdown || []).map((sl) => {
           if (sl.slotId !== slotId) return sl;
+          if (field === 'experienceRequirement') {
+            const expLevel = normalizeKyujinExperienceLevel(value);
+            return {
+              ...sl,
+              experienceRequirement: formatKyujinExperienceStorageValue(expLevel),
+              requiredConditions: syncRequiredConditionsWithExperience(
+                sl.requiredConditions,
+                expLevel
+              ),
+            };
+          }
           const nextSlot = { ...sl, [field]: value };
           if (field === 'bonus' && value !== '賞与あり') {
             nextSlot.bonusDetail = '';
@@ -10885,6 +10925,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         const nextCompIndustry = field === 'industry' ? value : comp.industry;
         return normalizeKyujinItem({
           ...comp,
+          ...(field === 'experienceRequirement' ? { requiredConditions: undefined } : {}),
           industry: nextCompIndustry,
           areaBreakdown: updatedSlots,
         });
@@ -10892,6 +10933,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
     );
     if (field === 'industry') {
       showToast(`🏭 分野を「${value}」に変更しました`);
+    } else if (field === 'experienceRequirement') {
+      const expLevel = normalizeKyujinExperienceLevel(value);
+      requestImmediateServerSave();
+      showToast(
+        uiLang === 'jp'
+          ? `📌 経験要件を「${expLevel}」に変更しました`
+          : `📌 Đã đổi yêu cầu kinh nghiệm thành「${expLevel}」`
+      );
     }
   };
 
@@ -11416,10 +11465,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         str('sector') ||
         detectSectorFromIndustryOrText(industry, `${str('industry')} ${cleanDesc}`);
 
+      const sanitizedHourlyInput = /時給換算|時給目安|参考時給/.test(str('hourlyWage'))
+        ? ''
+        : str('hourlyWage');
       const rawSalaryHint = [
         str('salary') && !/要確認/.test(str('salary')) ? str('salary') : '',
-        str('hourlyWage') && !/要確認/.test(str('hourlyWage'))
-          ? `時給 ${str('hourlyWage')}`
+        sanitizedHourlyInput && !/要確認/.test(sanitizedHourlyInput)
+          ? `時給 ${sanitizedHourlyInput}`
           : '',
         cleanDesc,
       ]
@@ -11431,9 +11483,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       const resolvedSalary =
         parsedSalary.salaryType !== 'unknown'
           ? parsedSalary.salary
-          : str('salary') || (str('hourlyWage') ? `時給 ${str('hourlyWage')}` : '給与要確認');
+          : str('salary') ||
+            (sanitizedHourlyInput ? `時給 ${sanitizedHourlyInput}` : '給与要確認');
       const resolvedHourlyWage =
-        parsedSalary.salaryType === 'hourly' ? parsedSalary.hourlyWage : str('hourlyWage');
+        parsedSalary.salaryType === 'hourly'
+          ? parsedSalary.hourlyWage
+          : parsedSalary.salaryType === 'monthly'
+          ? ''
+          : sanitizedHourlyInput;
 
       const rawEmpType = str('employmentType');
       const fullEmpContext = `${rawEmpType} ${resolvedSalary} ${str('annualSalary')} ${str('targetVisa')} ${cleanDesc} ${sourceName}`;
@@ -11493,6 +11550,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         text: `${cleanDesc} ${str('experienceDetail')} ${str('experienceRequirement')} ${overseasRecruitOk ? `海外招へい ${overseasRecruitOk}` : ''}`,
         minJlpt: normalizedJlpt,
         employmentType,
+        existingTargetNationalities: strArr('targetNationalities'),
         existingExcludedNationalities: strArr('excludedNationalities'),
         existingExcludedGenders: strArr('excludedGenders'),
         existingRequiresInJapan:
@@ -11548,16 +11606,28 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           shiftsPerWeek: str('shiftsPerWeek'),
           bonus: bonusNorm.bonus,
           bonusDetail: stripKyujinPdfNoise(bonusNorm.bonusDetail),
+          ...(str('salaryRaise') ? { salaryRaise: stripKyujinPdfNoise(str('salaryRaise')) } : {}),
+          ...(str('movingAllowance') ? { movingAllowance: stripKyujinPdfNoise(str('movingAllowance')) } : {}),
+          ...(str('mealSupport') ? { mealSupport: stripKyujinPdfNoise(str('mealSupport')) } : {}),
           minJlpt: normalizedJlpt,
           housingSupport: normalizeHousingDisplay(str('housingSupport')),
           recruitmentStatus: '募集中',
           recruitCount: str('recruitCount'),
           interviewProcess: stripKyujinPdfNoise(str('interviewProcess')),
-          specialBenefits: stripKyujinPdfNoise(str('specialBenefits')),
+          specialBenefits: [
+            stripKyujinPdfNoise(str('specialBenefits')),
+            stripKyujinPdfNoise(str('salaryRaise')),
+            stripKyujinPdfNoise(str('movingAllowance')),
+            stripKyujinPdfNoise(str('mealSupport')),
+          ]
+            .filter(Boolean)
+            .filter((v, i, arr) => arr.indexOf(v) === i && !(i > 0 && arr[0].includes(v)))
+            .join(' / '),
           careQualification: str('careQualification'),
           experienceRequirement: str('experienceRequirement'),
           experienceDetail: stripKyujinPdfNoise(str('experienceDetail')),
           jobDescription: cleanDesc,
+          targetNationalities: conds.targetNationalities,
           excludedNationalities: conds.excludedNationalities,
           excludedGenders: conds.excludedGenders,
           requiresInJapan: conds.requiresInJapan,
@@ -12360,19 +12430,21 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setDrawerNyukanModal({ isOpen: true, candidate: person })}
-              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
-              title={
-                uiLang === 'jp'
-                  ? '参考様式第3-1-1号（契約変更届）＆ 1-6別紙を作成'
-                  : 'Tạo Giấy báo đổi hợp đồng (3-1-1号) & Phụ lục 1-6別紙'
-              }
-            >
-              <FileText className="h-3 w-3" aria-hidden="true" />
-              📝 契約変更届 (3-1-1号) &amp; 1-6別紙
-            </button>
+            {hasCandidatePostOfferLifecycleAccess(person, candidateLifecycleLinkSets) && (
+              <button
+                type="button"
+                onClick={() => setDrawerNyukanModal({ isOpen: true, candidate: person })}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
+                title={
+                  uiLang === 'jp'
+                    ? '参考様式第3-1-1号（契約変更届）＆ 1-6別紙を作成'
+                    : 'Tạo Giấy báo đổi hợp đồng (3-1-1号) & Phụ lục 1-6別紙'
+                }
+              >
+                <FileText className="h-3 w-3" aria-hidden="true" />
+                📝 契約変更届 (3-1-1号) &amp; 1-6別紙
+              </button>
+            )}
 
             <button
               type="button"
@@ -17573,22 +17645,82 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                       年収: {sl.annualSalary}
                                     </span>
                                   )}
-                                  {sl.bonus === '賞与あり' && (
+                                  {sl.bonus === '賞与あり' ? (
                                     <span className="font-semibold text-amber-700">
-                                      賞与{sl.bonusDetail ? `(${sl.bonusDetail})` : ''}
+                                      賞与あり{sl.bonusDetail ? `(${sl.bonusDetail})` : ''}
+                                    </span>
+                                  ) : sl.bonus === '賞与なし' ? (
+                                    <span className="text-slate-500">賞与なし</span>
+                                  ) : null}
+                                  {sl.salaryRaise && (
+                                    <span className="font-semibold text-emerald-700">
+                                      {sl.salaryRaise}
                                     </span>
                                   )}
-                                  {sl.experienceRequirement && (
-                                    <span
-                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                        /未経験/.test(sl.experienceRequirement)
-                                          ? 'bg-emerald-50 text-emerald-700'
-                                          : 'bg-amber-50 text-amber-800'
-                                      }`}
-                                    >
-                                      {sl.experienceRequirement}
+                                  {sl.nightShiftAllowance && (
+                                    <span className="font-semibold text-indigo-700">
+                                      夜勤手当: {sl.nightShiftAllowance}
                                     </span>
                                   )}
+                                  {(() => {
+                                    const rentM = String(sl.housingSupport || '').match(
+                                      /(?:家賃|寮費|住宅手当)[^・）)]+/
+                                    );
+                                    return rentM ? (
+                                      <span className="font-semibold text-teal-700">
+                                        🏠 {rentM[0]}
+                                      </span>
+                                    ) : null;
+                                  })()}
+                                  {sl.movingAllowance && (
+                                    <span className="font-semibold text-sky-700">
+                                      🚚 {sl.movingAllowance}
+                                    </span>
+                                  )}
+                                  {sl.commuteAllowance &&
+                                    !/全額支給\s*[・/／\s]*上限あり|上限\s*円$|^要確認$/.test(
+                                      sl.commuteAllowance
+                                    ) && (
+                                      <span className="font-semibold text-cyan-700">
+                                        🚃 交通費: {sl.commuteAllowance}
+                                      </span>
+                                    )}
+                                  {sl.mealSupport && (
+                                    <span className="font-semibold text-orange-700">
+                                      🍽️ {sl.mealSupport}
+                                    </span>
+                                  )}
+                                  {(() => {
+                                    const expLevel = normalizeKyujinExperienceLevel(
+                                      sl.experienceRequirement,
+                                      sl.requiredConditions
+                                    );
+                                    return (
+                                      <select
+                                        aria-label={uiLang === 'jp' ? '経験要件' : 'Yêu cầu kinh nghiệm'}
+                                        value={expLevel}
+                                        onChange={(e) =>
+                                          handleQuickUpdateSlotField(
+                                            comp.id,
+                                            sl.slotId,
+                                            'experienceRequirement',
+                                            e.target.value
+                                          )
+                                        }
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer focus:outline-none ${
+                                          expLevel === '経験者必須'
+                                            ? 'border-rose-300 bg-rose-50 text-rose-700'
+                                            : expLevel === '経験者優遇'
+                                            ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        }`}
+                                      >
+                                        <option value="未経験OK">未経験OK</option>
+                                        <option value="経験者優遇">経験者優遇</option>
+                                        <option value="経験者必須">経験者必須</option>
+                                      </select>
+                                    );
+                                  })()}
                                 </div>
 
                                 {/* ROW 3: 5 Quick-Edit Controls on ONE Horizontal Flex Row */}
@@ -17702,7 +17834,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
                                   <button
                                     type="button"
-                                    onClick={() =>
+                                    onClick={() => {
+                                      const initExpLevel = normalizeKyujinExperienceLevel(
+                                        sl.experienceRequirement,
+                                        sl.requiredConditions
+                                      );
                                       setKyujinConditionModal({
                                         companyId: comp.id,
                                         slotId: sl.slotId,
@@ -17717,10 +17853,14 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         requiresInJapan: Boolean(sl.requiresInJapan),
                                         requiresTokutei: Boolean(sl.requiresTokutei),
                                         acceptedVisas: resolveKyujinSlotAcceptedVisas(comp, sl),
-                                        extraRequiredText: (sl.requiredConditions || []).join(', '),
+                                        experienceLevel: initExpLevel,
+                                        extraRequiredText: syncRequiredConditionsWithExperience(
+                                          sl.requiredConditions || [],
+                                          initExpLevel
+                                        ).join(', '),
                                         extraNgText: (sl.ngConditions || []).join(', '),
-                                      })
-                                    }
+                                      });
+                                    }}
                                     className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[10px] font-semibold text-[#475569] hover:border-[#16A34A] hover:text-[#16A34A] whitespace-nowrap cursor-pointer"
                                   >
                                     🪪 ビザ・{t.kyujinConds.editNgBtn}
@@ -25581,146 +25721,174 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       )}
 
       {/* MODAL 5B: FB RECRUIT POST PREVIEW & DIRECT EDIT MODAL */}
-      {fbPostPreviewModal && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white text-[#0F172A] shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
-              <div>
-                <h3 className="text-base font-bold text-[#0F172A]">
-                  👁️{' '}
-                  {uiLang === 'jp'
-                    ? 'FB募集投稿文プレビュー・直接編集'
-                    : 'Xem trước & Chỉnh sửa bài đăng FB'}
-                </h3>
-                <div className="mt-0.5 text-[11px] text-[#475569]">
-                  {formatAnonymousJobCodeBadge(fbPostPreviewModal.company, fbPostPreviewModal.slot)} ·{' '}
-                  {fbPostPreviewModal.company.companyName} ·{' '}
-                  {formatPublicArea(fbPostPreviewModal.slot.area) || fbPostPreviewModal.slot.area || '全国'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFbPostPreviewModal(null)}
-                className="rounded-lg bg-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-300 cursor-pointer"
-              >
-                {t.close}
-              </button>
-            </div>
+      {fbPostPreviewModal &&
+        (() => {
+          const liveCompany =
+            kyujins.find((c) => c.id === fbPostPreviewModal.company.id) ||
+            fbPostPreviewModal.company;
+          const liveSlot =
+            liveCompany.areaBreakdown?.find(
+              (s) => s.slotId === fbPostPreviewModal.slot.slotId
+            ) || fbPostPreviewModal.slot;
+          const modalRenderKey = `${liveCompany.id}__${liveSlot.slotId}__${fbPostPreviewModal.lang}__${fbPostPreviewModal.openSeq}`;
 
-            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      { id: 'vi', label: '🇻🇳 Tiếng Việt' },
-                      { id: 'jp', label: '🇯🇵 Tiếng Nhật' },
-                      { id: 'en', label: '🇬🇧 Tiếng Anh' },
-                      { id: 'mm', label: '🇲🇲 Tiếng Myanmar' },
-                    ] as const
-                  ).map((langOpt) => (
-                    <button
-                      key={langOpt.id}
-                      type="button"
-                      onClick={() =>
-                        setFbPostPreviewModal((prev) =>
-                          prev
-                            ? {
-                                ...prev,
+          return (
+            <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+              <div
+                key={`${liveCompany.id}__${liveSlot.slotId}__${fbPostPreviewModal.openSeq}`}
+                className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white text-[#0F172A] shadow-2xl"
+              >
+                <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+                  <div>
+                    <h3 className="text-base font-bold text-[#0F172A]">
+                      👁️{' '}
+                      {uiLang === 'jp'
+                        ? 'FB募集投稿文プレビュー・直接編集'
+                        : 'Xem trước & Chỉnh sửa bài đăng FB'}
+                    </h3>
+                    <div className="mt-0.5 text-[11px] text-[#475569]">
+                      {formatAnonymousJobCodeBadge(liveCompany, liveSlot)} ·{' '}
+                      {liveCompany.companyName} ·{' '}
+                      {formatPublicArea(liveSlot.area) || liveSlot.area || '全国'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFbPostPreviewModal(null)}
+                    className="rounded-lg bg-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-300 cursor-pointer"
+                  >
+                    {t.close}
+                  </button>
+                </div>
+
+                <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'vi', label: '🇻🇳 Tiếng Việt' },
+                          { id: 'jp', label: '🇯🇵 Tiếng Nhật' },
+                          { id: 'en', label: '🇬🇧 Tiếng Anh' },
+                          { id: 'mm', label: '🇲🇲 Tiếng Myanmar' },
+                        ] as const
+                      ).map((langOpt) => (
+                        <button
+                          key={langOpt.id}
+                          type="button"
+                          onClick={() =>
+                            setFbPostPreviewModal((prev) => {
+                              if (!prev) return null;
+                              const curComp =
+                                kyujins.find((c) => c.id === prev.company.id) || prev.company;
+                              const curSlot =
+                                curComp.areaBreakdown?.find(
+                                  (s) => s.slotId === prev.slot.slotId
+                                ) || prev.slot;
+                              return {
+                                company: curComp,
+                                slot: curSlot,
                                 lang: langOpt.id,
                                 text: buildFbJobRecruitPostCopy(
-                                  prev.company,
-                                  prev.slot,
+                                  curComp,
+                                  curSlot,
                                   langOpt.id
                                 ),
-                              }
-                            : null
-                        )
-                      }
-                      className={`rounded-md border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
-                        fbPostPreviewModal.lang === langOpt.id
-                          ? 'border-indigo-600 bg-indigo-600 text-white'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-indigo-300 hover:bg-indigo-50'
-                      }`}
-                    >
-                      {langOpt.label}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFbPostPreviewModal((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            text: buildFbJobRecruitPostCopy(prev.company, prev.slot, prev.lang),
+                                openSeq: (prev.openSeq || 0) + 1,
+                              };
+                            })
                           }
-                        : null
-                    )
-                  }
-                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                >
-                  🔄 {uiLang === 'jp' ? 'テンプレートに戻す' : 'Khôi phục mẫu gốc'}
-                </button>
+                          className={`rounded-md border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                            fbPostPreviewModal.lang === langOpt.id
+                              ? 'border-indigo-600 bg-indigo-600 text-white'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-indigo-300 hover:bg-indigo-50'
+                          }`}
+                        >
+                          {langOpt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFbPostPreviewModal((prev) => {
+                          if (!prev) return null;
+                          const curComp =
+                            kyujins.find((c) => c.id === prev.company.id) || prev.company;
+                          const curSlot =
+                            curComp.areaBreakdown?.find(
+                              (s) => s.slotId === prev.slot.slotId
+                            ) || prev.slot;
+                          return {
+                            company: curComp,
+                            slot: curSlot,
+                            lang: prev.lang,
+                            text: buildFbJobRecruitPostCopy(curComp, curSlot, prev.lang),
+                            openSeq: (prev.openSeq || 0) + 1,
+                          };
+                        })
+                      }
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      🔄 {uiLang === 'jp' ? 'テンプレートに戻す' : 'Khôi phục mẫu gốc'}
+                    </button>
+                  </div>
+
+                  <textarea
+                    key={modalRenderKey}
+                    rows={15}
+                    value={fbPostPreviewModal.text}
+                    onChange={(e) =>
+                      setFbPostPreviewModal((prev) =>
+                        prev ? { ...prev, text: e.target.value } : null
+                      )
+                    }
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-white p-3 font-sans text-xs leading-relaxed text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setFbPostPreviewModal(null)}
+                    className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
+                  >
+                    {t.close}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely(fbPostPreviewModal.text);
+                      showToast(
+                        ok
+                          ? uiLang === 'jp'
+                            ? '📋 投稿文をコピーしました'
+                            : '📋 Đã sao chép nội dung bài đăng FB'
+                          : t.toasts.copyFailed
+                      );
+                    }}
+                    className="rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                  >
+                    📋 {uiLang === 'jp' ? 'コピーのみ' : 'Chỉ sao chép'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely(fbPostPreviewModal.text);
+                      handleMarkKyujinFbPosted(liveCompany.id, liveSlot.slotId);
+                      setFbPostPreviewModal(null);
+                      if (!ok) {
+                        showToast(t.toasts.copyFailed);
+                      }
+                    }}
+                    className="rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
+                  >
+                    📋 コピーして投稿済みにする
+                  </button>
+                </div>
               </div>
-
-              <textarea
-                rows={15}
-                value={fbPostPreviewModal.text}
-                onChange={(e) =>
-                  setFbPostPreviewModal((prev) =>
-                    prev ? { ...prev, text: e.target.value } : null
-                  )
-                }
-                className="w-full rounded-lg border border-[#CBD5E1] bg-white p-3 font-sans text-xs leading-relaxed text-[#0F172A] focus:border-indigo-500 focus:outline-none"
-              />
             </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
-              <button
-                type="button"
-                onClick={() => setFbPostPreviewModal(null)}
-                className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
-              >
-                {t.close}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await copyTextSafely(fbPostPreviewModal.text);
-                  showToast(
-                    ok
-                      ? uiLang === 'jp'
-                        ? '📋 投稿文をコピーしました'
-                        : '📋 Đã sao chép nội dung bài đăng FB'
-                      : t.toasts.copyFailed
-                  );
-                }}
-                className="rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 cursor-pointer"
-              >
-                📋 {uiLang === 'jp' ? 'コピーのみ' : 'Chỉ sao chép'}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await copyTextSafely(fbPostPreviewModal.text);
-                  handleMarkKyujinFbPosted(
-                    fbPostPreviewModal.company.id,
-                    fbPostPreviewModal.slot.slotId
-                  );
-                  setFbPostPreviewModal(null);
-                  if (!ok) {
-                    showToast(t.toasts.copyFailed);
-                  }
-                }}
-                className="rounded-md bg-[#16A34A] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer"
-              >
-                📋 コピーして投稿済みにする
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {/* MODAL 5B-2: KYUJIN DIAGNOSIS & PROPOSAL REPORT */}
       {kyujinDiagnosisModal && (
@@ -27057,6 +27225,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
               {/* Quick cross-tab lifecycle jump bar */}
               {(() => {
+                if (!hasCandidatePostOfferLifecycleAccess(drawerPerson, candidateLifecycleLinkSets)) {
+                  return null;
+                }
                 const links: Array<{ label: string; onClick: () => void }> = [];
                 if (isActualProposedRecord(drawerPerson)) {
                   links.push({
@@ -27800,17 +27971,64 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
               <div>
                 <label className="mb-1 block font-semibold text-[#0F172A]">
+                  {uiLang === 'jp' ? '経験要件' : 'Yêu cầu kinh nghiệm（経験要件）'}
+                </label>
+                <select
+                  value={kyujinConditionModal.experienceLevel}
+                  onChange={(e) => {
+                    const nextLevel = normalizeKyujinExperienceLevel(e.target.value);
+                    const currentReqs = kyujinConditionModal.extraRequiredText
+                      .split(/[,、\n]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const syncedReqs = syncRequiredConditionsWithExperience(currentReqs, nextLevel);
+                    setKyujinConditionModal({
+                      ...kyujinConditionModal,
+                      experienceLevel: nextLevel,
+                      extraRequiredText: syncedReqs.join(', '),
+                    });
+                  }}
+                  className={`w-full rounded-md border px-3 py-2 text-xs font-semibold focus:outline-none ${
+                    kyujinConditionModal.experienceLevel === '経験者必須'
+                      ? 'border-rose-300 bg-rose-50 text-rose-800 focus:border-rose-500'
+                      : kyujinConditionModal.experienceLevel === '経験者優遇'
+                      ? 'border-amber-300 bg-amber-50 text-amber-900 focus:border-amber-500'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 focus:border-emerald-500'
+                  }`}
+                >
+                  <option value="未経験OK">未経験OK</option>
+                  <option value="経験者優遇">経験者優遇</option>
+                  <option value="経験者必須">経験者必須</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-semibold text-[#0F172A]">
                   {t.kyujinConds.requiredLabel}
                 </label>
                 <input
                   type="text"
                   value={kyujinConditionModal.extraRequiredText}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextText = e.target.value;
+                    const tokens = nextText
+                      .split(/[,、\n]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const hasExpRequiredToken = tokens.some((token) =>
+                      /^(?:経験必須|経験者必須|実務経験必須)$/i.test(token)
+                    );
+                    const nextExpLevel: KyujinExperienceLevel = hasExpRequiredToken
+                      ? '経験者必須'
+                      : kyujinConditionModal.experienceLevel === '経験者必須'
+                      ? '未経験OK'
+                      : kyujinConditionModal.experienceLevel;
                     setKyujinConditionModal({
                       ...kyujinConditionModal,
-                      extraRequiredText: e.target.value,
-                    })
-                  }
+                      extraRequiredText: nextText,
+                      experienceLevel: nextExpLevel,
+                    });
+                  }}
                   className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[#0F172A] focus:border-[#16A34A] focus:bg-white focus:outline-none"
                 />
               </div>

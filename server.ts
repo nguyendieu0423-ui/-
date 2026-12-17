@@ -291,16 +291,16 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
 1. companyName: 「企業名・法人名・店舗運営会社名」のみ（「|」「｜」などの表罫線、ファイル名の「.pdf」「【特定技能求人票(...)】」「案件22-特定介護.pdf #1」、末尾の「御中」「様」「_20261127」等の日付・敬称、後ろの「代表者〜」「更新日〜」「--- Trang 〜」「案件番号〜」は絶対に削除し、絶対にファイル名をそのまま companyName にしないこと）。
    ★複数法人・グループ表記の正規化ルール：企業名欄が「【タムスグループ】 ①医療法人社団桐和会 ②社会福祉法人桐和会 ③社会福祉法人春和会」のように複数行・複数法人になっている場合は、代表となる主法人名＋グループ名として「医療法人社団桐和会（タムスグループ）」のように統一して出力すること。
 2. jobCode: 求人票内の「案件番号」「求人番号」またはファイル名先頭の番号（例: 「022-a」「022-b」「170」「077」「078」）。1つのPDFに複数ページの案件（例: 1ページ目が案件番号 022-a、2ページ目が案件番号 022-b、3ページ目が勤務地・施設対応表）が含まれる場合は、必ず案件番号ごとに1件ずつ別オブジェクト（jobCode: "022-a" と jobCode: "022-b"）として分割出力し、3ページ目等の勤務地情報も各案件番号に正しく紐付けること！記載がある場合は絶対に "JOB-1" や "000" にしないこと。後述の複数施設分割時は必ず「<案件番号> / <施設名>」（例: "078 / グッドタイムホーム府中"）形式で出力すること（「|」「｜」や代表者名・社内メモを含めない）。
-   facilityName: 施設名・店舗名がある場合のみ、後ろの「(神奈川県)」等のカッコ付き都道府県を除いた純粋な施設名（例: "グッドタイムホーム府中", "コスモス老人福祉施設"）を格納し、なければ "" とすること。
+   facilityName: 施設名・勤務先（例: "ふれあい早稲田デイサービスセンター", "タムス介護医療院川口", "グッドタイムホーム府中"）がある場合、絶対に単語の途中で切らずに正式名称を丸ごと保持すること（末尾の「(神奈川県)」等カッコ付き都道府県のみ除去可）。なければ ""。
 
-【超重要：複数施設・勤務地一覧（2ページ目以降・別表）の自動分割ルール】
-- 求人票の2ページ目以降や別表・下部一覧に「施設名・事業所名・店舗名」と「各施設ごとの就業時間・シフト時間帯」が複数行（2施設以上）並んでいる場合（例: 株式会社創生事業団の「コスモス老人福祉施設: 4:30~13:30 / 9:00~18:00」「グッドタイムホーム生田(神奈川県): 6:00~15:00 / 9:00~18:00 / 11:00~20:00」「グッドタイムホーム府中(東京都): 6:00~15:00 / 9:00~18:00 / 11:00~20:00」、または株式会社ミールケアの各園一覧など）は、**絶対に1件にまとめず、必ず施設ごとに1件ずつ個別のJSONオブジェクトに分割**して返すこと！
-- 分割されたすべての子オブジェクトは、1ページ目の共通情報（companyName, sector, industry, employmentType, targetVisa, trialPeriodNote, overseasRecruitOk, facilityType, holidays, overtimeHours, salary, nightShiftAllowance, estimatedNetSalary, annualSalary, hourlyWage, commuteAllowance, shiftsPerWeek, recruitCount, interviewProcess, specialBenefits, minJlpt, housingSupport, bonus, bonusDetail, experienceRequirement, experienceDetail, jobDescription, excludedNationalities, excludedGenders, requiresInJapan, requiresTokutei, requiredConditions, ngConditions）を**すべて漏れなく継承**すること。
+【超重要：複数施設・勤務地一覧（2ページ目以降・最終ページの「募集施設」表）の自動分割ルール】
+- 求人票の2ページ目以降や最終ページ等に「募集施設」「募集施設一覧」「施設名・事業所名・店舗名」表があり、2施設以上並んでいる場合は（各施設にシフト時間の記載があっても、1ページ目の共通勤務時間を使う場合でも）、**絶対に1件にまとめず、必ず施設ごとに1件ずつ個別のJSONオブジェクトに分割**して返すこと！
+- 分割されたすべての子オブジェクトは、1ページ目の共通情報（companyName, sector, industry, employmentType, targetVisa, trialPeriodNote, overseasRecruitOk, facilityType, holidays, overtimeHours, salary, nightShiftAllowance, estimatedNetSalary, annualSalary, hourlyWage, commuteAllowance, shiftsPerWeek, recruitCount, interviewProcess, specialBenefits, salaryRaise, movingAllowance, mealSupport, minJlpt, housingSupport, bonus, bonusDetail, experienceRequirement, experienceDetail, jobDescription, targetNationalities, excludedNationalities, excludedGenders, requiresInJapan, requiresTokutei, requiredConditions, ngConditions）を**すべて漏れなく継承**すること。
 - 各施設ごとの個別項目は次の通り正確に設定すること：
-  + facilityName: その行の施設名のみ（例: "グッドタイムホーム府中"）。
+  + facilityName: その行の施設名のみ省略せず完全保持（例: "ふれあい早稲田デイサービスセンター", "タムス介護医療院川口"）。
   + jobCode: 1ページ目に案件番号（例: 078, 案件078）がある場合は「078 / グッドタイムホーム府中」のように「<番号> / <施設名>」形式で出力（「案件」「案件番号」の接頭辞は外し番号のみ）。案件番号がない場合は "<施設名>" のみ。
-  + area: 「都道府県＋市区町村/区」のみ（例: "東京都府中市", "神奈川県", "大阪府堺市美原区"）。施設名（グッドタイムホーム〜、コスモス老人福祉施設等）や番地は絶対に area に入れないこと！施設行に都道府県・市区町村が書かれていない場合（例: コスモス老人福祉施設）は、1ページ目の勤務地・所在地の「都道府県＋市区町村/区」を継承すること。
-  + shiftTime: その施設行に記載されている**すべての時間帯**を漏れなく記載（例: "6:00〜15:00 / 9:00〜18:00 / 11:00〜20:00"）。
+  + area: 「都道府県＋市区町村/区」のみ（例: "東京都府中市", "埼玉県川口市", "神奈川県"）。施設名や番地は絶対に area に入れないこと！施設行に都道府県・市区町村が書かれていない場合は、1ページ目の勤務地・所在地の「都道府県＋市区町村/区」を継承すること。
+  + shiftTime: その施設行に記載されている**すべての時間帯**を漏れなく記載（表に時間の記載がない場合は1ページ目の shiftTime をそのまま継承）。
   + shiftType: その施設固有の shiftTime に基づき判定すること（22:00以降の深夜勤務がなければ「シフト制（夜勤なし）」または「日勤のみ」）。
 3. sector (Lĩnh vực lớn): 以下の8分類から最も適切なものを1つ選択:
    - "Kaigo / Điều dưỡng"
@@ -325,21 +325,24 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
 11. shiftTime: 勤務時間・シフト枠（「就業時間」という項目ラベル自体や先頭・末尾の余分な「/」は絶対に含めず値のみ抽出。例: "9:00 ～ 18:00 (休憩1時間)" や、複数シフト ①08:00〜17:00 / ②09:00〜18:00 等）。他行の項目と取り違えないこと。
 12. shiftType: 勤務形態を「日勤のみ」「シフト制」「夜勤あり」から正確に判定（22:00以降の深夜・夜勤シフトがなければ「日勤のみ」または「シフト制（夜勤なし）」として扱う）。
 13. holidays: 年間休日日数・休日形態（例: 110日/年・月7〜10日、完全週休2日制 等）。「はあるか、あれば何時間か」などの設問定型文は絶対に混ぜないこと。
-14. overtimeHours: 残業時間・みなし残業・月平均残業時間（例: 月平均10時間、なし）。「はあるか、あれば何時間か」などの設問定型文や「残業代」の切り取り文字（"代" 等）は絶対に混ぜないこと。
-15. salary: 給与・月給・基本給・想定月収・総支給から必ず抽出（例: 280,000円, 22万円, 月給215,000円）。※試用期間中のアルバイト時給より、本採用時の「月給」「基本給」「想定月収」を最優先すること！純粋なアルバイト求人のみ「時給 1,150円〜」とする。金額の記載がある場合は絶対に「給与要確認」にしないこと。
-16. nightShiftAllowance: 夜勤手当（例: 6,000円/回、なし）。
+14. overtimeHours: 「平均残業時間」行または「備考」欄から実際の残業時間（例: 月平均10時間、なし）のみ抽出。右列の設問ガイド文（「はあるか、あれば〜」「時間外労働はあるか、あれば何時間か」等）や「残業代」の切り取り文字（"代" 等）は絶対に無視・除去すること。
+15. salary: 給与・月給・基本給・想定月収・総支給から必ず抽出（例: 280,000円, 22万円, 月給215,000円）。「総支給」または「基本給 月給」がある場合は必ず月給として抽出し、参考値である「時給換算」「参考時給」の行は完全に無視すること（絶対に salary や hourlyWage に混入させないこと）。※試用期間中のアルバイト時給より、本採用時の「月給」「基本給」「想定月収」を最優先すること！純粋なアルバイト求人のみ「時給 1,150円〜」とする。金額の記載がある場合は絶対に「給与要確認」にしないこと。
+16. nightShiftAllowance: 夜勤手当をメイン表および「備考」欄から抽出（例: 6,000円/回、なし）。
 17. estimatedNetSalary: 「手取り」欄の金額（例: 223,270円、約185,000円）。表の隣・別行の値と取り違えないこと。
 18. annualSalary: 「年収」「想定年収」「モデル年収」欄の金額（例: 3,628,000円、320万円〜380万円）。
-19. hourlyWage: 時給（アルバイト・パート、または試用期間時給等の明記がある場合）。
-20. commuteAllowance: 「交通費」「通勤手当」欄で実際にチェック・選択されている項目のみ抽出（例: 上限 50,000円 / 全額支給 / 月上限20,000円）。未選択の選択肢すべて（「全額支給 上限あり 支給なし」等）や金額空欄（「上限 円」）は絶対にそのまま出力せず "" を返すこと。
+19. hourlyWage: 純粋なアルバイト・パート求人の「時給」のみ抽出。月給制（総支給・基本給・月給あり）の求人にある参考欄「時給換算」は絶対に除外し "" を返すこと。
+20. commuteAllowance: メイン表の「交通費」「通勤手当」欄および「備考」欄の「交通費上限」から、実際にチェック・選択・記載されている項目のみ抽出（例: 上限 50,000円 / 全額支給 / 月20,000円まで）。未選択の選択肢すべて（「全額支給 上限あり 支給なし」等）や金額空欄（「上限 円」）は絶対にそのまま出力せず "" を返すこと。
 21. shiftsPerWeek: 週の勤務日数・時間（例: 週3〜5日 / 週28時間以内）。
 22. recruitCount: 募集人数（例: 2名、若干名）。
 23. interviewProcess: 選考フロー・面接回数（例: 書類選考 → 面接1〜2回）。
-24. specialBenefits: 福利厚生・待遇・各種手当・退職金・社会保険等（「社会保険加入事業者か〜」「国内引っ越し移動負担 無 有 上限 円」「敷金礼金等の会社負担 無 有」「(例)〜」「※1〜」等の求人票フォーム注記・未選択チェック欄定型文は絶対に除去すること）。
+24. specialBenefits: 福利厚生・待遇・各種手当・退職金・社会保険等。メイン表および「備考」欄から昇給・引っ越し費用上限・まかない等の記載があれば漏れなく拾い、未選択のフォーム注記（「社会保険加入事業者か〜」「無 有 上限 円」「(例)〜」「※1〜」等）は除去すること。
+    - salaryRaise: 「昇給」欄や「備考」から抽出（例: "昇給あり（年1回）", "昇給なし"、不明なら ""）。
+    - movingAllowance: 「国内引っ越し負担」「引っ越し費用上限」欄や「備考」から抽出（例: "引越費用: 上限50,000円", "引越費用補助あり"、未選択・不明なら ""）。
+    - mealSupport: 「まかない」「食事補助」欄や「備考」から抽出（例: "まかないあり（1食200円）", "まかない無料"、不明なら ""）。
 25. minJlpt: N1, N2, N3, N4, N5, 日常会話, 不問, 要確認（「N4以上」→「N4」のように基準級に正規化）。
-26. housingSupport: 「自社寮あり」「借上げ宿舎あり」「寮・社宅あり」「提供無」「要確認」。家賃（例: 家賃 30,000円）や部屋条件（一人暮らし部屋・家電家具付 等）の補足がある場合は「借上げ宿舎あり（家賃 30,000円・一人暮らし部屋・家電家具付）」のようにカッコ内に正確に付記すること。
+26. housingSupport: 「自社寮あり」「借上げ宿舎あり」「寮・社宅あり」「提供無」「要確認」。メイン表や「備考」欄に家賃（例: 家賃 30,000円）や部屋条件（一人暮らし部屋・家電家具付 等）がある場合は「借上げ宿舎あり（家賃 30,000円・一人暮らし部屋・家電家具付）」のようにカッコ内に必ず付記すること。
    ★超重要：「自社寮を提供」「借上げ宿舎を提供」「提供無」が並んでいる場合、実際に☑/✔/●/〇がついている選択肢だけを採用すること。「提供無」にチェックがある場合は絶対に「提供無」を返すこと！
-27. bonus / bonusDetail: 「賞与あり」「賞与なし」「要確認」＋詳細（例: 年2回 計2.5ヶ月分、420,000円/年・月給に12分割加算 等）。チェックボックス☑・✔・●や「無」「賞与なし」「退職金・賞与無」が指定されている場合は、選択肢に「賞与あり」の文字が並んでいても必ず「賞与なし」を優先すること。
+27. bonus / bonusDetail: メイン表の「賞与」欄および「備考」欄から抽出（「賞与あり」「賞与なし」「要確認」＋詳細: 年2回 計2.5ヶ月分 等）。チェックボックス☑・✔・●や「無」「賞与なし」が指定されている場合は必ず「賞与なし」を優先すること。未選択の「無 有 年 回」文字だけで誤判定しないこと。
 28. experienceRequirement: 必ず「Không yêu cầu kinh nghiệm (未経験OK)」「Yêu cầu có kinh nghiệm (経験者必須)」「Ưu tiên có kinh nghiệm (経験者歓迎)」の3分類から選択。
 29. experienceDetail: 必須資格や歓迎経験の詳細（例: 準中型免許以上必須 等）。「①未経験者が夜...」のような設問文の途切れや重複文言は含めないこと。
 30. jobDescription: 必ず表内の「求人内容」ブロックにある「主な仕事内容」「仕事内容」「業務内容」欄の具体的な作業内容のみを完全な文で抽出すること（単語の途中で切らないこと）。
@@ -348,12 +351,13 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
    - 「会社概要」ブロックの「主な事業内容」「事業内容」と取り違えないこと（事業内容は jobDescription に混ぜない）。
    - 「求 人」「求人条件」「求人数」「性別不問」「年齢」「日本語レベル」「総支給」「手取り」「締め日」「支払日」「基本給」など給与表・応募条件のテキストは絶対に jobDescription に混ぜないこと。
    - 表の「|」「｜」記号も絶対に混入させないこと。記載がない場合は "" を返すこと。
-31. excludedNationalities: 採用不可・NGと明記された国籍の配列（例: ["ネパール"], ["ベトナム"]）。記載がなければ []。
-32. excludedGenders: 採用不可・NGと明記された性別の配列（例: "男性NG" や "女性限定" なら ["男性"]、"女性NG" や "男性限定" なら ["女性"]）。記載がなければ []。
-33. requiresInJapan: "国内在住限定"、"日本在住のみ"、"在日限定"、"海外NG"、"海外招へい 不可" に丸印・チェックがあれば true、海外招へい「可」または記載なしなら false。
-34. requiresTokutei: 特定技能（または特定技能試験合格）が必須であれば true、それ以外は false。
-35. requiredConditions: 必須応募条件の配列（例: ["特定技能", "日本国内在住", "JLPT N4", "準中型免許"]）。
-36. ngConditions: 除外・NG条件の配列（例: ["ネパール人NG", "男性NG", "海外NG", "タトゥーNG"]）。`;
+31. targetNationalities: 「国籍」行に「ミャンマー、ベトナム、インドネシア人のみ」「ネパール、ミャンマー、マレーシア」等の対象国籍が書かれていて「不問」にチェック(☑/〇)が入っていない場合は、対象国籍の標準名配列を返す（例: ["ミャンマー", "ベトナム", "インドネシア"]）。「不問」にチェックがある場合や記載がない場合は []。
+32. excludedNationalities: 採用不可・NGと明記された国籍の配列（例: ["ネパール"], ["ベトナム"]）。記載がなければ []。
+33. excludedGenders: 採用不可・NGと明記された性別の配列（例: "男性NG" や "女性限定" なら ["男性"]、"女性NG" や "男性限定" なら ["女性"]）。記載がなければ []。
+34. requiresInJapan: "国内在住限定"、"日本在住のみ"、"在日限定"、"海外NG"、"海外招へい 不可" に丸印・チェックがあれば true、海外招へい「可」または記載なしなら false。
+35. requiresTokutei: 特定技能（または特定技能試験合格）が必須であれば true、それ以外は false。
+36. requiredConditions: 必須応募条件の配列（例: ["特定技能", "日本国内在住", "JLPT N4", "準中型免許"]）。
+37. ngConditions: 除外・NG条件の配列（例: ["ネパール人NG", "男性NG", "海外NG", "タトゥーNG"]）。`;
 
 const RIREKISHO_EXTRACTION_PROMPT = `あなたは日本の特定技能人材紹介会社の履歴書データ抽出AIです。
 提供された履歴書ファイル（PDF/画像/Excelテキスト/Wordテキスト）または応募者とのチャット履歴から、2カラム標準履歴書の全項目を正確に抽出してJSONで返してください。
@@ -1160,6 +1164,9 @@ async function startServer() {
                 recruitCount: { type: Type.STRING },
                 interviewProcess: { type: Type.STRING },
                 specialBenefits: { type: Type.STRING },
+                salaryRaise: { type: Type.STRING },
+                movingAllowance: { type: Type.STRING },
+                mealSupport: { type: Type.STRING },
                 minJlpt: { type: Type.STRING },
                 housingSupport: { type: Type.STRING },
                 bonus: { type: Type.STRING },
@@ -1167,6 +1174,10 @@ async function startServer() {
                 experienceRequirement: { type: Type.STRING },
                 experienceDetail: { type: Type.STRING },
                 jobDescription: { type: Type.STRING },
+                targetNationalities: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
                 excludedNationalities: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
@@ -1316,16 +1327,21 @@ async function startServer() {
           .trim();
 
       const cleanServerOvertime = (rawOt: unknown): string => {
-        const s = cleanKyujinField(rawOt)
+        const strippedQ = String(rawOt ?? '').replace(
+          /[^\n|｜]*はあるか[、,]?\s*あれば[^\n|｜]*/g,
+          ''
+        );
+        const s = cleanKyujinField(strippedQ)
           .replace(/^(?:月平均残業時間|平均残業時間|残業時間|時間外労働(?:時間)?|残業)\s*[：:|｜\s]*/i, '')
           .replace(/^[\s/／・|｜、,：:]+|[\s/／・|｜、,：:]+$/g, '')
           .trim();
         if (
           !s ||
-          /^(?:代|手当|の有無|割増|支給|別途|含む|あり|有|円|分|時間|要確認|応相談|不明|未定|[-ー〜・/／]+)$/i.test(
+          /^(?:代|手当|の有無|割増|支給|別途|含む|あり|有|円|分|時間|何時間か|あるか|記載|要確認|応相談|不明|未定|[-ー〜・/／]+)$/i.test(
             s
           ) ||
           /^(?:代|手当|の有無|割増)/.test(s) ||
+          /はあるか|あれば何時間/.test(s) ||
           (s.length <= 1 && !/[0-9０-９無]/.test(s))
         ) {
           return '';
@@ -1335,11 +1351,16 @@ async function startServer() {
 
       const normalizedItems = rawItems.map((item) => {
         const aiSal = cleanKyujinField(item.salary);
-        const aiHourly = cleanKyujinField(item.hourlyWage);
+        const rawAiHourly = cleanKyujinField(item.hourlyWage);
+        const sanitizedAiHourly = /時給換算|時給目安|参考時給/.test(rawAiHourly)
+          ? ''
+          : rawAiHourly;
         const cleanedJobDescription = sanitizeServerJobDesc(item.jobDescription);
         const combinedHint = [
           aiSal && !/要確認/.test(aiSal) ? aiSal : '',
-          aiHourly && !/要確認/.test(aiHourly) ? `時給 ${aiHourly}` : '',
+          sanitizedAiHourly && !/要確認/.test(sanitizedAiHourly)
+            ? `時給 ${sanitizedAiHourly}`
+            : '',
           cleanedJobDescription,
         ]
           .filter(Boolean)
@@ -1356,11 +1377,13 @@ async function startServer() {
         const finalSalary =
           salaryParsed.salaryType !== 'unknown'
             ? salaryParsed.salary
-            : aiSal || (aiHourly ? `時給 ${aiHourly}` : '給与要確認');
+            : aiSal || (sanitizedAiHourly ? `時給 ${sanitizedAiHourly}` : '給与要確認');
         const finalHourly =
           salaryParsed.salaryType === 'hourly'
             ? salaryParsed.hourlyWage
-            : aiHourly;
+            : salaryParsed.salaryType === 'monthly'
+            ? ''
+            : sanitizedAiHourly;
 
         const cleanNet =
           cleanKyujinField(item.estimatedNetSalary) ||
@@ -1374,9 +1397,14 @@ async function startServer() {
             : '');
         const commuteFallback =
           typeof rawText === 'string' && rawItems.length <= 1
-            ? rawText.match(/(?:交通費|通勤手当)\s*[：:|｜\s]*([^\n|｜]{2,45})/i)?.[1]?.trim() || ''
+            ? rawText.match(/(?:交通費(?:上限|補助)?|通勤手当(?:上限)?)\s*[：:|｜\s]*([^\n。|｜]{2,50})/i)?.[1]?.trim() || ''
             : '';
-        const cleanCommute = cleanKyujinField(item.commuteAllowance) || cleanKyujinField(commuteFallback);
+        const aiCommute = cleanKyujinField(item.commuteAllowance);
+        const fallbackCommuteClean = cleanKyujinField(commuteFallback);
+        const cleanCommute =
+          aiCommute && aiCommute !== '上限あり' && !/上限\s*円/.test(aiCommute)
+            ? aiCommute
+            : fallbackCommuteClean || aiCommute;
         const rawJlpt = cleanKyujinField(item.minJlpt);
         const normJlptMatch = rawJlpt.match(/(N[1-5])\s*(?:以上|程度|相当)?/i);
         const finalJlpt = normJlptMatch ? normJlptMatch[1].toUpperCase() : rawJlpt;
@@ -1438,11 +1466,17 @@ async function startServer() {
           recruitCount: cleanKyujinField(item.recruitCount),
           interviewProcess: cleanKyujinField(item.interviewProcess),
           specialBenefits: cleanKyujinField(item.specialBenefits),
+          salaryRaise: cleanKyujinField(item.salaryRaise),
+          movingAllowance: cleanKyujinField(item.movingAllowance),
+          mealSupport: cleanKyujinField(item.mealSupport),
           minJlpt: finalJlpt || rawJlpt,
           bonus: finalBonus || item.bonus,
           bonusDetail: bonusDetailRaw,
           experienceDetail: cleanKyujinField(item.experienceDetail),
           jobDescription: cleanedJobDescription,
+          targetNationalities: Array.isArray(item.targetNationalities)
+            ? item.targetNationalities.map((n) => String(n || '').trim()).filter(Boolean)
+            : [],
         };
       });
 

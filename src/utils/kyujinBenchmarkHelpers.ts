@@ -536,11 +536,11 @@ export function evaluateKyujinMarketBenchmark(
     reqBarriers.push('介護福祉士必須（無資格・初任者層を除外）');
   }
   if (
-    /(?:経験\s*[1-9]\s*年以上|実務経験必須|経験者のみ|経験\s*[1-3]\s*年以上)/.test(
+    /(?:経験\s*[1-9]\s*年以上|実務経験必須|経験者のみ|経験者必須|経験必須|経験\s*[1-3]\s*年以上)/.test(
       `${expReq} ${ngAndReq}`
     )
   ) {
-    reqBarriers.push('実務経験1〜3年以上必須');
+    reqBarriers.push('経験必須（未経験層が対象外）');
   }
   if (natRestriction.hasRestriction && natRestriction.barrierTextJa) {
     reqBarriers.push(natRestriction.barrierTextJa);
@@ -556,7 +556,7 @@ export function evaluateKyujinMarketBenchmark(
   if (
     reqBarriers.length >= 2 ||
     /\bN1\b|\bN2\b/.test(jlptReq) ||
-    /経験者のみ|実務経験必須/.test(expReq) ||
+    /経験者のみ|実務経験必須|経験者必須|経験必須/.test(`${expReq} ${ngAndReq}`) ||
     natRestriction.onlyNationalities.length > 0 ||
     natRestriction.excludedNationalities.length >= 2
   ) {

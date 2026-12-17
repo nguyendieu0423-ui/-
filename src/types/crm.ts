@@ -258,6 +258,9 @@ export interface KyujinSlot {
   shiftsPerWeek?: string;
   bonus?: string;
   bonusDetail?: string;
+  salaryRaise?: string;
+  movingAllowance?: string;
+  mealSupport?: string;
   minJlpt?: string;
   housingSupport?: string;
   recruitmentStatus?: string;
