@@ -32,7 +32,11 @@ import {
   PROPOSED_FAILED_STATUSES,
   PROPOSED_JITAI_STATUSES,
 } from '../data/seedData';
-import { getCandidateFreeJinzaiLifecycle } from './dailySpeedupHelpers';
+import {
+  FREE_JINZAI_NEUTRAL_SUMMARY_LINE,
+  getCandidateFreeJinzaiLifecycle,
+  type FreeJinzaiPeriodSummary,
+} from './dailySpeedupHelpers';
 
 export type TrendVelocityTag = 'hot_surge' | 'rising' | 'steady' | 'cooling';
 
@@ -1031,7 +1035,9 @@ export function evaluateFreeJinzaiLifecycleAnalytics(
 }
 
 export function buildFreeJinzaiLifecycleCopyText(
-  stats: FreeJinzaiLifecycleStats
+  stats: FreeJinzaiLifecycleStats,
+  periodFreeSummary?: FreeJinzaiPeriodSummary,
+  periodLabel?: string
 ): string {
   const avgAllStr =
     stats.conversionDaysSampleCount > 0 ? `${stats.avgConversionDays}日` : '集計中';
@@ -1040,13 +1046,26 @@ export function buildFreeJinzaiLifecycleCopyText(
   const avgNewStr =
     stats.newEigyoDaysSampleCount > 0 ? `${stats.avgDaysToNewEigyo}日` : '-';
   const lines = [
-    '【🌟 フリー人材 企業決定・転換実績（実数集計）】',
+    '【🌟 フリー人材 ステータス・転換実績（実数集計）】',
+    FREE_JINZAI_NEUTRAL_SUMMARY_LINE,
+  ];
+  if (periodFreeSummary) {
+    const scopeTxt = periodLabel ? `（${periodLabel}）` : '';
+    lines.push(
+      `・対象期間内フリー人材／開拓状況${scopeTxt}：計${periodFreeSummary.totalCount}名`,
+      `  ├ 提案・マッチング中（再案内/再開）：${periodFreeSummary.reproposalCount}名（別案件案内 ${periodFreeSummary.otherJobGuidanceCount}名／旧求人再開確認 ${periodFreeSummary.oldJobReopenCount}名）`,
+      `  ├ 営業依頼・待ち（オーダー開拓中含む）：${periodFreeSummary.eigyoKaitakuCount}名`,
+      `  ├ エリア不一致・合致求人なし：${periodFreeSummary.areaMismatchOrNoMatchCount}名`,
+      `  └ 営業催促 期限超過（5日超）：${periodFreeSummary.overdueFollowUpCount}名`
+    );
+  }
+  lines.push(
     `・累計フリー人材提案数：${stats.totalEverFreeCount}名`,
     `・企業指定へ転換済み（元フリー人材）：${stats.convertedCount}名（転換率 ${stats.conversionRatePct}%・平均転換日数 ${avgAllStr}）`,
     `  ├ 既存求人（登録済みKyujin）へ転換：${stats.convertedToExistingCount}名（平均 ${avgExistStr}）`,
     `  └ 新規開拓求人（営業開拓）へ転換：${stats.convertedToNewEigyoCount}名（平均 ${avgNewStr}）`,
-    `・未転換・企業選定中（待機中）：${stats.pendingUnconvertedTotalCount}名（稼働待機 ${stats.pendingActiveCount}名${stats.closedBeforeConversionCount > 0 ? `／転換前辞退・終了 ${stats.closedBeforeConversionCount}名` : ''}）`,
-  ];
+    `・未転換・企業選定中（待機中）：${stats.pendingUnconvertedTotalCount}名（稼働待機 ${stats.pendingActiveCount}名${stats.closedBeforeConversionCount > 0 ? `／転換前辞退・終了 ${stats.closedBeforeConversionCount}名` : ''}）`
+  );
   if (stats.convertedSamples.length > 0) {
     lines.push('・主な転換実績（直近）：');
     stats.convertedSamples.slice(0, 6).forEach((s) => {
@@ -1603,7 +1622,7 @@ function getLastDayOfMonthYmd(ym: string): string {
   return `${y}-${String(mo).padStart(2, '0')}-${String(last).padStart(2, '0')}`;
 }
 
-function shiftMonthYm(ym: string, deltaMonths: number): string {
+export function shiftMonthYm(ym: string, deltaMonths: number): string {
   const m = ym.match(/^(\d{4})-(\d{2})$/);
   if (!m) return ym;
   const totalMonths = Number(m[1]) * 12 + (Number(m[2]) - 1) + deltaMonths;
@@ -2056,6 +2075,107 @@ export function evaluateMultiMetricPeriodReport(params: {
     postMendanUnproposableCount,
     monthlyRows,
     shouldShowMonthlyTable,
+  };
+}
+
+export interface MetricDeltaItem {
+  current: number;
+  previous: number;
+  diff: number;
+  pctChange: number | null;
+}
+
+export interface MonthOverMonthReportComparison {
+  currentYm: string;
+  previousYm: string;
+  currentReport: MultiMetricPeriodReport;
+  previousReport: MultiMetricPeriodReport;
+  deltas: {
+    registeredCount: MetricDeltaItem;
+    mendanCount: MetricDeltaItem;
+    proposedCount: MetricDeltaItem;
+    interviewCount: MetricDeltaItem;
+    naiteiCount: MetricDeltaItem;
+    joinedCount: MetricDeltaItem;
+    resignedCount: MetricDeltaItem;
+  };
+}
+
+function buildMetricDelta(current: number, previous: number): MetricDeltaItem {
+  const diff = current - previous;
+  const pctChange =
+    previous > 0 ? Math.round(((current - previous) / previous) * 100) : null;
+  return { current, previous, diff, pctChange };
+}
+
+export function resolveReportQuickMonths(todayYmd = getJstTodayYmd()): string[] {
+  const currYm = todayYmd.slice(0, 7);
+  const prevYm = shiftMonthYm(currYm, -1);
+  const set = new Set<string>(['2026-11', '2026-12', prevYm, currYm]);
+  return Array.from(set)
+    .filter((ym) => /^\d{4}-\d{2}$/.test(ym))
+    .sort();
+}
+
+export function computeMonthOverMonthComparison(params: {
+  candidates: Candidate[];
+  weeklyFollowups: WeeklyFollowupRecord[];
+  resignations: ResignationRecord[];
+  targetYm: string;
+  todayYmd?: string;
+}): MonthOverMonthReportComparison {
+  const {
+    candidates,
+    weeklyFollowups,
+    resignations,
+    targetYm,
+    todayYmd = getJstTodayYmd(),
+  } = params;
+  const cleanYm = /^\d{4}-\d{2}$/.test(targetYm) ? targetYm : todayYmd.slice(0, 7);
+  const prevYm = shiftMonthYm(cleanYm, -1);
+
+  const currRange = resolveReportPeriodRange({
+    preset: 'custom_month',
+    customStartMonth: cleanYm,
+    customEndMonth: cleanYm,
+    todayYmd,
+  });
+  const prevRange = resolveReportPeriodRange({
+    preset: 'custom_month',
+    customStartMonth: prevYm,
+    customEndMonth: prevYm,
+    todayYmd,
+  });
+
+  const currentReport = evaluateMultiMetricPeriodReport({
+    candidates,
+    weeklyFollowups,
+    resignations,
+    range: currRange,
+    todayYmd,
+  });
+  const previousReport = evaluateMultiMetricPeriodReport({
+    candidates,
+    weeklyFollowups,
+    resignations,
+    range: prevRange,
+    todayYmd,
+  });
+
+  return {
+    currentYm: cleanYm,
+    previousYm: prevYm,
+    currentReport,
+    previousReport,
+    deltas: {
+      registeredCount: buildMetricDelta(currentReport.registeredCount, previousReport.registeredCount),
+      mendanCount: buildMetricDelta(currentReport.mendanCount, previousReport.mendanCount),
+      proposedCount: buildMetricDelta(currentReport.proposedCount, previousReport.proposedCount),
+      interviewCount: buildMetricDelta(currentReport.interviewCount, previousReport.interviewCount),
+      naiteiCount: buildMetricDelta(currentReport.naiteiCount, previousReport.naiteiCount),
+      joinedCount: buildMetricDelta(currentReport.joinedCount, previousReport.joinedCount),
+      resignedCount: buildMetricDelta(currentReport.resignedCount, previousReport.resignedCount),
+    },
   };
 }
 

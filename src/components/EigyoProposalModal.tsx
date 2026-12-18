@@ -1,11 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Building2, Check, Copy, RotateCcw, Send, Sparkles, X } from 'lucide-react';
-import type { Candidate, KyujinCompany } from '../types/crm';
+import type {
+  Candidate,
+  FreeJinzaiReproposalSource,
+  FreeJinzaiStreamType,
+  KyujinCompany,
+} from '../types/crm';
 import {
   EIGYO_QUALIFICATION_SUGGESTIONS,
   FREE_JINZAI_COMPANY_VALUE,
   FREE_JINZAI_MESSAGE_COMPANY,
+  FREE_JINZAI_STREAM_LABELS,
   buildEigyoProposalMessage,
+  buildFreeJinzaiKaitakuTag,
+  buildFreeJinzaiReproposalTag,
   buildInitialEigyoProposalDraft,
   toUppercaseUnaccentedName,
   type EigyoProposalDraft,
@@ -117,7 +125,10 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
     });
   };
 
-  const handleSwitchMode = (nextMode: EigyoProposalMode) => {
+  const handleSwitchMode = (
+    nextMode: EigyoProposalMode,
+    nextFreeStream?: FreeJinzaiStreamType
+  ) => {
     setHasManualTextOverride(false);
     if (nextMode === 'free') {
       if (
@@ -127,9 +138,12 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
       ) {
         setSavedCompanyInput(draft.companyName.trim());
       }
+      const targetStream: FreeJinzaiStreamType = nextFreeStream || draft.freeStream || 'eigyo_kaitaku';
       setDraft((prev) => ({
         ...prev,
         mode: 'free',
+        freeStream: targetStream,
+        attachReproposalTag: targetStream === 'reproposal',
         companyName: FREE_JINZAI_MESSAGE_COMPANY,
       }));
     } else {
@@ -201,45 +215,62 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5 text-xs text-[#0F172A]">
-          {/* 2-Mode Quick Switcher */}
+          {/* 3-Stream Quick Switcher */}
           <div>
             <div className="mb-1.5 text-[11px] font-bold text-[#475569]">
-              {uiLang === 'jp' ? '提案モード選択（1クリック切替）' : 'Chọn chế độ tiến cử (1-click)'}
+              {uiLang === 'jp'
+                ? '提案モード・フリー人材系統選択（1クリック切替・過去履歴保持）'
+                : 'Chọn chế độ tiến cử / 2 luồng Free Jinzai (Giữ nguyên lịch sử cũ)'}
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() => handleSwitchMode('company')}
-                className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-left font-bold transition-colors cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-left text-[11px] font-bold transition-colors cursor-pointer ${
                   draft.mode === 'company'
                     ? 'border-sky-600 bg-sky-50 text-sky-900 shadow-xs'
                     : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
                 }`}
               >
-                <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <Building2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  🏢{' '}
-                  {uiLang === 'jp'
-                    ? '企業指定提案（既存求人への推薦）'
-                    : '企業指定提案（Tiến cử công ty có sẵn）'}
+                  🏢 {uiLang === 'jp' ? '企業指定提案（既存求人）' : 'Chỉ định công ty có sẵn'}
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => handleSwitchMode('free')}
-                className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-left font-bold transition-colors cursor-pointer ${
-                  draft.mode === 'free'
+                onClick={() => handleSwitchMode('free', 'reproposal')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-left text-[11px] font-bold transition-colors cursor-pointer ${
+                  draft.mode === 'free' && draft.freeStream === 'reproposal'
+                    ? 'border-violet-600 bg-violet-50 text-violet-950 shadow-xs'
+                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-violet-600" aria-hidden="true" />
+                <span>
+                  🔄{' '}
+                  {uiLang === 'jp'
+                    ? FREE_JINZAI_STREAM_LABELS.reproposal.jp
+                    : FREE_JINZAI_STREAM_LABELS.reproposal.vi}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('free', 'eigyo_kaitaku')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-left text-[11px] font-bold transition-colors cursor-pointer ${
+                  draft.mode === 'free' && draft.freeStream === 'eigyo_kaitaku'
                     ? 'border-amber-500 bg-amber-50 text-amber-950 shadow-xs'
                     : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
                 }`}
               >
-                <Sparkles className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
                 <span>
-                  🌟{' '}
+                  ⏳{' '}
                   {uiLang === 'jp'
-                    ? 'フリー人材提案（Free Jinzai・新規開拓用）'
-                    : 'フリー人材提案（Gửi vào khu Free Jinzai cho Eigyo chào khách）'}
+                    ? FREE_JINZAI_STREAM_LABELS.eigyo_kaitaku.jp
+                    : FREE_JINZAI_STREAM_LABELS.eigyo_kaitaku.vi}
                 </span>
               </button>
             </div>
@@ -485,20 +516,165 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                 </div>
               </div>
 
-              {/* Extra 希望条件 when Free Jinzai mode */}
-              {draft.mode === 'free' && (
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11px] font-bold text-amber-900">
-                    🌟 希望条件（エリア・給与・時期）— Free Jinzai 自動追記
+              {/* Reproposal Tag Option in Company Mode */}
+              {draft.mode === 'company' && (
+                <div className="sm:col-span-2 rounded-md border border-violet-200 bg-violet-50/70 p-2.5 space-y-2">
+                  <label className="flex items-center gap-2 text-[11px] font-bold text-violet-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.attachReproposalTag)}
+                      onChange={(e) => updateDraftField('attachReproposalTag', e.target.checked)}
+                      className="rounded border-violet-300 text-violet-600 focus:ring-violet-500"
+                    />
+                    <span>
+                      🔄{' '}
+                      {uiLang === 'jp'
+                        ? '他社・別求人への再案内／旧求人の再開確認としてタグ付与（旧提案・催促履歴は保持）'
+                        : 'Gắn thẻ Giới thiệu đơn khác / Mở lại đơn cũ (Giữ nguyên 100% lịch sử cũ)'}
+                    </span>
                   </label>
-                  <input
-                    type="text"
-                    value={draft.desiredConditions}
-                    onChange={(e) => updateDraftField('desiredConditions', e.target.value)}
-                    placeholder="希望エリア: 埼玉県・東京都 / 希望給与: 手取り18万円〜 / 希望時期: 即日"
-                    className="w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                  />
+                  {draft.attachReproposalTag && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-violet-900">区分元：</span>
+                        {(['別案件案内', '旧求人再開確認'] as FreeJinzaiReproposalSource[]).map((src) => (
+                          <button
+                            key={src}
+                            type="button"
+                            onClick={() => updateDraftField('reproposalSource', src)}
+                            className={`rounded border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                              (draft.reproposalSource || '別案件案内') === src
+                                ? 'border-violet-600 bg-violet-600 text-white'
+                                : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
+                            }`}
+                          >
+                            {src}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={draft.reproposalReason}
+                          onChange={(e) => updateDraftField('reproposalReason', e.target.value)}
+                          placeholder={
+                            uiLang === 'jp'
+                              ? '補足理由（例：条件変更・旧求人再開確認）'
+                              : 'Lý do (VD: đổi đơn / xác nhận mở lại đơn cũ)'
+                          }
+                          className="w-full rounded border border-violet-300 bg-white px-2.5 py-1 text-xs focus:border-violet-500 focus:outline-none"
+                        />
+                        <div className="flex items-center rounded border border-violet-200 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-violet-800">
+                          {buildFreeJinzaiReproposalTag(
+                            draft.companyName || draft.reproposalCompany,
+                            draft.reproposalReason,
+                            draft.reproposalSource || '別案件案内'
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
+              )}
+
+              {/* Extra 希望条件 & Stream Tag when Free Jinzai mode */}
+              {draft.mode === 'free' && (
+                <>
+                  {draft.freeStream === 'reproposal' ? (
+                    <div className="sm:col-span-2 rounded-md border border-violet-300 bg-violet-50/70 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-violet-950">
+                          🔄 提案・マッチング中（再案内/再開）メモ・タグ設定
+                        </span>
+                        <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-violet-800 border border-violet-200">
+                          {buildFreeJinzaiReproposalTag(
+                            draft.reproposalCompany,
+                            draft.reproposalReason,
+                            draft.reproposalSource || '別案件案内'
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-violet-900">案内ソース明記：</span>
+                        {(['別案件案内', '旧求人再開確認'] as FreeJinzaiReproposalSource[]).map((src) => (
+                          <button
+                            key={src}
+                            type="button"
+                            onClick={() => updateDraftField('reproposalSource', src)}
+                            className={`rounded border px-2.5 py-0.5 text-[10px] font-bold cursor-pointer ${
+                              (draft.reproposalSource || '別案件案内') === src
+                                ? 'border-violet-600 bg-violet-600 text-white'
+                                : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
+                            }`}
+                          >
+                            {src === '別案件案内'
+                              ? '🔄 別案件案内（条件変更・別求人）'
+                              : '🔁 旧求人再開確認（以前不成立求人の再開）'}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={draft.reproposalCompany}
+                          onChange={(e) => updateDraftField('reproposalCompany', e.target.value)}
+                          placeholder="会社名 / 求人先（例：A施設・別求人 / 旧B施設）"
+                          className="w-full rounded border border-violet-300 bg-white px-2.5 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={draft.reproposalReason}
+                          onChange={(e) => updateDraftField('reproposalReason', e.target.value)}
+                          placeholder="理由・補足（例：希望変更で別案件案内 / 募集再開確認）"
+                          className="w-full rounded border border-violet-300 bg-white px-2.5 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="sm:col-span-2 rounded-md border border-amber-300 bg-amber-50/80 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-amber-950">
+                          ⏳ 営業依頼・待ち（オーダー開拓中）タグ設定
+                        </span>
+                        <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 border border-amber-300">
+                          {buildFreeJinzaiKaitakuTag(
+                            draft.kaitakuArea,
+                            draft.kaitakuCondition
+                          )}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={draft.kaitakuArea}
+                          onChange={(e) => updateDraftField('kaitakuArea', e.target.value)}
+                          placeholder="希望エリア（例：埼玉県・東京都）"
+                          className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={draft.kaitakuCondition}
+                          onChange={(e) => updateDraftField('kaitakuCondition', e.target.value)}
+                          placeholder="希望条件（例：介護・月給20万〜・オーダー開拓中）"
+                          className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] font-bold text-amber-900">
+                      🌟 希望条件（エリア・給与・時期）— Free Jinzai 自動追記
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.desiredConditions}
+                      onChange={(e) => updateDraftField('desiredConditions', e.target.value)}
+                      placeholder="希望エリア: 埼玉県・東京都 / 希望給与: 手取り18万円〜 / 希望時期: 即日"
+                      className="w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                </>
               )}
             </div>
           </div>

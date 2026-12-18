@@ -1,6 +1,8 @@
 import type {
   Candidate,
   ContractChangeRecord,
+  FreeJinzaiReproposalSource,
+  FreeJinzaiStreamType,
   KyujinCompany,
   ResignationRecord,
   WeeklyFollowupRecord,
@@ -8,11 +10,14 @@ import type {
 import { getCandidateDisplayName } from '../i18n/crmTranslations';
 import {
   calcJapaneseAgeFromBirthDate,
+  evaluateCandidateKyujinMatches,
   extractNormalizedMendanInfo,
   extractPreferredAreaFromChat,
   extractSegmentedKeyValueFields,
   getEffectiveProposedCompany,
+  getMissingInfoForCandidate,
   hasCandidateKaigoFukushishi,
+  isCandidateWaitingForEigyoFollowUp,
   isPlaceholderExtractionVal,
   normalizeJobChangeReason,
   normalizeKyujinCompanyName,
@@ -21,6 +26,7 @@ import {
   stripRemarkParenNote,
   textMentionsKaigoFukushishiLicense,
 } from './crmHelpers';
+import { normalizeJlptBucket } from './genderInferenceHelpers';
 import {
   addDaysToYmd,
   getJstTodayYmd,
@@ -1041,6 +1047,9 @@ export type EigyoProposalMode = 'company' | 'free';
 export const FREE_JINZAI_COMPANY_VALUE = 'フリー人材';
 export const FREE_JINZAI_MESSAGE_COMPANY = 'フリー人材（希望エリア・条件に合う企業へ提案）';
 
+export const FREE_JINZAI_NEUTRAL_SUMMARY_LINE =
+  'フリー人材（再確認・調整中）：別案件の案内または旧求人の再開確認を実施中（営業連携・催促履歴はCRM管理）';
+
 export const EIGYO_QUALIFICATION_SUGGESTIONS = [
   '介護特定技能評価試験合格',
   '外食特定技能評価試験合格',
@@ -1050,6 +1059,13 @@ export const EIGYO_QUALIFICATION_SUGGESTIONS = [
 
 export interface EigyoProposalDraft {
   mode: EigyoProposalMode;
+  freeStream: FreeJinzaiStreamType;
+  reproposalSource: FreeJinzaiReproposalSource;
+  reproposalCompany: string;
+  reproposalReason: string;
+  kaitakuArea: string;
+  kaitakuCondition: string;
+  attachReproposalTag: boolean;
   companyName: string;
   industry: string;
   entryNo: string;
@@ -1185,8 +1201,47 @@ export function buildInitialEigyoProposalDraft(
     '契約期間満了・キャリア及び待遇向上のため'
   );
 
+  const priorSpecCompany = getPriorSpecificCompanyForReproposal(person);
+  const classifiedStream = classifyFreeJinzaiStream(person);
+  const defaultStream: FreeJinzaiStreamType =
+    classifiedStream.stream === 'reproposal' || Boolean(priorSpecCompany)
+      ? 'reproposal'
+      : 'eigyo_kaitaku';
+  const defaultReproposalSource: FreeJinzaiReproposalSource =
+    classifiedStream.reproposalSource || '別案件案内';
+  const defaultReproposalCompany =
+    !effectiveCompany.includes(FREE_JINZAI_COMPANY_VALUE) && effectiveCompany
+      ? effectiveCompany
+      : priorSpecCompany || '別求人へ再案内';
+  const defaultReproposalReason =
+    String(person.declineReason || '').trim() ||
+    (['不合格', '面接不合格', '内定辞退', '選考中辞退'].includes(
+      String(person.progressStatus || '').trim()
+    )
+      ? String(person.progressStatus || '').trim()
+      : defaultReproposalSource === '旧求人再開確認'
+      ? '旧求人再開確認'
+      : '条件・求人変更');
+  const defaultKaitakuArea = sanitizeEigyoJapaneseText(
+    person.desiredArea || '',
+    '希望エリア相談'
+  );
+  const defaultKaitakuCondition = [
+    cleanIndustry && cleanIndustry !== '未設定' ? cleanIndustry : '',
+    sanitizeEigyoJapaneseText(person.salaryExpectation || ''),
+  ]
+    .filter(Boolean)
+    .join('・') || '希望条件一致求人';
+
   return {
     mode: isFree ? 'free' : 'company',
+    freeStream: defaultStream,
+    reproposalSource: defaultReproposalSource,
+    reproposalCompany: defaultReproposalCompany,
+    reproposalReason: defaultReproposalReason,
+    kaitakuArea: defaultKaitakuArea,
+    kaitakuCondition: defaultKaitakuCondition,
+    attachReproposalTag: isFree ? defaultStream === 'reproposal' : Boolean(priorSpecCompany),
     companyName: isFree
       ? FREE_JINZAI_MESSAGE_COMPANY
       : sanitizeEigyoJapaneseText(effectiveCompany, effectiveCompany),
@@ -1257,7 +1312,29 @@ export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
   ];
 
   if (draft.mode === 'free') {
+    const streamTag =
+      draft.freeStream === 'reproposal'
+        ? buildFreeJinzaiReproposalTag(
+            draft.reproposalCompany || draft.companyName,
+            draft.reproposalReason,
+            draft.reproposalSource || '別案件案内'
+          )
+        : buildFreeJinzaiKaitakuTag(draft.kaitakuArea, draft.kaitakuCondition);
+    lines.push(
+      `対応区分：${
+        draft.freeStream === 'reproposal'
+          ? FREE_JINZAI_STREAM_LABELS.reproposal.jp
+          : FREE_JINZAI_STREAM_LABELS.eigyo_kaitaku.jp
+      } ${streamTag}`
+    );
     lines.push(`希望条件（エリア・給与・時期）：${cleanConditions}`);
+  } else if (draft.attachReproposalTag) {
+    const tag = buildFreeJinzaiReproposalTag(
+      draft.companyName || draft.reproposalCompany,
+      draft.reproposalReason,
+      draft.reproposalSource || '別案件案内'
+    );
+    lines.push(`補足タグ：${tag}`);
   }
 
   return lines.join('\n');
@@ -1590,6 +1667,527 @@ export function buildFreeJinzaiTransitionPatch(
     freeJinzaiConvertedDate: convertedYmd,
     freeJinzaiConvertedCompany: cleanNext,
     freeJinzaiConversionOrigin: origin,
+  };
+}
+
+// ============================================================================
+// 5B. FREE JINZAI TWO-STREAM HELPERS (提案・マッチング中（再案内/再開） vs 営業依頼・待ち)
+// ============================================================================
+
+export const FREE_JINZAI_STREAM_LABELS: Record<
+  FreeJinzaiStreamType,
+  { jp: string; vi: string; shortJp: string }
+> = {
+  reproposal: {
+    jp: '提案・マッチング中（再案内/再開）',
+    vi: 'Đang đề xuất・Khớp đơn (Đơn khác / Mở lại)',
+    shortJp: '提案・マッチング中',
+  },
+  eigyo_kaitaku: {
+    jp: '営業依頼・待ち',
+    vi: 'Đã nhờ Eigyo・Đang chờ',
+    shortJp: '営業依頼・待ち',
+  },
+};
+
+const ANY_STREAM_TAG_STRIP_RX =
+  /\[(?:再提案|別案件案内|旧求人再開確認|再案内|再開確認|開拓依頼|営業依頼|営業依頼・待ち):[^\]]*\]/g;
+
+export function buildFreeJinzaiReproposalTag(
+  companyName?: string,
+  reason?: string,
+  source: FreeJinzaiReproposalSource = '別案件案内'
+): string {
+  const cleanCompany =
+    String(companyName || '')
+      .replace(ANY_STREAM_TAG_STRIP_RX, '')
+      .replace(FREE_JINZAI_MESSAGE_COMPANY, '')
+      .trim() || '別求人検討';
+  const fallbackReason = source === '旧求人再開確認' ? '旧求人再開確認' : '別案件案内';
+  const cleanReason = String(reason || '').trim() || fallbackReason;
+  return `[${source}: ${cleanCompany}/${cleanReason}]`;
+}
+
+export function buildFreeJinzaiKaitakuTag(
+  area?: string,
+  condition?: string
+): string {
+  const cleanArea = String(area || '').trim() || '希望エリア相談';
+  const cleanCond = String(condition || '').trim() || '条件一致求人';
+  return `[開拓依頼: ${cleanArea}/${cleanCond}]`;
+}
+
+export function buildFreeJinzaiStreamTagFromDraft(
+  draft: Partial<EigyoProposalDraft>
+): string {
+  if (draft.mode === 'free') {
+    return draft.freeStream === 'reproposal'
+      ? buildFreeJinzaiReproposalTag(
+          draft.reproposalCompany || draft.companyName,
+          draft.reproposalReason,
+          draft.reproposalSource || '別案件案内'
+        )
+      : buildFreeJinzaiKaitakuTag(draft.kaitakuArea, draft.kaitakuCondition);
+  }
+  if (draft.attachReproposalTag) {
+    return buildFreeJinzaiReproposalTag(
+      draft.companyName || draft.reproposalCompany,
+      draft.reproposalReason,
+      draft.reproposalSource || '別案件案内'
+    );
+  }
+  return '';
+}
+
+export function upsertFreeJinzaiTagInMemo(
+  existingMemo: string | undefined,
+  tag: string
+): string {
+  const cleanTag = String(tag || '').trim();
+  const base = String(existingMemo || '').trim();
+  if (!cleanTag) return base;
+  if (base.includes(cleanTag)) return base;
+  return base ? `${cleanTag}\n${base}` : cleanTag;
+}
+
+function getPriorSpecificCompanyForReproposal(person: Partial<Candidate> = {}): string {
+  const directSpecific = isCleanSpecificCompanyName(person.proposedCompany);
+  if (directSpecific) return directSpecific;
+  if (Array.isArray(person.proposalHistory)) {
+    for (let i = person.proposalHistory.length - 1; i >= 0; i--) {
+      const h = person.proposalHistory[i];
+      if (!h || h.actionType === 'sent') continue;
+      const spec = isCleanSpecificCompanyName(h.companyName);
+      if (spec) return spec;
+    }
+  }
+  const eff = isCleanSpecificCompanyName(getEffectiveProposedCompany(person));
+  return eff || '';
+}
+
+export interface ClassifiedFreeJinzaiStream {
+  isFreeOrTagged: boolean;
+  stream: FreeJinzaiStreamType;
+  tag: string;
+  isInferred: boolean;
+  reproposalSource: FreeJinzaiReproposalSource;
+  isOrderSourcingStatus: boolean;
+}
+
+const REPROPOSAL_TAG_RX = /\[(別案件案内|旧求人再開確認|再案内|再開確認|再提案):\s*([^\]]+)\]/;
+const KAITAKU_TAG_RX = /\[(開拓依頼|営業依頼|営業依頼・待ち):\s*([^\]]+)\]/;
+const OLD_JOB_REOPEN_HINT_RX = /(?:旧求人再開確認|再開確認|再募集|再募|求人再開|reopen)/i;
+
+function resolveReproposalSource(
+  person: Partial<Candidate>,
+  matchedLabel: string,
+  combinedText: string
+): FreeJinzaiReproposalSource {
+  if (person.freeJinzaiReproposalSource === '旧求人再開確認') return '旧求人再開確認';
+  if (person.freeJinzaiReproposalSource === '別案件案内') return '別案件案内';
+  if (
+    matchedLabel === '旧求人再開確認' ||
+    matchedLabel === '再開確認' ||
+    OLD_JOB_REOPEN_HINT_RX.test(combinedText)
+  ) {
+    return '旧求人再開確認';
+  }
+  return '別案件案内';
+}
+
+export function classifyFreeJinzaiStream(
+  person: Partial<Candidate> = {}
+): ClassifiedFreeJinzaiStream {
+  const rawTag = String(person.freeJinzaiStreamTag || '').trim();
+  const st = String(person.progressStatus || '').trim();
+  const isOrderSourcingStatus = st === 'オーダー開拓中（希望条件マッチ待ち）';
+  const combinedText = [rawTag, person.memo || '', person.negotiationLog || '']
+    .filter(Boolean)
+    .join('\n');
+
+  const repropMatch = combinedText.match(REPROPOSAL_TAG_RX);
+  const kaitakuMatch = combinedText.match(KAITAKU_TAG_RX);
+  const hasExplicitFree = isFreeJinzaiCandidate(person);
+  const hasExplicitTag = Boolean(person.freeJinzaiStream || repropMatch || kaitakuMatch);
+  const isFreeOrTagged = hasExplicitFree || hasExplicitTag || isOrderSourcingStatus;
+
+  const reproposalSource = resolveReproposalSource(
+    person,
+    repropMatch ? repropMatch[1] : '',
+    combinedText
+  );
+
+  if (person.freeJinzaiStream === 'reproposal') {
+    const fallbackTag = buildFreeJinzaiReproposalTag(
+      getPriorSpecificCompanyForReproposal(person) || person.desiredIndustry,
+      person.declineReason || (reproposalSource === '旧求人再開確認' ? '旧求人再開確認' : '別案件案内'),
+      reproposalSource
+    );
+    return {
+      isFreeOrTagged,
+      stream: 'reproposal',
+      tag: repropMatch ? `[${repropMatch[1]}: ${repropMatch[2].trim()}]` : rawTag || fallbackTag,
+      isInferred: false,
+      reproposalSource,
+      isOrderSourcingStatus,
+    };
+  }
+
+  if (person.freeJinzaiStream === 'eigyo_kaitaku') {
+    const fallbackTag = buildFreeJinzaiKaitakuTag(
+      person.desiredArea,
+      isOrderSourcingStatus
+        ? `オーダー開拓中・${person.desiredIndustry || '条件一致求人'}`
+        : person.desiredIndustry || person.salaryExpectation
+    );
+    return {
+      isFreeOrTagged,
+      stream: 'eigyo_kaitaku',
+      tag: kaitakuMatch
+        ? `[${kaitakuMatch[1]}: ${kaitakuMatch[2].trim()}]`
+        : rawTag || fallbackTag,
+      isInferred: false,
+      reproposalSource,
+      isOrderSourcingStatus,
+    };
+  }
+
+  if (repropMatch && (!kaitakuMatch || (repropMatch.index ?? 0) <= (kaitakuMatch.index ?? 0))) {
+    return {
+      isFreeOrTagged,
+      stream: 'reproposal',
+      tag: `[${repropMatch[1]}: ${repropMatch[2].trim()}]`,
+      isInferred: false,
+      reproposalSource,
+      isOrderSourcingStatus,
+    };
+  }
+
+  if (kaitakuMatch) {
+    return {
+      isFreeOrTagged,
+      stream: 'eigyo_kaitaku',
+      tag: `[${kaitakuMatch[1]}: ${kaitakuMatch[2].trim()}]`,
+      isInferred: false,
+      reproposalSource,
+      isOrderSourcingStatus,
+    };
+  }
+
+  if (isOrderSourcingStatus) {
+    return {
+      isFreeOrTagged,
+      stream: 'eigyo_kaitaku',
+      tag: buildFreeJinzaiKaitakuTag(
+        person.desiredArea || '希望エリア相談',
+        `オーダー開拓中・${person.desiredIndustry || '条件一致求人'}`
+      ),
+      isInferred: true,
+      reproposalSource,
+      isOrderSourcingStatus,
+    };
+  }
+
+  // Legacy inference without modifying any existing history or fields
+  const priorSpecific = getPriorSpecificCompanyForReproposal(person);
+  const hasOldReopenHint = OLD_JOB_REOPEN_HINT_RX.test(combinedText);
+  const hasOrderChangeEvidence = Boolean(
+    hasOldReopenHint ||
+      priorSpecific ||
+      String(person.declineReason || '').trim() ||
+      /(?:不合格|面接不合格|内定辞退|選考中辞退|変更|見送り|再提案|再案内)/.test(
+        `${st} ${person.memo || ''}`
+      )
+  );
+
+  if (hasOrderChangeEvidence) {
+    const resolvedSrc: FreeJinzaiReproposalSource = hasOldReopenHint ? '旧求人再開確認' : '別案件案内';
+    return {
+      isFreeOrTagged,
+      stream: 'reproposal',
+      tag: buildFreeJinzaiReproposalTag(
+        priorSpecific || person.desiredIndustry || '求人調整',
+        person.declineReason || st || resolvedSrc,
+        resolvedSrc
+      ),
+      isInferred: true,
+      reproposalSource: resolvedSrc,
+      isOrderSourcingStatus,
+    };
+  }
+
+  return {
+    isFreeOrTagged,
+    stream: 'eigyo_kaitaku',
+    tag: buildFreeJinzaiKaitakuTag(
+      person.desiredArea || '希望エリア相談',
+      person.desiredIndustry || person.salaryExpectation || '条件一致求人'
+    ),
+    isInferred: true,
+    reproposalSource,
+    isOrderSourcingStatus,
+  };
+}
+
+export interface EigyoFollowUpMetrics {
+  count: number;
+  lastFollowUpDate: string;
+  daysSinceLastFollowUp: number | null;
+  proposalRefDate: string;
+  daysSinceProposal: number | null;
+  displayJa: string;
+  displayCompactJa: string;
+}
+
+function diffUtcDaysNonNegative(fromYmd: string, toYmd: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) {
+    return null;
+  }
+  const [fy, fm, fd] = fromYmd.split('-').map(Number);
+  const [ty, tm, td] = toYmd.split('-').map(Number);
+  const diff = Math.floor(
+    (Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000
+  );
+  return diff >= 0 ? diff : 0;
+}
+
+export function getEigyoFollowUpMetrics(
+  person: Partial<Candidate> = {},
+  todayYmd = getJstTodayYmd()
+): EigyoFollowUpMetrics {
+  const logs = Array.isArray(person.eigyoFollowUps) ? person.eigyoFollowUps : [];
+  const count = logs.length;
+  const validDates = logs
+    .map((entry) => normalizeFlexibleDateToYmd(entry?.date))
+    .filter(Boolean)
+    .sort();
+  const lastFollowUpDate = validDates.length > 0 ? validDates[validDates.length - 1] : '';
+  const daysSinceLastFollowUp = lastFollowUpDate
+    ? diffUtcDaysNonNegative(lastFollowUpDate, todayYmd)
+    : null;
+
+  const proposalRefDate =
+    normalizeFlexibleDateToYmd(person.proposalDate) ||
+    normalizeFlexibleDateToYmd(person.freeJinzaiStartDate) ||
+    normalizeFlexibleDateToYmd(person.lastContactDate) ||
+    '';
+  const daysSinceProposal = proposalRefDate
+    ? diffUtcDaysNonNegative(proposalRefDate, todayYmd)
+    : null;
+
+  let displayJa = '0回（未催促）';
+  let displayCompactJa = '0回（未催促）';
+  if (count > 0) {
+    if (daysSinceLastFollowUp !== null) {
+      displayJa = `${count}回（催促から${daysSinceLastFollowUp}日経過・最終 ${lastFollowUpDate.slice(5)}）`;
+      displayCompactJa = `催促${count}回・${daysSinceLastFollowUp}日経過`;
+    } else {
+      displayJa = `${count}回`;
+      displayCompactJa = `催促${count}回`;
+    }
+  } else if (daysSinceProposal !== null) {
+    displayJa = `0回（未催促・開始から${daysSinceProposal}日経過）`;
+    displayCompactJa = `未催促（経過${daysSinceProposal}日）`;
+  }
+
+  return {
+    count,
+    lastFollowUpDate,
+    daysSinceLastFollowUp,
+    proposalRefDate,
+    daysSinceProposal,
+    displayJa,
+    displayCompactJa,
+  };
+}
+
+export interface FreeJinzaiBreakdownRow {
+  candidateId: string;
+  isSchool: boolean;
+  name: string;
+  kintoneId: string;
+  nationality: string;
+  jlpt: string;
+  desiredArea: string;
+  stream: FreeJinzaiStreamType;
+  streamLabel: string;
+  reproposalSource?: FreeJinzaiReproposalSource;
+  sourceBadgeLabel: string;
+  tag: string;
+  guidanceMemo: string;
+  followUpCount: number;
+  lastFollowUpDate: string;
+  daysSinceLastFollowUp: number | null;
+  followUpDisplay: string;
+  missingCount: number;
+  missingLabels: string;
+  latestMemo: string;
+  progressStatus: string;
+  proposalDate: string;
+  isOrderSourcingStatus: boolean;
+  isAreaMismatchOrNoMatch: boolean;
+  matchIssueLabel: string;
+  isEigyoFollowUpOverdue: boolean;
+  candidate: Candidate;
+}
+
+export interface FreeJinzaiPeriodSummary {
+  totalCount: number;
+  reproposalCount: number;
+  otherJobGuidanceCount: number;
+  oldJobReopenCount: number;
+  eigyoKaitakuCount: number;
+  orderSourcingCount: number;
+  areaMismatchOrNoMatchCount: number;
+  overdueFollowUpCount: number;
+  neutralSummaryLine: string;
+}
+
+function extractLatestCleanMemoLine(person: Partial<Candidate> = {}): string {
+  const sources = [person.memo || '', person.negotiationLog || ''];
+  for (const src of sources) {
+    const lines = String(src)
+      .split(/\r?\n/)
+      .map((l) => l.replace(ANY_STREAM_TAG_STRIP_RX, '').trim())
+      .filter((l) => Boolean(l));
+    if (lines.length > 0) {
+      return lines[0].slice(0, 120);
+    }
+  }
+  return '';
+}
+
+export function buildFreeJinzaiBreakdownRows(
+  people: Candidate[] = [],
+  todayYmd = getJstTodayYmd(),
+  kyujins: KyujinCompany[] = []
+): FreeJinzaiBreakdownRow[] {
+  const rows: FreeJinzaiBreakdownRow[] = [];
+
+  for (const person of people || []) {
+    const classified = classifyFreeJinzaiStream(person);
+    if (!classified.isFreeOrTagged) continue;
+
+    const followUp = getEigyoFollowUpMetrics(person, todayYmd);
+    const missingItems = getMissingInfoForCandidate(person);
+    const streamLabel = FREE_JINZAI_STREAM_LABELS[classified.stream].shortJp;
+
+    const sourceBadgeLabel =
+      classified.stream === 'reproposal'
+        ? classified.reproposalSource
+        : classified.isOrderSourcingStatus
+        ? 'オーダー開拓中'
+        : '営業依頼';
+
+    const cleanMemoLine = extractLatestCleanMemoLine(person);
+    const guidanceParts = [`【${sourceBadgeLabel}】`, classified.tag];
+    if (cleanMemoLine) guidanceParts.push(cleanMemoLine);
+    const guidanceMemo = guidanceParts.filter(Boolean).join(' ');
+
+    // Evaluate area mismatch / no matching open job when Kyujin catalog is provided
+    let isAreaMismatchOrNoMatch = classified.isOrderSourcingStatus;
+    let matchIssueLabel = classified.isOrderSourcingStatus ? '合致求人なし（開拓中）' : '';
+    if (Array.isArray(kyujins) && kyujins.length > 0) {
+      const matchEval = evaluateCandidateKyujinMatches(person, kyujins, 'jp');
+      if (matchEval.matches.length === 0) {
+        isAreaMismatchOrNoMatch = true;
+        matchIssueLabel = '合致求人なし';
+      } else if (matchEval.hasCandidateArea && !matchEval.hasExactIndustryAndAreaMatch) {
+        isAreaMismatchOrNoMatch = true;
+        matchIssueLabel = '希望エリア不一致';
+      } else {
+        isAreaMismatchOrNoMatch = false;
+        matchIssueLabel = '';
+      }
+    }
+
+    const isEigyoFollowUpOverdue =
+      isCandidateWaitingForEigyoFollowUp(person, todayYmd) ||
+      (classified.stream === 'eigyo_kaitaku' &&
+        ((followUp.daysSinceLastFollowUp !== null && followUp.daysSinceLastFollowUp > 5) ||
+          (followUp.count === 0 &&
+            followUp.daysSinceProposal !== null &&
+            followUp.daysSinceProposal > 5)));
+
+    rows.push({
+      candidateId: person.id,
+      isSchool: Boolean(person._isSchool || person.channel === 'school'),
+      name: getCandidateDisplayName(person, 'jp') || person.name || person.fbName || '-',
+      kintoneId: String(person.kintoneId || person.id || '-'),
+      nationality: String(person.nationality || '未設定').trim() || '未設定',
+      jlpt: normalizeJlptBucket(person.jlpt),
+      desiredArea: String(person.desiredArea || '未設定').trim() || '未設定',
+      stream: classified.stream,
+      streamLabel,
+      reproposalSource: classified.stream === 'reproposal' ? classified.reproposalSource : undefined,
+      sourceBadgeLabel,
+      tag: classified.tag,
+      guidanceMemo,
+      followUpCount: followUp.count,
+      lastFollowUpDate: followUp.lastFollowUpDate,
+      daysSinceLastFollowUp: followUp.daysSinceLastFollowUp,
+      followUpDisplay: followUp.displayJa,
+      missingCount: missingItems.length,
+      missingLabels: missingItems.map((m) => m.ja).join('、'),
+      latestMemo: cleanMemoLine || '—',
+      progressStatus: String(person.progressStatus || '企業提案中'),
+      proposalDate: String(person.proposalDate || ''),
+      isOrderSourcingStatus: classified.isOrderSourcingStatus,
+      isAreaMismatchOrNoMatch,
+      matchIssueLabel,
+      isEigyoFollowUpOverdue,
+      candidate: person,
+    });
+  }
+
+  return rows.sort((a, b) => {
+    if (a.isEigyoFollowUpOverdue !== b.isEigyoFollowUpOverdue) {
+      return a.isEigyoFollowUpOverdue ? -1 : 1;
+    }
+    if (a.stream !== b.stream) {
+      return a.stream === 'eigyo_kaitaku' ? -1 : 1;
+    }
+    const da = a.daysSinceLastFollowUp ?? 9999;
+    const db = b.daysSinceLastFollowUp ?? 9999;
+    if (da !== db) return db - da;
+    return a.name.localeCompare(b.name, 'ja');
+  });
+}
+
+export function summarizeFreeJinzaiBreakdownRows(
+  rows: FreeJinzaiBreakdownRow[] = []
+): FreeJinzaiPeriodSummary {
+  let reproposalCount = 0;
+  let otherJobGuidanceCount = 0;
+  let oldJobReopenCount = 0;
+  let eigyoKaitakuCount = 0;
+  let orderSourcingCount = 0;
+  let areaMismatchOrNoMatchCount = 0;
+  let overdueFollowUpCount = 0;
+
+  for (const r of rows) {
+    if (r.stream === 'reproposal') {
+      reproposalCount += 1;
+      if (r.reproposalSource === '旧求人再開確認') oldJobReopenCount += 1;
+      else otherJobGuidanceCount += 1;
+    } else {
+      eigyoKaitakuCount += 1;
+      if (r.isOrderSourcingStatus) orderSourcingCount += 1;
+    }
+    if (r.isAreaMismatchOrNoMatch) areaMismatchOrNoMatchCount += 1;
+    if (r.isEigyoFollowUpOverdue) overdueFollowUpCount += 1;
+  }
+
+  return {
+    totalCount: rows.length,
+    reproposalCount,
+    otherJobGuidanceCount,
+    oldJobReopenCount,
+    eigyoKaitakuCount,
+    orderSourcingCount,
+    areaMismatchOrNoMatchCount,
+    overdueFollowUpCount,
+    neutralSummaryLine: FREE_JINZAI_NEUTRAL_SUMMARY_LINE,
   };
 }
 

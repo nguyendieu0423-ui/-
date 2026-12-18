@@ -81,6 +81,9 @@ export interface Candidate {
   graduationDate?: string;
   nationality?: string;
   gender?: string;
+  genderInferred?: boolean;
+  genderInferenceEvidence?: string;
+  genderManuallyEdited?: boolean;
   age?: string;
   birthDate?: string;
   postalCode?: string;
@@ -156,9 +159,15 @@ export interface Candidate {
   freeJinzaiConvertedDate?: string;
   freeJinzaiConvertedCompany?: string;
   freeJinzaiConversionOrigin?: 'existing_kyujin' | 'new_eigyo_kyujin';
+  freeJinzaiStream?: 'reproposal' | 'eigyo_kaitaku';
+  freeJinzaiStreamTag?: string;
+  freeJinzaiReproposalSource?: FreeJinzaiReproposalSource;
   postNaiteiStage?: PostNaiteiStage;
   _isSchool?: boolean;
 }
+
+export type FreeJinzaiStreamType = 'reproposal' | 'eigyo_kaitaku';
+export type FreeJinzaiReproposalSource = '別案件案内' | '旧求人再開確認';
 
 export interface EigyoFollowUpEntry {
   id?: string;
@@ -795,6 +804,7 @@ export type CustomDropdownCategory =
   | 'employmentTypes'
   | 'kaigoFacilityTypes'
   | 'shiftTypes'
-  | 'jlptLevels';
+  | 'jlptLevels'
+  | 'experienceLevels';
 
 export type CustomDropdownOptionsMap = Record<CustomDropdownCategory, string[]>;

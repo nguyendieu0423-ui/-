@@ -35,7 +35,18 @@ export function normalizeSchoolNameClean(raw?: unknown): string {
   if (!s) return '';
   s = s.replace(/^[\s:：=\-・•\[\]【】()（）「」『』]+/, '').replace(/[\s,、。;；]+$/, '').trim();
   if (!s || GENERIC_SCHOOL_PLACEHOLDERS.has(s)) return '';
-  return s;
+  s = s.replace(/\s*([&＆・\/\-~〜()])\s*/g, '$1');
+  s = s.replace(
+    /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー])\s+([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー])/gu,
+    '$1$2'
+  );
+  return s.trim();
+}
+
+export function getSchoolFilterCanonicalKey(raw?: unknown): string {
+  const clean = normalizeSchoolNameClean(raw);
+  if (!clean) return '';
+  return clean.replace(/\s+/g, '').toLowerCase();
 }
 
 export function normalizeGraduationDateValue(raw?: unknown): string {
@@ -250,19 +261,42 @@ export interface SchoolFilterOption {
 }
 
 export function buildSchoolNameFilterOptions(people: Candidate[]): SchoolFilterOption[] {
-  const counts = new Map<string, number>();
+  const groups = new Map<
+    string,
+    { total: number; variantCounts: Map<string, number> }
+  >();
   people.forEach((p) => {
     const school = getEffectiveCandidateSchoolName(p);
     if (!school) return;
-    counts.set(school, (counts.get(school) || 0) + 1);
+    const key = getSchoolFilterCanonicalKey(school);
+    if (!key) return;
+    let group = groups.get(key);
+    if (!group) {
+      group = { total: 0, variantCounts: new Map<string, number>() };
+      groups.set(key, group);
+    }
+    group.total += 1;
+    group.variantCounts.set(school, (group.variantCounts.get(school) || 0) + 1);
   });
 
-  return Array.from(counts.entries())
-    .sort((a, b) => {
+  const merged: Array<{ value: string; count: number }> = [];
+  groups.forEach((group) => {
+    const preferredValue = Array.from(group.variantCounts.entries()).sort((a, b) => {
       if (b[1] !== a[1]) return b[1] - a[1];
+      if (a[0].length !== b[0].length) return a[0].length - b[0].length;
       return a[0].localeCompare(b[0], 'ja');
+    })[0]?.[0];
+    if (preferredValue) {
+      merged.push({ value: preferredValue, count: group.total });
+    }
+  });
+
+  return merged
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.value.localeCompare(b.value, 'ja');
     })
-    .map(([value, count]) => ({
+    .map(({ value, count }) => ({
       value,
       label: `${value} (${count})`,
       count,
@@ -274,8 +308,9 @@ export function collectAllKnownSchoolSuggestions(people: Candidate[]): string[] 
   const result: string[] = [];
   const push = (val?: string) => {
     const clean = normalizeSchoolNameClean(val);
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
+    const key = getSchoolFilterCanonicalKey(clean);
+    if (!clean || !key || seen.has(key)) return;
+    seen.add(key);
     result.push(clean);
   };
 

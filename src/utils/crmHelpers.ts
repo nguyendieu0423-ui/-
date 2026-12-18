@@ -47,6 +47,7 @@ import {
 } from './schoolInfoHelpers';
 import { extractPdfWithOcrFallback } from './pdfExtractor';
 import {
+  DEFAULT_EXPERIENCE_LEVELS,
   DEFAULT_SHIFT_TYPES,
   EMPLOYMENT_TYPES,
   INDUSTRIES,
@@ -67,6 +68,7 @@ export const DEFAULT_CUSTOM_DROPDOWN_OPTIONS: CustomDropdownOptionsMap = {
   kaigoFacilityTypes: [],
   shiftTypes: [],
   jlptLevels: [],
+  experienceLevels: [],
 };
 
 export const CUSTOM_DROPDOWN_CATEGORIES: readonly CustomDropdownCategory[] = [
@@ -77,6 +79,7 @@ export const CUSTOM_DROPDOWN_CATEGORIES: readonly CustomDropdownCategory[] = [
   'kaigoFacilityTypes',
   'shiftTypes',
   'jlptLevels',
+  'experienceLevels',
 ] as const;
 
 export function getBuiltinOptionsForCategory(category: CustomDropdownCategory): readonly string[] {
@@ -95,6 +98,8 @@ export function getBuiltinOptionsForCategory(category: CustomDropdownCategory): 
       return DEFAULT_SHIFT_TYPES;
     case 'jlptLevels':
       return JLPT_LEVELS;
+    case 'experienceLevels':
+      return DEFAULT_EXPERIENCE_LEVELS;
     default:
       return [];
   }
@@ -125,6 +130,7 @@ export function sanitizeCustomDropdownOptions(raw: unknown): CustomDropdownOptio
     kaigoFacilityTypes: [],
     shiftTypes: [],
     jlptLevels: [],
+    experienceLevels: [],
   };
   for (const cat of CUSTOM_DROPDOWN_CATEGORIES) {
     const arr = Array.isArray(src[cat]) ? (src[cat] as unknown[]) : [];
@@ -161,6 +167,7 @@ export function mergeCustomDropdownOptions(
     kaigoFacilityTypes: [],
     shiftTypes: [],
     jlptLevels: [],
+    experienceLevels: [],
   };
   for (const cat of CUSTOM_DROPDOWN_CATEGORIES) {
     merged[cat] = Array.from(new Set([...base[cat], ...incoming[cat]]));
@@ -1768,7 +1775,40 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
     schoolName: pickStr(primary.schoolName, secondary.schoolName),
     graduationDate: pickStr(primary.graduationDate, secondary.graduationDate),
     nationality: pickStr(primary.nationality, secondary.nationality),
-    gender: pickStr(primary.gender, secondary.gender),
+    gender: (() => {
+      const pG = String(primary.gender || '').trim();
+      const sG = String(secondary.gender || '').trim();
+      const pConfirmed = pG && pG !== '未確認' && pG !== '未設定';
+      const sConfirmed = sG && sG !== '未確認' && sG !== '未設定';
+      if (pConfirmed && !primary.genderInferred) return pG;
+      if (sConfirmed && !secondary.genderInferred) return sG;
+      return pickStr(pG, sG);
+    })(),
+    genderInferred: (() => {
+      const pG = String(primary.gender || '').trim();
+      const sG = String(secondary.gender || '').trim();
+      const pConfirmed = pG && pG !== '未確認' && pG !== '未設定';
+      const sConfirmed = sG && sG !== '未確認' && sG !== '未設定';
+      if (pConfirmed && !primary.genderInferred) return false;
+      if (sConfirmed && !secondary.genderInferred) return false;
+      if (pConfirmed && primary.genderInferred) return true;
+      if (sConfirmed && secondary.genderInferred) return true;
+      return undefined;
+    })(),
+    genderInferenceEvidence: (() => {
+      const pG = String(primary.gender || '').trim();
+      const sG = String(secondary.gender || '').trim();
+      const pConfirmed = pG && pG !== '未確認' && pG !== '未設定';
+      const sConfirmed = sG && sG !== '未確認' && sG !== '未設定';
+      if (pConfirmed && !primary.genderInferred) return undefined;
+      if (sConfirmed && !secondary.genderInferred) return undefined;
+      if (pConfirmed && primary.genderInferred) return primary.genderInferenceEvidence;
+      if (sConfirmed && secondary.genderInferred) return secondary.genderInferenceEvidence;
+      return undefined;
+    })(),
+    genderManuallyEdited: Boolean(
+      primary.genderManuallyEdited || secondary.genderManuallyEdited
+    ) || undefined,
     age: pickStr(primary.age, secondary.age),
     birthDate: pickStr(primary.birthDate, secondary.birthDate),
     postalCode: pickStr(primary.postalCode, secondary.postalCode),
@@ -1829,6 +1869,11 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
       pickStr(primary.freeJinzaiConvertedCompany, secondary.freeJinzaiConvertedCompany) || undefined,
     freeJinzaiConversionOrigin:
       primary.freeJinzaiConversionOrigin || secondary.freeJinzaiConversionOrigin,
+    freeJinzaiStream: primary.freeJinzaiStream || secondary.freeJinzaiStream,
+    freeJinzaiStreamTag:
+      pickStr(primary.freeJinzaiStreamTag, secondary.freeJinzaiStreamTag) || undefined,
+    freeJinzaiReproposalSource:
+      primary.freeJinzaiReproposalSource || secondary.freeJinzaiReproposalSource,
     postNaiteiStage: primary.postNaiteiStage || secondary.postNaiteiStage,
     _isSchool: isSch,
   };
@@ -2850,6 +2895,11 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
         : ''),
     nationality,
     gender,
+    ...(raw.genderInferred ? { genderInferred: true } : {}),
+    ...(cleanLegacyStr(raw.genderInferenceEvidence)
+      ? { genderInferenceEvidence: cleanLegacyStr(raw.genderInferenceEvidence) }
+      : {}),
+    ...(raw.genderManuallyEdited ? { genderManuallyEdited: true } : {}),
     ...(autoDeclinedReason ? { autoDeclinedReason } : {}),
     ...(declineReason ? { declineReason } : {}),
     age,
@@ -2932,6 +2982,16 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
       raw.freeJinzaiConversionOrigin === 'existing_kyujin' ||
       raw.freeJinzaiConversionOrigin === 'new_eigyo_kyujin'
         ? raw.freeJinzaiConversionOrigin
+        : undefined,
+    freeJinzaiStream:
+      raw.freeJinzaiStream === 'reproposal' || raw.freeJinzaiStream === 'eigyo_kaitaku'
+        ? raw.freeJinzaiStream
+        : undefined,
+    freeJinzaiStreamTag: cleanLegacyStr(raw.freeJinzaiStreamTag) || undefined,
+    freeJinzaiReproposalSource:
+      raw.freeJinzaiReproposalSource === '別案件案内' ||
+      raw.freeJinzaiReproposalSource === '旧求人再開確認'
+        ? raw.freeJinzaiReproposalSource
         : undefined,
     postNaiteiStage:
       raw.postNaiteiStage === 'docs_prep' ||
@@ -3845,7 +3905,17 @@ export const resolveKyujinSlotAcceptedVisas = (
   if (explicitTarget.trim()) {
     scanTargetText(explicitTarget, true);
     if (/^介護$/.test(explicitTarget.trim())) detected.add('介護（介護福祉士）');
-    if (detected.size > 0) return KYUJIN_TARGET_VISA_OPTIONS.filter((o) => detected.has(o));
+    const builtinSet = new Set<string>(KYUJIN_TARGET_VISA_OPTIONS);
+    const customTokens = explicitTarget
+      .split(/\s*[/／・,、|｜]+\s*/)
+      .map((tok) => normalizeKyujinTargetVisaOption(tok))
+      .filter((tok) => tok && tok.length <= 32 && !builtinSet.has(tok));
+    if (detected.size > 0 || customTokens.length > 0) {
+      return [
+        ...KYUJIN_TARGET_VISA_OPTIONS.filter((o) => detected.has(o)),
+        ...Array.from(new Set(customTokens)),
+      ];
+    }
   }
 
   const empType = String(slot?.employmentType || comp?.employmentType || '');
@@ -6982,7 +7052,7 @@ export const anonymizeKyujinTextForCandidate = (
     .trim();
 };
 
-export type KyujinExperienceLevel = '未経験OK' | '経験者優遇' | '経験者必須';
+export type KyujinExperienceLevel = string;
 
 export const normalizeKyujinExperienceLevel = (
   rawExp = '',
@@ -6992,9 +7062,8 @@ export const normalizeKyujinExperienceLevel = (
   const hasExpRequiredTag = reqList.some((c) =>
     /^(?:経験必須|経験者必須|実務経験必須)$/i.test(String(c || '').trim())
   );
-  const s = String(rawExp || '').trim();
+  const s = String(rawExp || '').replace(/\s+/g, ' ').trim();
   if (
-    hasExpRequiredTag ||
     /経験者必須|経験必須|実務経験必須|経験者のみ|経験あり必須|要経験|Yêu cầu có kinh nghiệm/i.test(s)
   ) {
     return '経験者必須';
@@ -7004,15 +7073,20 @@ export const normalizeKyujinExperienceLevel = (
   ) {
     return '経験者優遇';
   }
-  return '未経験OK';
+  if (!s || /未経験OK|未経験者?歓迎|未経験可|経験不問|Không yêu cầu/i.test(s)) {
+    return hasExpRequiredTag ? '経験者必須' : '未経験OK';
+  }
+  return s;
 };
 
 export const formatKyujinExperienceStorageValue = (
   level: KyujinExperienceLevel
 ): string => {
-  if (level === '経験者必須') return 'Yêu cầu có kinh nghiệm (経験者必須)';
-  if (level === '経験者優遇') return 'Ưu tiên có kinh nghiệm (経験者優遇)';
-  return 'Không yêu cầu kinh nghiệm (未経験OK)';
+  const trimmed = String(level || '').replace(/\s+/g, ' ').trim();
+  if (trimmed === '経験者必須') return 'Yêu cầu có kinh nghiệm (経験者必須)';
+  if (trimmed === '経験者優遇') return 'Ưu tiên có kinh nghiệm (経験者優遇)';
+  if (!trimmed || trimmed === '未経験OK') return 'Không yêu cầu kinh nghiệm (未経験OK)';
+  return trimmed;
 };
 
 export const syncRequiredConditionsWithExperience = (
@@ -15078,6 +15152,239 @@ export const hasCandidatePostOfferLifecycleAccess = (
 
   return false;
 };
+
+const PROTECTED_LEGACY_CUSTOM_TOKENS: Partial<Record<CustomDropdownCategory, readonly string[]>> = {
+  targetVisas: ['特定技能', '技術・人文知識・国際業務', '介護'],
+  industries: ['特定技能', '技術・人文知識・国際業務（通訳・事務・管理等）'],
+  jlptLevels: ['要確認', '不問', '日常会話'],
+  experienceLevels: ['未経験OK', '経験者優遇', '経験者必須'],
+};
+
+export const removeDeletedCustomOptionFromKyujins = (
+  kyujinsList: KyujinCompany[],
+  category: CustomDropdownCategory,
+  targetValue: string
+): KyujinCompany[] => {
+  const normalizedTarget = normalizeCustomDropdownLabel(category, targetValue);
+  const targetKey = (normalizedTarget || String(targetValue || '').trim()).toLowerCase();
+  if (!targetKey) return kyujinsList;
+
+  const isProtected =
+    getBuiltinOptionsForCategory(category).some(
+      (b) => b.trim().toLowerCase() === targetKey
+    ) ||
+    (PROTECTED_LEGACY_CUSTOM_TOKENS[category] || []).some(
+      (b) => b.trim().toLowerCase() === targetKey
+    );
+  if (isProtected) return kyujinsList;
+
+  let anyCompanyChanged = false;
+  const nextList = kyujinsList.map((comp) => {
+    const compSlots = Array.isArray(comp.areaBreakdown) ? comp.areaBreakdown : [];
+    if (category === 'targetVisas') {
+      const compHasTarget =
+        (comp.acceptedVisas || []).some(
+          (v) => normalizeKyujinTargetVisaOption(v).toLowerCase() === targetKey
+        ) ||
+        compSlots.some((sl) =>
+          resolveKyujinSlotAcceptedVisas(comp, sl).some(
+            (v) => v.trim().toLowerCase() === targetKey
+          )
+        );
+      if (!compHasTarget) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) => {
+        const currentVisas = resolveKyujinSlotAcceptedVisas(comp, sl);
+        if (!currentVisas.some((v) => v.trim().toLowerCase() === targetKey)) {
+          return sl;
+        }
+        const filtered = currentVisas.filter((v) => v.trim().toLowerCase() !== targetKey);
+        const nextVisas = filtered.length > 0 ? filtered : ['特定技能1号'];
+        return {
+          ...sl,
+          acceptedVisas: nextVisas,
+          targetVisa: nextVisas.join(' / '),
+          requiresTokutei: nextVisas.includes('特定技能1号'),
+        };
+      });
+      return normalizeKyujinItem({
+        ...comp,
+        acceptedVisas: undefined,
+        targetVisa: undefined,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'industries') {
+      const compHas =
+        String(comp.industry || '').trim().toLowerCase() === targetKey ||
+        compSlots.some((sl) => String(sl.industry || '').trim().toLowerCase() === targetKey);
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) => {
+        if (String(sl.industry || '').trim().toLowerCase() !== targetKey) return sl;
+        return {
+          ...sl,
+          industry: sl.facilityType ? '介護' : '特定技能',
+        };
+      });
+      const fallbackCompIndustry =
+        String(comp.industry || '').trim().toLowerCase() === targetKey
+          ? updatedSlots[0]?.industry || '特定技能'
+          : comp.industry;
+      return normalizeKyujinItem({
+        ...comp,
+        industry: fallbackCompIndustry,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'sectors') {
+      const compHas =
+        String(comp.sector || '').trim().toLowerCase() === targetKey ||
+        compSlots.some((sl) => String(sl.sector || '').trim().toLowerCase() === targetKey);
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) => {
+        if (String(sl.sector || '').trim().toLowerCase() !== targetKey) return sl;
+        const nextInd = sl.industry || comp.industry || '';
+        return {
+          ...sl,
+          sector: detectSectorFromIndustryOrText(nextInd, sl.jobDescription || ''),
+        };
+      });
+      const nextCompSector =
+        String(comp.sector || '').trim().toLowerCase() === targetKey
+          ? updatedSlots[0]?.sector || detectSectorFromIndustryOrText(comp.industry || '')
+          : comp.sector;
+      return normalizeKyujinItem({
+        ...comp,
+        sector: nextCompSector,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'employmentTypes') {
+      const compHas =
+        String(comp.employmentType || '').trim().toLowerCase() === targetKey ||
+        compSlots.some((sl) => String(sl.employmentType || '').trim().toLowerCase() === targetKey);
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) =>
+        String(sl.employmentType || '').trim().toLowerCase() === targetKey
+          ? { ...sl, employmentType: 'Tokutei Ginou (特定技能)' }
+          : sl
+      );
+      const nextCompEmp =
+        String(comp.employmentType || '').trim().toLowerCase() === targetKey
+          ? updatedSlots[0]?.employmentType || 'Tokutei Ginou (特定技能)'
+          : comp.employmentType;
+      return normalizeKyujinItem({
+        ...comp,
+        employmentType: nextCompEmp,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'kaigoFacilityTypes') {
+      const compHas = compSlots.some(
+        (sl) => String(sl.facilityType || '').trim().toLowerCase() === targetKey
+      );
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) =>
+        String(sl.facilityType || '').trim().toLowerCase() === targetKey
+          ? { ...sl, facilityType: '' }
+          : sl
+      );
+      return normalizeKyujinItem({
+        ...comp,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'shiftTypes') {
+      const compHas = compSlots.some(
+        (sl) => String(sl.shiftType || '').trim().toLowerCase() === targetKey
+      );
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) =>
+        String(sl.shiftType || '').trim().toLowerCase() === targetKey
+          ? {
+              ...sl,
+              shiftType: detectKyujinShiftType(sl.shiftTime, sl.jobDescription),
+            }
+          : sl
+      );
+      return normalizeKyujinItem({
+        ...comp,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'jlptLevels') {
+      const compHas = compSlots.some(
+        (sl) => String(sl.minJlpt || '').trim().toLowerCase() === targetKey
+      );
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) =>
+        String(sl.minJlpt || '').trim().toLowerCase() === targetKey
+          ? { ...sl, minJlpt: '要確認' }
+          : sl
+      );
+      return normalizeKyujinItem({
+        ...comp,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    if (category === 'experienceLevels') {
+      const compHas = compSlots.some((sl) => {
+        const expLvl = normalizeKyujinExperienceLevel(
+          sl.experienceRequirement,
+          sl.requiredConditions
+        );
+        return (
+          expLvl.trim().toLowerCase() === targetKey ||
+          String(sl.experienceRequirement || '').trim().toLowerCase() === targetKey
+        );
+      });
+      if (!compHas) return comp;
+      anyCompanyChanged = true;
+      const updatedSlots = compSlots.map((sl) => {
+        const expLvl = normalizeKyujinExperienceLevel(
+          sl.experienceRequirement,
+          sl.requiredConditions
+        );
+        if (
+          expLvl.trim().toLowerCase() !== targetKey &&
+          String(sl.experienceRequirement || '').trim().toLowerCase() !== targetKey
+        ) {
+          return sl;
+        }
+        return {
+          ...sl,
+          experienceRequirement: formatKyujinExperienceStorageValue('未経験OK'),
+          requiredConditions: syncRequiredConditionsWithExperience(
+            sl.requiredConditions,
+            '未経験OK'
+          ),
+        };
+      });
+      return normalizeKyujinItem({
+        ...comp,
+        areaBreakdown: updatedSlots,
+      });
+    }
+
+    return comp;
+  });
+
+  return anyCompanyChanged ? nextList : kyujinsList;
+};
+
 
 
 

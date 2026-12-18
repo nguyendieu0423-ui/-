@@ -87,7 +87,7 @@ export const CustomOptionPopoverButton: React.FC<CustomOptionPopoverButtonProps>
         }`}
       >
         <Plus className="h-3 w-3 shrink-0" />
-        <span>{compact ? '追加' : uiLang === 'jp' ? '＋追加' : 'Thêm mục'}</span>
+        <span>{compact ? '追加' : uiLang === 'jp' ? '追加' : 'Thêm mục'}</span>
         {customItems.length > 0 && (
           <span className="rounded bg-emerald-600 px-1 text-[9px] font-bold text-white tabular-nums">
             {customItems.length}

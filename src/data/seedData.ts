@@ -49,6 +49,12 @@ export const DEFAULT_SHIFT_TYPES = [
   '夜勤あり',
 ] as const;
 
+export const DEFAULT_EXPERIENCE_LEVELS = [
+  '未経験OK',
+  '経験者優遇',
+  '経験者必須',
+] as const;
+
 export const VISA_STATUS_OPTIONS = [
   '特定技能1号',
   '特定技能2号',
