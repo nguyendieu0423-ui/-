@@ -57,6 +57,11 @@ export const KYUJIN_TARGET_VISA_OPTIONS = [
   '特定技能1号',
   '技術・人文知識・国際業務（技人国）',
   '介護（介護福祉士）',
+  '永住者',
+  '定住者',
+  '特定活動',
+  '留学（資格外活動）',
+  '家族滞在',
 ] as const;
 
 export const RESIGNATION_STATUSES = [

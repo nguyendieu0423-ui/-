@@ -9163,6 +9163,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
         return normalizeKyujinItem({
           ...comp,
+          acceptedVisas: undefined,
+          targetVisa: undefined,
           targetNationalities: undefined,
           excludedNationalities: undefined,
           excludedGenders: undefined,
@@ -9215,6 +9217,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         });
         return normalizeKyujinItem({
           ...comp,
+          acceptedVisas: undefined,
+          targetVisa: undefined,
           areaBreakdown: updatedSlots,
         });
       })
@@ -17995,7 +17999,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                           return KYUJIN_TARGET_VISA_OPTIONS.map((vOpt) => {
                                             const checked = activeVisas.includes(vOpt);
                                             const shortLbl =
-                                              vOpt === '技術・人文知識・国際業務（技人国）' ? '技人国' : vOpt;
+                                              vOpt === '技術・人文知識・国際業務（技人国）'
+                                                ? '技人国'
+                                                : vOpt === '留学（資格外活動）'
+                                                ? '留学(資格外)'
+                                                : vOpt;
                                             return (
                                               <button
                                                 key={vOpt}
@@ -27814,7 +27822,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       {/* MODAL: KYUJIN CONDITION & NG EDITOR */}
       {kyujinConditionModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
-          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-xl">
             <h3 className="text-base font-bold text-[#0F172A]">
               {kyujinConditionModal.companyName} — {t.kyujinConds.editNgBtn}
             </h3>

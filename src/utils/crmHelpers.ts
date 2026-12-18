@@ -3622,7 +3622,12 @@ export const normalizeKyujinTargetVisaOption = (raw = ''): string => {
   if (/介護\s*[（(]\s*介護福祉士\s*[)）]|介護福祉士|在留資格\s*[：:\s]*介護|^介護$/i.test(s)) {
     return '介護（介護福祉士）';
   }
-  if (/特定技能|tokutei/i.test(s)) return '特定技能1号';
+  if (/特定活動|tokutei\s*katsudou/i.test(s)) return '特定活動';
+  if (/永住/i.test(s)) return '永住者';
+  if (/定住/i.test(s)) return '定住者';
+  if (/留学|資格外活動/i.test(s)) return '留学（資格外活動）';
+  if (/家族滞在/i.test(s)) return '家族滞在';
+  if (/特定技能|tokutei(?:\s*ginou|\s*[12])?/i.test(s)) return '特定技能1号';
   return '';
 };
 
@@ -3639,14 +3644,16 @@ export const resolveKyujinSlotAcceptedVisas = (
     const mapped = Array.from(
       new Set(explicitArray.map((v) => normalizeKyujinTargetVisaOption(v)).filter(Boolean))
     );
-    if (mapped.length > 0) return mapped;
+    if (mapped.length > 0) {
+      return KYUJIN_TARGET_VISA_OPTIONS.filter((o) => mapped.includes(o));
+    }
   }
 
   const explicitTarget = [slot?.targetVisa, comp?.targetVisa].filter(Boolean).join(' ');
   const detected = new Set<string>();
-  const scanTargetText = (txt: string) => {
+  const scanTargetText = (txt: string, strictExplicit = false) => {
     if (!txt) return;
-    if (/特定技能|tokutei/i.test(txt)) detected.add('特定技能1号');
+    if (/特定技能|tokutei(?:\s*ginou|\s*[12])/i.test(txt)) detected.add('特定技能1号');
     if (/技術[・･\s]*人文|国際業務|技人国/i.test(txt)) {
       detected.add('技術・人文知識・国際業務（技人国）');
     }
@@ -3658,10 +3665,38 @@ export const resolveKyujinSlotAcceptedVisas = (
     ) {
       detected.add('介護（介護福祉士）');
     }
+    const positiveOnly = txt.replace(
+      /(?:永住者?|定住者?|特定活動|留学(?:生)?|資格外活動|家族滞在)\s*(?:NG|不可|対象外|除く)/gi,
+      ' '
+    );
+    if (strictExplicit ? /永住/i.test(positiveOnly) : /永住者|永住ビザ/i.test(positiveOnly)) {
+      detected.add('永住者');
+    }
+    if (strictExplicit ? /定住/i.test(positiveOnly) : /定住者|定住ビザ/i.test(positiveOnly)) {
+      detected.add('定住者');
+    }
+    if (/特定活動|tokutei\s*katsudou/i.test(positiveOnly)) {
+      detected.add('特定活動');
+    }
+    if (
+      strictExplicit
+        ? /留学|資格外活動/i.test(positiveOnly)
+        : /資格外活動|留学(?:生)?(?:可|OK|歓迎|募集|対象|アルバイト|バイト)/i.test(positiveOnly)
+    ) {
+      detected.add('留学（資格外活動）');
+    }
+    if (
+      strictExplicit
+        ? /家族滞在/i.test(positiveOnly)
+        : /家族滞在(?:ビザ)?(?:可|OK|歓迎|募集|対象|資格外)?/i.test(positiveOnly) &&
+          !/家族滞在/.test(txt.match(/家族帯同[^\n。]{0,12}/)?.[0] || '')
+    ) {
+      detected.add('家族滞在');
+    }
   };
 
   if (explicitTarget.trim()) {
-    scanTargetText(explicitTarget);
+    scanTargetText(explicitTarget, true);
     if (/^介護$/.test(explicitTarget.trim())) detected.add('介護（介護福祉士）');
     if (detected.size > 0) return KYUJIN_TARGET_VISA_OPTIONS.filter((o) => detected.has(o));
   }
@@ -3683,7 +3718,7 @@ export const resolveKyujinSlotAcceptedVisas = (
   if (slot?.requiresTokutei || comp?.requiresTokutei) {
     detected.add('特定技能1号');
   }
-  scanTargetText(combined);
+  scanTargetText(combined, false);
 
   if (detected.size > 0) {
     return KYUJIN_TARGET_VISA_OPTIONS.filter((o) => detected.has(o));
@@ -4181,11 +4216,21 @@ export const evaluateCandidateKyujinMatches = (
           visaMatchedBonus = 14;
           visaMatchedReason =
             lang === 'jp' ? '🏅 介護（介護福祉士）対応' : '🏅 Đúng diện visa Kaigo Fukushishi';
+        } else if (candNormVisa === '特定活動') {
+          const allowedForTokuteiKatsudou = ['特定活動', '特定技能1号'];
+          if (candHasKaigoLicense) allowedForTokuteiKatsudou.push('介護（介護福祉士）');
+          if (!slotAcceptedVisas.some((v) => allowedForTokuteiKatsudou.includes(v))) {
+            return;
+          }
+          if (slotAcceptedVisas.includes('特定活動')) {
+            visaMatchedBonus = 10;
+            visaMatchedReason =
+              lang === 'jp' ? '✅ 特定活動ビザ対応' : '✅ Phù hợp visa Tokutei Katsudou';
+          }
         } else if (
           candNormVisa === '特定技能1号' ||
           candNormVisa === '特定技能2号' ||
           candNormVisa === '技能実習' ||
-          candNormVisa === '特定活動' ||
           /残り約/.test(candNormVisa)
         ) {
           const allowedForCand = ['特定技能1号'];
@@ -4199,8 +4244,19 @@ export const evaluateCandidateKyujinMatches = (
               lang === 'jp' ? '🏅 介護福祉士資格優遇' : '🏅 Có bằng quốc gia 介護福祉士';
           }
         } else {
-          // 留学 / 永住 / 未設定 / 要確認
+          // 留学 / 永住者・定住者・配偶者 / 家族滞在 / 未設定 / 要確認
           const allowedForOther = ['特定技能1号'];
+          const isPermanentOrSettled =
+            candNormVisa === '永住者・定住者・配偶者' || /永住|定住/i.test(candNormVisa);
+          if (isPermanentOrSettled) {
+            allowedForOther.push('永住者', '定住者');
+          }
+          if (candNormVisa === '留学') {
+            allowedForOther.push('留学（資格外活動）');
+          }
+          if (candNormVisa === '家族滞在') {
+            allowedForOther.push('家族滞在');
+          }
           if (candHasKaigoLicense || /介護福祉士|介護（介護福祉士）/.test(candGoal)) {
             allowedForOther.push('介護（介護福祉士）');
           }
@@ -4214,7 +4270,22 @@ export const evaluateCandidateKyujinMatches = (
           if (!slotAcceptedVisas.some((v) => allowedForOther.includes(v))) {
             return;
           }
-          if (candHasKaigoLicense && slotAcceptedVisas.includes('介護（介護福祉士）')) {
+          if (
+            isPermanentOrSettled &&
+            (slotAcceptedVisas.includes('永住者') || slotAcceptedVisas.includes('定住者'))
+          ) {
+            visaMatchedBonus = 12;
+            visaMatchedReason =
+              lang === 'jp' ? '✅ 永住・定住ビザ対応' : '✅ Phù hợp visa Vĩnh trú / Định cư';
+          } else if (candNormVisa === '留学' && slotAcceptedVisas.includes('留学（資格外活動）')) {
+            visaMatchedBonus = 10;
+            visaMatchedReason =
+              lang === 'jp' ? '✅ 留学（資格外活動）対応' : '✅ Phù hợp Du học sinh (資格外活動)';
+          } else if (candNormVisa === '家族滞在' && slotAcceptedVisas.includes('家族滞在')) {
+            visaMatchedBonus = 10;
+            visaMatchedReason =
+              lang === 'jp' ? '✅ 家族滞在ビザ対応' : '✅ Phù hợp visa Gia đình (家族滞在)';
+          } else if (candHasKaigoLicense && slotAcceptedVisas.includes('介護（介護福祉士）')) {
             visaMatchedBonus = 12;
             visaMatchedReason =
               lang === 'jp' ? '🏅 介護福祉士資格優遇' : '🏅 Có bằng quốc gia 介護福祉士';
@@ -5014,6 +5085,10 @@ const buildVisaAndEmploymentSummary = (
         .replace(/技術・人文知識・国際業務（技人国）|技術・人文知識・国際業務|技人国/g, 'Kỹ sư / Tri thức nhân văn (技人国)')
         .replace(/介護（介護福祉士）/g, 'Visa Kaigo (介護福祉士)')
         .replace(/特定活動/g, 'Tokutei Katsudo')
+        .replace(/永住者/g, 'Vĩnh trú (永住者)')
+        .replace(/定住者/g, 'Định cư (定住者)')
+        .replace(/留学（資格外活動）|留学/g, 'Du học sinh (留学・資格外活動)')
+        .replace(/家族滞在/g, 'Gia đình (家族滞在)')
         .replace(/正社員/g, 'Nhân viên chính thức')
         .replace(/アルバイト・パート|アルバイト|パート/g, 'Baito / Làm thêm')
     );
