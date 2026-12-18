@@ -23,6 +23,7 @@ export const STORAGE_KEYS = {
   AUTO_BACKUP_SNAPSHOT: 'tokutei_crm_auto_backup_v1',
   RIREKISHO_STORE: 'tokutei_crm_rirekisho_store',
   DELETED_IDS: 'tokutei_crm_deleted_ids_v1',
+  CUSTOM_DROPDOWN_OPTIONS: 'tokutei_custom_dropdown_options_v1',
 };
 
 export const SECTORS = [
@@ -41,6 +42,12 @@ export const EMPLOYMENT_TYPES = [
   'Nhân viên chính thức / Chuyển đổi visa (正社員・登用)',
   'Baito / Làm thêm (アルバイト・パート)',
 ];
+
+export const DEFAULT_SHIFT_TYPES = [
+  '日勤のみ',
+  'シフト制',
+  '夜勤あり',
+] as const;
 
 export const VISA_STATUS_OPTIONS = [
   '特定技能1号',

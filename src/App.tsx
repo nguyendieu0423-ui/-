@@ -58,6 +58,7 @@ import {
   evaluateResidenceAreaMarketAnalysis,
 } from './utils/reportAnalyticsHelpers';
 import { DateTimeQuickPicker } from './components/DateTimeQuickPicker';
+import { CustomOptionPopoverButton } from './components/CustomOptionPopoverButton';
 import { exportRirekishoStandardExcel } from './utils/rirekishoExcelExporter';
 import { ReplyPersonalityModal } from './components/ReplyPersonalityModal';
 import {
@@ -85,6 +86,7 @@ import {
   STORAGE_KEYS,
   SECTORS,
   EMPLOYMENT_TYPES,
+  DEFAULT_SHIFT_TYPES,
   INDUSTRIES,
   KAIGO_FACILITY_TYPES,
   PROGRESS_STATUSES,
@@ -111,6 +113,8 @@ import type {
   ChannelType,
   ContactChannelType,
   ContractChangeRecord,
+  CustomDropdownCategory,
+  CustomDropdownOptionsMap,
   DailyFocusCompletionMap,
   DailyFocusItem,
   JitaiSubFilter,
@@ -246,6 +250,12 @@ import {
   syncRequiredConditionsWithExperience,
   buildCandidateLifecycleLinkSets,
   hasCandidatePostOfferLifecycleAccess,
+  DEFAULT_CUSTOM_DROPDOWN_OPTIONS,
+  getBuiltinOptionsForCategory,
+  mergeCustomDropdownOptions,
+  mergeDefaultAndCustomOptions,
+  normalizeCustomDropdownLabel,
+  sanitizeCustomDropdownOptions,
   type KyujinExperienceLevel,
 } from './utils/crmHelpers';
 import {
@@ -412,6 +422,7 @@ interface AutoBackupSnapshotPayload {
   kpiMonthlyTargets?: KpiMonthlyTargetMap;
   kpiSettings?: KpiEvaluationSettings;
   dailyFocusCompleted?: DailyFocusCompletionMap;
+  customDropdownOptions?: CustomDropdownOptionsMap;
 }
 
 function parseTimestampSafeMs(iso?: string): number {
@@ -794,6 +805,31 @@ function readFallbackKpiSettings(): KpiEvaluationSettings {
   return { ...DEFAULT_KPI_SETTINGS };
 }
 
+function readFallbackCustomDropdownOptions(): CustomDropdownOptionsMap {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.CUSTOM_DROPDOWN_OPTIONS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      return sanitizeCustomDropdownOptions(parsed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const backup = readAutoBackupSnapshot();
+  if (backup && backup.customDropdownOptions) {
+    return sanitizeCustomDropdownOptions(backup.customDropdownOptions);
+  }
+  return {
+    targetVisas: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.targetVisas],
+    sectors: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.sectors],
+    industries: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.industries],
+    employmentTypes: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.employmentTypes],
+    kaigoFacilityTypes: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.kaigoFacilityTypes],
+    shiftTypes: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.shiftTypes],
+    jlptLevels: [...DEFAULT_CUSTOM_DROPDOWN_OPTIONS.jlptLevels],
+  };
+}
+
 export default function App() {
   const [candidates, setCandidates] = useState<Candidate[]>(() => readFallbackCandidates());
   const [schoolStudents, setSchoolStudents] = useState<Candidate[]>(() =>
@@ -896,6 +932,38 @@ export default function App() {
   );
   const [kpiSettings, setKpiSettings] = useState<KpiEvaluationSettings>(() =>
     readFallbackKpiSettings()
+  );
+  const [customDropdownOptions, setCustomDropdownOptions] = useState<CustomDropdownOptionsMap>(
+    () => readFallbackCustomDropdownOptions()
+  );
+  const effectiveTargetVisaOptions = useMemo(
+    () => mergeDefaultAndCustomOptions(KYUJIN_TARGET_VISA_OPTIONS, customDropdownOptions.targetVisas),
+    [customDropdownOptions.targetVisas]
+  );
+  const effectiveSectors = useMemo(
+    () => mergeDefaultAndCustomOptions(SECTORS, customDropdownOptions.sectors),
+    [customDropdownOptions.sectors]
+  );
+  const effectiveIndustries = useMemo(
+    () => mergeDefaultAndCustomOptions(INDUSTRIES, customDropdownOptions.industries),
+    [customDropdownOptions.industries]
+  );
+  const effectiveEmploymentTypes = useMemo(
+    () => mergeDefaultAndCustomOptions(EMPLOYMENT_TYPES, customDropdownOptions.employmentTypes),
+    [customDropdownOptions.employmentTypes]
+  );
+  const effectiveKaigoFacilityTypes = useMemo(
+    () =>
+      mergeDefaultAndCustomOptions(KAIGO_FACILITY_TYPES, customDropdownOptions.kaigoFacilityTypes),
+    [customDropdownOptions.kaigoFacilityTypes]
+  );
+  const effectiveShiftTypes = useMemo(
+    () => mergeDefaultAndCustomOptions(DEFAULT_SHIFT_TYPES, customDropdownOptions.shiftTypes),
+    [customDropdownOptions.shiftTypes]
+  );
+  const effectiveJlptLevels = useMemo(
+    () => mergeDefaultAndCustomOptions(JLPT_LEVELS, customDropdownOptions.jlptLevels),
+    [customDropdownOptions.jlptLevels]
   );
   const [dailyFocusOpenGroups, setDailyFocusOpenGroups] = useState<{
     urgent: boolean;
@@ -1116,9 +1184,7 @@ export default function App() {
   const [kyujinEmploymentTypeFilter, setKyujinEmploymentTypeFilter] = useState('all');
   const [kyujinVisaFilter, setKyujinVisaFilter] = useState('all');
   const [kyujinFacilityFilter, setKyujinFacilityFilter] = useState('all');
-  const [kyujinShiftTypeFilter, setKyujinShiftTypeFilter] = useState<
-    'all' | '日勤のみ' | 'シフト制' | '夜勤あり'
-  >('all');
+  const [kyujinShiftTypeFilter, setKyujinShiftTypeFilter] = useState<string>('all');
   const [kyujinBottleneckFilter, setKyujinBottleneckFilter] = useState<
     'all' | KyujinBottleneckKey
   >('all');
@@ -1689,6 +1755,105 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMsg(''), 3400);
   }, []);
+
+  const handleAddCustomDropdownOption = useCallback(
+    (category: CustomDropdownCategory, rawValue: string): boolean => {
+      const normalized = normalizeCustomDropdownLabel(category, rawValue);
+      if (!normalized) {
+        showToast(
+          uiLang === 'jp'
+            ? '⚠️ 有効な項目名を入力してください'
+            : '⚠️ Vui lòng nhập tên mục hợp lệ'
+        );
+        return false;
+      }
+      const builtins = getBuiltinOptionsForCategory(category);
+      const existingCustom = customDropdownOptions[category] || [];
+      const dupKey = normalized.toLowerCase();
+      const exists =
+        builtins.some((item) => item.trim().toLowerCase() === dupKey) ||
+        existingCustom.some((item) => item.trim().toLowerCase() === dupKey);
+      if (exists) {
+        showToast(
+          uiLang === 'jp'
+            ? `⚠️ 「${normalized}」は既に登録されています`
+            : `⚠️ Mục「${normalized}」đã tồn tại`
+        );
+        return false;
+      }
+      setCustomDropdownOptions((prev) =>
+        sanitizeCustomDropdownOptions({
+          ...prev,
+          [category]: [...(prev[category] || []), normalized],
+        })
+      );
+      requestImmediateServerSave();
+      showToast(
+        uiLang === 'jp'
+          ? `✅ 項目「${normalized}」を追加しました`
+          : `✅ Đã thêm mục「${normalized}」`
+      );
+      return true;
+    },
+    [customDropdownOptions, requestImmediateServerSave, showToast, uiLang]
+  );
+
+  const handleDeleteCustomDropdownOption = useCallback(
+    (category: CustomDropdownCategory, targetValue: string) => {
+      const builtins = getBuiltinOptionsForCategory(category);
+      if (builtins.includes(targetValue)) return;
+      setCustomDropdownOptions((prev) => ({
+        ...prev,
+        [category]: (prev[category] || []).filter((item) => item !== targetValue),
+      }));
+      if (category === 'sectors' && kyujinSectorFilter === targetValue) {
+        setKyujinSectorFilter('all');
+      } else if (category === 'industries' && kyujinIndustryFilter === targetValue) {
+        setKyujinIndustryFilter('all');
+      } else if (category === 'employmentTypes' && kyujinEmploymentTypeFilter === targetValue) {
+        setKyujinEmploymentTypeFilter('all');
+      } else if (category === 'targetVisas') {
+        if (kyujinVisaFilter === targetValue) setKyujinVisaFilter('all');
+        setKyujinConditionModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                acceptedVisas: prev.acceptedVisas.filter((v) => v !== targetValue),
+              }
+            : prev
+        );
+        setKyujinAddModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                acceptedVisas: prev.acceptedVisas.filter((v) => v !== targetValue),
+              }
+            : prev
+        );
+      } else if (category === 'kaigoFacilityTypes' && kyujinFacilityFilter === targetValue) {
+        setKyujinFacilityFilter('all');
+      } else if (category === 'shiftTypes' && kyujinShiftTypeFilter === targetValue) {
+        setKyujinShiftTypeFilter('all');
+      }
+      requestImmediateServerSave();
+      showToast(
+        uiLang === 'jp'
+          ? `🗑️ カスタム項目「${targetValue}」を削除しました`
+          : `🗑️ Đã xóa mục tùy chỉnh「${targetValue}」`
+      );
+    },
+    [
+      kyujinEmploymentTypeFilter,
+      kyujinFacilityFilter,
+      kyujinIndustryFilter,
+      kyujinSectorFilter,
+      kyujinShiftTypeFilter,
+      kyujinVisaFilter,
+      requestImmediateServerSave,
+      showToast,
+      uiLang,
+    ]
+  );
 
   const getFirebaseIdToken = useCallback(async () => {
     if (!auth.currentUser) return null;
@@ -3471,6 +3636,7 @@ export default function App() {
     kpiMonthlyTargets,
     kpiSettings,
     dailyFocusCompleted,
+    customDropdownOptions,
   });
 
   latestPayloadRef.current = {
@@ -3486,6 +3652,7 @@ export default function App() {
     kpiMonthlyTargets,
     kpiSettings,
     dailyFocusCompleted,
+    customDropdownOptions,
   };
 
   const executeServerSave = useCallback(
@@ -3610,6 +3777,7 @@ export default function App() {
           kpiMonthlyTargets?: KpiMonthlyTargetMap;
           kpiSettings?: KpiEvaluationSettings;
           dailyFocusCompleted?: DailyFocusCompletionMap;
+          customDropdownOptions?: CustomDropdownOptionsMap;
           pendingWebhookCandidates?: Candidate[];
           storageMode?: string;
           updatedAt?: string;
@@ -3900,6 +4068,16 @@ export default function App() {
           }
         }
 
+        if (isServerBacked && !dirtyPendingRef.current && data.customDropdownOptions) {
+          const sanitizedCustom = sanitizeCustomDropdownOptions(data.customDropdownOptions);
+          if (
+            JSON.stringify(curPayload.customDropdownOptions) !==
+            JSON.stringify(sanitizedCustom)
+          ) {
+            pendingApplies.push(() => setCustomDropdownOptions(sanitizedCustom));
+          }
+        }
+
         if (pendingApplies.length > 0) {
           skipNextSqlSaveRef.current = true;
           pendingApplies.forEach((fn) => fn());
@@ -3962,6 +4140,7 @@ export default function App() {
           kpiMonthlyTargets?: KpiMonthlyTargetMap;
           kpiSettings?: KpiEvaluationSettings;
           dailyFocusCompleted?: DailyFocusCompletionMap;
+          customDropdownOptions?: CustomDropdownOptionsMap;
           pendingWebhookCandidates?: Candidate[];
           hasExistingData?: boolean;
           storageMode?: string;
@@ -4115,6 +4294,9 @@ export default function App() {
           if (data.dailyFocusCompleted) {
             setDailyFocusCompleted(data.dailyFocusCompleted);
           }
+          if (data.customDropdownOptions) {
+            setCustomDropdownOptions(sanitizeCustomDropdownOptions(data.customDropdownOptions));
+          }
 
           const syncedStamp =
             serverUpdatedAt ||
@@ -4205,6 +4387,7 @@ export default function App() {
               kpiMonthlyTargets: currentLocal.kpiMonthlyTargets,
               kpiSettings: currentLocal.kpiSettings,
               dailyFocusCompleted: currentLocal.dailyFocusCompleted,
+              customDropdownOptions: currentLocal.customDropdownOptions,
               updatedAt: pushUpdatedAt,
             }),
           });
@@ -4384,6 +4567,7 @@ export default function App() {
     kpiMonthlyTargets,
     kpiSettings,
     dailyFocusCompleted,
+    customDropdownOptions,
   ]);
 
   // Hydrate any offloaded CV / portrait photo payloads stored in IndexedDB on startup
@@ -4520,6 +4704,17 @@ export default function App() {
       // ignore quota errors
     }
   }, [kpiSettings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.CUSTOM_DROPDOWN_OPTIONS,
+        JSON.stringify(customDropdownOptions)
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [customDropdownOptions]);
 
   useEffect(() => {
     try {
@@ -5460,6 +5655,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         nyukanSupportOrgs,
         kpiMonthlyTargets,
         kpiSettings,
+        customDropdownOptions,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
@@ -5533,6 +5729,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           hasKpiMonthlyTargets: false,
           hasKpiSettings: false,
           hasDailyFocusCompleted: false,
+          hasCustomDropdownOptions: false,
           usedIndexedDbOffload: false,
           candidates: csvCleaned.candidates,
           schoolStudents: csvCleaned.schoolStudents,
@@ -5638,6 +5835,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           typeof parsedObj.dailyFocusCompleted === 'object' &&
           !Array.isArray(parsedObj.dailyFocusCompleted)
       );
+      const hasCustomDropdownOptions = Boolean(
+        parsedObj?.customDropdownOptions &&
+          typeof parsedObj.customDropdownOptions === 'object' &&
+          !Array.isArray(parsedObj.customDropdownOptions)
+      );
 
       setPendingBackupRestore({
         fileName: file.name,
@@ -5664,6 +5866,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         hasKpiMonthlyTargets,
         hasKpiSettings,
         hasDailyFocusCompleted,
+        hasCustomDropdownOptions,
         usedIndexedDbOffload: false,
         dedupedRemovedInBackup:
           (cleanedBackup?.dedupedCount || 0) + dedupedBackup.removedDuplicates,
@@ -5684,6 +5887,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           : undefined,
         dailyFocusCompleted: hasDailyFocusCompleted
           ? (parsedObj!.dailyFocusCompleted as DailyFocusCompletionMap)
+          : undefined,
+        customDropdownOptions: hasCustomDropdownOptions
+          ? sanitizeCustomDropdownOptions(parsedObj!.customDropdownOptions)
           : undefined,
       });
     } catch (err) {
@@ -5766,6 +5972,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         kpiMonthlyTargets,
         kpiSettings,
         dailyFocusCompleted,
+        customDropdownOptions,
       };
 
       const { nextSnapshot, stats } = applyBackupRestorePlan(
@@ -5813,6 +6020,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       persistJsonWithQuotaCheck(STORAGE_KEYS.KPI_MONTHLY_TARGETS, nextSnapshot.kpiMonthlyTargets);
       persistJsonWithQuotaCheck(STORAGE_KEYS.KPI_SETTINGS, nextSnapshot.kpiSettings);
       persistJsonWithQuotaCheck(STORAGE_KEYS.DAILY_FOCUS, nextSnapshot.dailyFocusCompleted);
+      if (nextSnapshot.customDropdownOptions) {
+        persistJsonWithQuotaCheck(
+          STORAGE_KEYS.CUSTOM_DROPDOWN_OPTIONS,
+          nextSnapshot.customDropdownOptions
+        );
+      }
 
       if (storageErrors.length > 0) {
         throw new Error(
@@ -5856,7 +6069,8 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         nextSnapshot.nyukanSupportOrgs !== nyukanSupportOrgs ||
         nextSnapshot.kpiMonthlyTargets !== kpiMonthlyTargets ||
         nextSnapshot.kpiSettings !== kpiSettings ||
-        nextSnapshot.dailyFocusCompleted !== dailyFocusCompleted;
+        nextSnapshot.dailyFocusCompleted !== dailyFocusCompleted ||
+        nextSnapshot.customDropdownOptions !== customDropdownOptions;
 
       removeDeletedIdTombstones([
         ...nextSnapshot.candidates.map((c) => c.id),
@@ -5877,12 +6091,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       setKpiMonthlyTargets(nextSnapshot.kpiMonthlyTargets);
       setKpiSettings(nextSnapshot.kpiSettings);
       setDailyFocusCompleted(nextSnapshot.dailyFocusCompleted);
+      if (nextSnapshot.customDropdownOptions) {
+        setCustomDropdownOptions(
+          sanitizeCustomDropdownOptions(nextSnapshot.customDropdownOptions)
+        );
+      }
       setGasWriteLocked(true);
 
       let syncedToServer = false;
       if (auth.currentUser && authStatusRef.current === 'signed_in') {
         syncedToServer = await executeServerSave({
-          payload: nextSnapshot,
+          payload: {
+            ...nextSnapshot,
+            customDropdownOptions: nextSnapshot.customDropdownOptions ?? customDropdownOptions,
+          },
           updatedAt: nowIso,
           revision: nextRev,
         });
@@ -7922,13 +8144,16 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           if (kyujinShiftTypeFilter !== 'all') {
             const effectiveShiftType =
               sl.shiftType || detectKyujinShiftType(sl.shiftTime, sl.jobDescription);
-            if (kyujinShiftTypeFilter === '日勤のみ' && !/日勤/.test(effectiveShiftType)) {
-              return false;
-            }
-            if (kyujinShiftTypeFilter === 'シフト制' && !/シフト/.test(effectiveShiftType)) {
-              return false;
-            }
-            if (kyujinShiftTypeFilter === '夜勤あり' && !/夜勤/.test(effectiveShiftType)) {
+            if (kyujinShiftTypeFilter === '日勤のみ') {
+              if (!/日勤/.test(effectiveShiftType)) return false;
+            } else if (kyujinShiftTypeFilter === 'シフト制') {
+              if (!/シフト/.test(effectiveShiftType)) return false;
+            } else if (kyujinShiftTypeFilter === '夜勤あり') {
+              if (!/夜勤/.test(effectiveShiftType)) return false;
+            } else if (
+              effectiveShiftType !== kyujinShiftTypeFilter &&
+              !effectiveShiftType.includes(kyujinShiftTypeFilter)
+            ) {
               return false;
             }
           }
@@ -9118,9 +9343,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const normalizedVisas = KYUJIN_TARGET_VISA_OPTIONS.filter((v) =>
-      (acceptedVisas || []).includes(v)
-    );
+    const normalizedVisas = mergeDefaultAndCustomOptions(
+      effectiveTargetVisaOptions,
+      [],
+      acceptedVisas || []
+    ).filter((v) => (acceptedVisas || []).includes(v));
     const effectiveRequiresTokutei =
       normalizedVisas.length > 0
         ? normalizedVisas.includes('特定技能1号')
@@ -9205,7 +9432,10 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             );
             return sl;
           }
-          const next = KYUJIN_TARGET_VISA_OPTIONS.filter((v) =>
+          const next = mergeDefaultAndCustomOptions(effectiveTargetVisaOptions, [], [
+            ...current,
+            visaOption,
+          ]).filter((v) =>
             has ? current.includes(v) && v !== visaOption : current.includes(v) || v === visaOption
           );
           return {
@@ -9234,9 +9464,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       showToast(uiLang === 'jp' ? '⚠️ 企業名を入力してください' : '⚠️ Vui lòng nhập tên công ty');
       return;
     }
-    const visas = KYUJIN_TARGET_VISA_OPTIONS.filter((v) =>
-      kyujinAddModal.acceptedVisas.includes(v)
-    );
+    const visas = mergeDefaultAndCustomOptions(
+      effectiveTargetVisaOptions,
+      [],
+      kyujinAddModal.acceptedVisas
+    ).filter((v) => kyujinAddModal.acceptedVisas.includes(v));
     const effectiveVisas = visas.length > 0 ? visas : ['特定技能1号'];
     const sector = detectSectorFromIndustryOrText(
       kyujinAddModal.industry,
@@ -16158,90 +16390,166 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       {t.kyujin.missingSalary(kyujinStats.missingSalarySlots)}
                     </button>
 
-                    <select
-                      value={kyujinSectorFilter}
-                      onChange={(e) => setKyujinSectorFilter(e.target.value)}
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
-                    >
-                      <option value="all">{t.kyujin.allSectors}</option>
-                      {SECTORS.map((sec) => (
-                        <option key={sec} value={sec}>
-                          {sec}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        value={kyujinSectorFilter}
+                        onChange={(e) => setKyujinSectorFilter(e.target.value)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+                      >
+                        <option value="all">{t.kyujin.allSectors}</option>
+                        {effectiveSectors.map((sec) => (
+                          <option key={sec} value={sec}>
+                            {sec}
+                          </option>
+                        ))}
+                      </select>
+                      <CustomOptionPopoverButton
+                        category="sectors"
+                        label={uiLang === 'jp' ? '大分類' : 'Nhóm ngành'}
+                        customItems={customDropdownOptions.sectors}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                      />
+                    </div>
 
-                    <select
-                      value={kyujinIndustryFilter}
-                      onChange={(e) => setKyujinIndustryFilter(e.target.value)}
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
-                    >
-                      <option value="all">{t.kyujin.allIndustries}</option>
-                      {INDUSTRIES.map((ind) => (
-                        <option key={ind} value={ind}>
-                          {ind}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        value={kyujinIndustryFilter}
+                        onChange={(e) => setKyujinIndustryFilter(e.target.value)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+                      >
+                        <option value="all">{t.kyujin.allIndustries}</option>
+                        {effectiveIndustries.map((ind) => (
+                          <option key={ind} value={ind}>
+                            {ind}
+                          </option>
+                        ))}
+                      </select>
+                      <CustomOptionPopoverButton
+                        category="industries"
+                        label={uiLang === 'jp' ? '業種' : 'Ngành nghề'}
+                        customItems={customDropdownOptions.industries}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                      />
+                    </div>
 
-                    <select
-                      value={kyujinEmploymentTypeFilter}
-                      onChange={(e) => setKyujinEmploymentTypeFilter(e.target.value)}
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-sky-700"
-                    >
-                      <option value="all">
-                        {t.kyujin.allEmploymentTypes(kyujinStats.baitoSlots)}
-                      </option>
-                      {EMPLOYMENT_TYPES.map((emp) => (
-                        <option key={emp} value={emp}>
-                          {emp}
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        value={kyujinEmploymentTypeFilter}
+                        onChange={(e) => setKyujinEmploymentTypeFilter(e.target.value)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-sky-700"
+                      >
+                        <option value="all">
+                          {t.kyujin.allEmploymentTypes(kyujinStats.baitoSlots)}
                         </option>
-                      ))}
-                    </select>
+                        {effectiveEmploymentTypes.map((emp) => (
+                          <option key={emp} value={emp}>
+                            {emp}
+                          </option>
+                        ))}
+                      </select>
+                      <CustomOptionPopoverButton
+                        category="employmentTypes"
+                        label={uiLang === 'jp' ? '雇用形態' : 'Hình thức tuyển'}
+                        customItems={customDropdownOptions.employmentTypes}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                      />
+                    </div>
 
-                    <select
-                      aria-label={uiLang === 'jp' ? '対象ビザフィルタ' : 'Lọc theo loại Visa'}
-                      value={kyujinVisaFilter}
-                      onChange={(e) => setKyujinVisaFilter(e.target.value)}
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-purple-800"
-                    >
-                      <option value="all">
-                        {uiLang === 'jp' ? '🪪 対象ビザ: すべて' : '🪪 Loại Visa: Tất cả'}
-                      </option>
-                      {KYUJIN_TARGET_VISA_OPTIONS.map((v) => (
-                        <option key={v} value={v}>
-                          {v}
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        aria-label={uiLang === 'jp' ? '対象ビザフィルタ' : 'Lọc theo loại Visa'}
+                        value={kyujinVisaFilter}
+                        onChange={(e) => setKyujinVisaFilter(e.target.value)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-purple-800"
+                      >
+                        <option value="all">
+                          {uiLang === 'jp' ? '🪪 対象ビザ: すべて' : '🪪 Loại Visa: Tất cả'}
                         </option>
-                      ))}
-                    </select>
+                        {effectiveTargetVisaOptions.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                      <CustomOptionPopoverButton
+                        category="targetVisas"
+                        label={uiLang === 'jp' ? '対象ビザ' : 'Loại Visa'}
+                        customItems={customDropdownOptions.targetVisas}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                      />
+                    </div>
 
-                    <select
-                      value={kyujinFacilityFilter}
-                      onChange={(e) => setKyujinFacilityFilter(e.target.value)}
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
-                    >
-                      <option value="all">{t.kyujin.allFacilities}</option>
-                      {KAIGO_FACILITY_TYPES.map((ft) => (
-                        <option key={ft} value={ft}>
-                          {ft}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        value={kyujinFacilityFilter}
+                        onChange={(e) => setKyujinFacilityFilter(e.target.value)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+                      >
+                        <option value="all">{t.kyujin.allFacilities}</option>
+                        {effectiveKaigoFacilityTypes.map((ft) => (
+                          <option key={ft} value={ft}>
+                            {ft}
+                          </option>
+                        ))}
+                      </select>
+                      <CustomOptionPopoverButton
+                        category="kaigoFacilityTypes"
+                        label={uiLang === 'jp' ? '介護施設形態' : 'Loại cơ sở Kaigo'}
+                        customItems={customDropdownOptions.kaigoFacilityTypes}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                      />
+                    </div>
 
-                    <select
-                      value={kyujinShiftTypeFilter}
-                      onChange={(e) =>
-                        setKyujinShiftTypeFilter(
-                          e.target.value as 'all' | '日勤のみ' | 'シフト制' | '夜勤あり'
-                        )
-                      }
-                      className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
-                    >
-                      <option value="all">{t.kyujin.allShiftTypes}</option>
-                      <option value="日勤のみ">{t.kyujin.shiftDayOnly}</option>
-                      <option value="シフト制">{t.kyujin.shiftRotating}</option>
-                      <option value="夜勤あり">{t.kyujin.shiftHasNight}</option>
-                    </select>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        value={kyujinShiftTypeFilter}
+                        onChange={(e) => setKyujinShiftTypeFilter(e.target.value)}
+                        className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+                      >
+                        <option value="all">{t.kyujin.allShiftTypes}</option>
+                        {effectiveShiftTypes.map((st) => (
+                          <option key={st} value={st}>
+                            {st === '日勤のみ'
+                              ? t.kyujin.shiftDayOnly
+                              : st === 'シフト制'
+                              ? t.kyujin.shiftRotating
+                              : st === '夜勤あり'
+                              ? t.kyujin.shiftHasNight
+                              : st}
+                          </option>
+                        ))}
+                      </select>
+                      <CustomOptionPopoverButton
+                        category="shiftTypes"
+                        label={uiLang === 'jp' ? '勤務形態' : 'Hình thức ca'}
+                        customItems={customDropdownOptions.shiftTypes}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                        align="right"
+                      />
+                    </div>
+
+                    <CustomOptionPopoverButton
+                      category="jlptLevels"
+                      label={uiLang === 'jp' ? '日本語レベル' : 'Cấp độ JLPT'}
+                      customItems={customDropdownOptions.jlptLevels}
+                      onAdd={handleAddCustomDropdownOption}
+                      onDelete={handleDeleteCustomDropdownOption}
+                      uiLang={uiLang}
+                      compact={false}
+                      align="right"
+                    />
 
                     <button
                       type="button"
@@ -16897,7 +17205,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         }
                                         className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#0F172A]"
                                       >
-                                        {JLPT_LEVELS.map((lvl) => (
+                                        {mergeDefaultAndCustomOptions(effectiveJlptLevels, [], [
+                                          sl.minJlpt,
+                                        ]).map((lvl) => (
                                           <option key={lvl} value={lvl}>
                                             {lvl}
                                           </option>
@@ -17761,7 +18071,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     }
                                     className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-sky-700"
                                   >
-                                    {EMPLOYMENT_TYPES.map((emp) => (
+                                    {mergeDefaultAndCustomOptions(effectiveEmploymentTypes, [], [
+                                      empType,
+                                    ]).map((emp) => (
                                       <option key={emp} value={emp}>
                                         {emp}
                                       </option>
@@ -17780,12 +18092,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     }
                                     className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
                                   >
-                                    {INDUSTRIES.map((ind) => (
+                                    {mergeDefaultAndCustomOptions(
+                                      effectiveIndustries,
+                                      ['特定技能'],
+                                      [sl.industry || comp.industry]
+                                    ).map((ind) => (
                                       <option key={ind} value={ind}>
                                         {ind}
                                       </option>
                                     ))}
-                                    <option value="特定技能">特定技能</option>
                                   </select>
 
                                   <select
@@ -17800,12 +18115,72 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                     }
                                     className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
                                   >
-                                    {JLPT_LEVELS.map((lvl) => (
+                                    {mergeDefaultAndCustomOptions(effectiveJlptLevels, [], [
+                                      sl.minJlpt,
+                                    ]).map((lvl) => (
                                       <option key={lvl} value={lvl}>
                                         JLPT: {lvl}
                                       </option>
                                     ))}
                                   </select>
+
+                                  <select
+                                    aria-label={uiLang === 'jp' ? '勤務形態' : 'Hình thức ca làm việc'}
+                                    value={
+                                      sl.shiftType ||
+                                      detectKyujinShiftType(sl.shiftTime, sl.jobDescription) ||
+                                      '日勤のみ'
+                                    }
+                                    onChange={(e) =>
+                                      handleQuickUpdateSlotField(
+                                        comp.id,
+                                        sl.slotId,
+                                        'shiftType',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
+                                  >
+                                    {mergeDefaultAndCustomOptions(effectiveShiftTypes, [], [
+                                      sl.shiftType,
+                                    ]).map((st) => (
+                                      <option key={st} value={st}>
+                                        {st}
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  {(/介護|デイサービス|グループホーム|特養|老健/.test(
+                                    sl.industry || comp.industry || ''
+                                  ) ||
+                                    Boolean(sl.facilityType)) && (
+                                    <select
+                                      aria-label={uiLang === 'jp' ? '介護施設形態' : 'Loại cơ sở Kaigo'}
+                                      value={sl.facilityType || ''}
+                                      onChange={(e) =>
+                                        handleQuickUpdateSlotField(
+                                          comp.id,
+                                          sl.slotId,
+                                          'facilityType',
+                                          e.target.value
+                                        )
+                                      }
+                                      className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-teal-800"
+                                    >
+                                      <option value="">
+                                        {uiLang === 'jp' ? '施設: 未指定' : 'Cơ sở Kaigo: --'}
+                                      </option>
+                                      {mergeDefaultAndCustomOptions(
+                                        effectiveKaigoFacilityTypes,
+                                        [],
+                                        [sl.facilityType]
+                                      ).map((ft) => (
+                                        <option key={ft} value={ft}>
+                                          {ft}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
 
                                   <select
                                     value={sl.housingSupport || '⚠️ 要確認'}
@@ -17996,7 +18371,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                         <span className="font-semibold text-[#475569]">🪪 対象ビザ:</span>
                                         {(() => {
                                           const activeVisas = resolveKyujinSlotAcceptedVisas(comp, sl);
-                                          return KYUJIN_TARGET_VISA_OPTIONS.map((vOpt) => {
+                                          return mergeDefaultAndCustomOptions(
+                                            effectiveTargetVisaOptions,
+                                            [],
+                                            activeVisas
+                                          ).map((vOpt) => {
                                             const checked = activeVisas.includes(vOpt);
                                             const shortLbl =
                                               vOpt === '技術・人文知識・国際業務（技人国）'
@@ -23189,9 +23568,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </div>
               </div>
               <div>
-                <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '日本語レベル' : 'Trình độ tiếng Nhật'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    {uiLang === 'jp' ? '日本語レベル' : 'Trình độ tiếng Nhật'}
+                  </label>
+                  <CustomOptionPopoverButton
+                    category="jlptLevels"
+                    label={uiLang === 'jp' ? '日本語レベル' : 'Trình độ JLPT'}
+                    customItems={customDropdownOptions.jlptLevels}
+                    onAdd={handleAddCustomDropdownOption}
+                    onDelete={handleDeleteCustomDropdownOption}
+                    uiLang={uiLang}
+                    align="right"
+                  />
+                </div>
                 <select
                   data-cand-field="jlpt"
                   value={editingPerson.data.jlpt || '要確認'}
@@ -23203,7 +23593,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                 >
-                  {JLPT_LEVELS.map((lvl) => (
+                  {mergeDefaultAndCustomOptions(effectiveJlptLevels, [], [
+                    editingPerson.data.jlpt,
+                  ]).map((lvl) => (
                     <option key={lvl} value={lvl}>
                       {lvl}
                     </option>
@@ -26758,47 +27150,85 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
 
               <div className="sm:col-span-2">
-                <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp'
-                    ? '対象ビザ（複数選択可） *'
-                    : 'Loại Visa tuyển dụng（có thể chọn nhiều loại） *'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    {uiLang === 'jp'
+                      ? '対象ビザ（複数選択可） *'
+                      : 'Loại Visa tuyển dụng（có thể chọn nhiều loại） *'}
+                  </label>
+                  <CustomOptionPopoverButton
+                    category="targetVisas"
+                    label={uiLang === 'jp' ? '対象ビザ' : 'Loại Visa'}
+                    customItems={customDropdownOptions.targetVisas}
+                    onAdd={handleAddCustomDropdownOption}
+                    onDelete={handleDeleteCustomDropdownOption}
+                    uiLang={uiLang}
+                    align="right"
+                  />
+                </div>
                 <div className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                  {KYUJIN_TARGET_VISA_OPTIONS.map((vOpt) => {
+                  {mergeDefaultAndCustomOptions(
+                    effectiveTargetVisaOptions,
+                    [],
+                    kyujinAddModal.acceptedVisas
+                  ).map((vOpt) => {
                     const checked = kyujinAddModal.acceptedVisas.includes(vOpt);
+                    const isCustomVisa = customDropdownOptions.targetVisas.includes(vOpt);
                     return (
-                      <label
+                      <div
                         key={vOpt}
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
                           checked
                             ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
                             : 'border-[#CBD5E1] bg-white text-[#475569]'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? Array.from(new Set([...kyujinAddModal.acceptedVisas, vOpt]))
-                              : kyujinAddModal.acceptedVisas.filter((x) => x !== vOpt);
-                            setKyujinAddModal({
-                              ...kyujinAddModal,
-                              acceptedVisas: next,
-                            });
-                          }}
-                        />
-                        <span>{vOpt}</span>
-                      </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...kyujinAddModal.acceptedVisas, vOpt]))
+                                : kyujinAddModal.acceptedVisas.filter((x) => x !== vOpt);
+                              setKyujinAddModal({
+                                ...kyujinAddModal,
+                                acceptedVisas: next,
+                              });
+                            }}
+                          />
+                          <span>{vOpt}</span>
+                        </label>
+                        {isCustomVisa && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomDropdownOption('targetVisas', vOpt)}
+                            title={uiLang === 'jp' ? `${vOpt}を削除` : `Xóa ${vOpt}`}
+                            className="ml-0.5 rounded px-1 text-[10px] font-bold text-rose-600 hover:bg-rose-100 cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '職種・分野' : 'Ngành nghề'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    {uiLang === 'jp' ? '職種・分野' : 'Ngành nghề'}
+                  </label>
+                  <CustomOptionPopoverButton
+                    category="industries"
+                    label={uiLang === 'jp' ? '業種' : 'Ngành nghề'}
+                    customItems={customDropdownOptions.industries}
+                    onAdd={handleAddCustomDropdownOption}
+                    onDelete={handleDeleteCustomDropdownOption}
+                    uiLang={uiLang}
+                  />
+                </div>
                 <select
                   value={kyujinAddModal.industry}
                   onChange={(e) =>
@@ -26806,21 +27236,31 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   }
                   className="w-full rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                 >
-                  {INDUSTRIES.map((ind) => (
+                  {mergeDefaultAndCustomOptions(effectiveIndustries, [
+                    '技術・人文知識・国際業務（通訳・事務・管理等）',
+                  ]).map((ind) => (
                     <option key={ind} value={ind}>
                       {ind}
                     </option>
                   ))}
-                  <option value="技術・人文知識・国際業務（通訳・事務・管理等）">
-                    技術・人文知識・国際業務（通訳・事務・管理等）
-                  </option>
                 </select>
               </div>
 
               <div>
-                <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '雇用形態' : 'Hình thức tuyển dụng'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    {uiLang === 'jp' ? '雇用形態' : 'Hình thức tuyển dụng'}
+                  </label>
+                  <CustomOptionPopoverButton
+                    category="employmentTypes"
+                    label={uiLang === 'jp' ? '雇用形態' : 'Hình thức tuyển'}
+                    customItems={customDropdownOptions.employmentTypes}
+                    onAdd={handleAddCustomDropdownOption}
+                    onDelete={handleDeleteCustomDropdownOption}
+                    uiLang={uiLang}
+                    align="right"
+                  />
+                </div>
                 <select
                   value={kyujinAddModal.employmentType}
                   onChange={(e) =>
@@ -26828,7 +27268,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   }
                   className="w-full rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                 >
-                  {EMPLOYMENT_TYPES.map((emp) => (
+                  {effectiveEmploymentTypes.map((emp) => (
                     <option key={emp} value={emp}>
                       {emp}
                     </option>
@@ -26867,9 +27307,19 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
 
               <div>
-                <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '日本語条件' : 'Yêu cầu JLPT'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    {uiLang === 'jp' ? '日本語条件' : 'Yêu cầu JLPT'}
+                  </label>
+                  <CustomOptionPopoverButton
+                    category="jlptLevels"
+                    label={uiLang === 'jp' ? '日本語レベル' : 'Trình độ JLPT'}
+                    customItems={customDropdownOptions.jlptLevels}
+                    onAdd={handleAddCustomDropdownOption}
+                    onDelete={handleDeleteCustomDropdownOption}
+                    uiLang={uiLang}
+                  />
+                </div>
                 <select
                   value={kyujinAddModal.minJlpt}
                   onChange={(e) =>
@@ -26877,14 +27327,13 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   }
                   className="w-full rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                 >
-                  <option value="要確認">要確認</option>
-                  <option value="不問">不問</option>
-                  <option value="日常会話">日常会話</option>
-                  {JLPT_LEVELS.map((lv) => (
-                    <option key={lv} value={lv}>
-                      {lv}
-                    </option>
-                  ))}
+                  {mergeDefaultAndCustomOptions(['要確認', '不問', '日常会話'], effectiveJlptLevels).map(
+                    (lv) => (
+                      <option key={lv} value={lv}>
+                        {lv}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
 
@@ -27897,39 +28346,67 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               </div>
 
               <div>
-                <label className="mb-1 block font-semibold text-[#0F172A]">
-                  {uiLang === 'jp'
-                    ? '対象ビザ（複数選択可）'
-                    : 'Loại Visa tuyển dụng（có thể chọn nhiều）'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold text-[#0F172A]">
+                    {uiLang === 'jp'
+                      ? '対象ビザ（複数選択可）'
+                      : 'Loại Visa tuyển dụng（có thể chọn nhiều）'}
+                  </label>
+                  <CustomOptionPopoverButton
+                    category="targetVisas"
+                    label={uiLang === 'jp' ? '対象ビザ' : 'Loại Visa'}
+                    customItems={customDropdownOptions.targetVisas}
+                    onAdd={handleAddCustomDropdownOption}
+                    onDelete={handleDeleteCustomDropdownOption}
+                    uiLang={uiLang}
+                    align="right"
+                  />
+                </div>
                 <div className="flex flex-wrap gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
-                  {KYUJIN_TARGET_VISA_OPTIONS.map((vOpt) => {
+                  {mergeDefaultAndCustomOptions(
+                    effectiveTargetVisaOptions,
+                    [],
+                    kyujinConditionModal.acceptedVisas
+                  ).map((vOpt) => {
                     const checked = kyujinConditionModal.acceptedVisas.includes(vOpt);
+                    const isCustomVisa = customDropdownOptions.targetVisas.includes(vOpt);
                     return (
-                      <label
+                      <div
                         key={vOpt}
-                        className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-semibold cursor-pointer ${
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-semibold ${
                           checked
                             ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
                             : 'border-[#CBD5E1] bg-white text-[#475569]'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? Array.from(new Set([...kyujinConditionModal.acceptedVisas, vOpt]))
-                              : kyujinConditionModal.acceptedVisas.filter((x) => x !== vOpt);
-                            setKyujinConditionModal({
-                              ...kyujinConditionModal,
-                              acceptedVisas: next,
-                              requiresTokutei: next.includes('特定技能1号'),
-                            });
-                          }}
-                        />
-                        <span>{vOpt}</span>
-                      </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...kyujinConditionModal.acceptedVisas, vOpt]))
+                                : kyujinConditionModal.acceptedVisas.filter((x) => x !== vOpt);
+                              setKyujinConditionModal({
+                                ...kyujinConditionModal,
+                                acceptedVisas: next,
+                                requiresTokutei: next.includes('特定技能1号'),
+                              });
+                            }}
+                          />
+                          <span>{vOpt}</span>
+                        </label>
+                        {isCustomVisa && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomDropdownOption('targetVisas', vOpt)}
+                            title={uiLang === 'jp' ? `${vOpt}を削除` : `Xóa ${vOpt}`}
+                            className="ml-0.5 rounded px-1 text-[10px] font-bold text-rose-600 hover:bg-rose-100 cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

@@ -6,6 +6,8 @@ import type {
   ChannelType,
   ContactChannelType,
   ContractChangeRecord,
+  CustomDropdownCategory,
+  CustomDropdownOptionsMap,
   ExcelAnchor,
   KyujinCompany,
   KyujinMatchEvaluation,
@@ -45,11 +47,145 @@ import {
 } from './schoolInfoHelpers';
 import { extractPdfWithOcrFallback } from './pdfExtractor';
 import {
+  DEFAULT_SHIFT_TYPES,
+  EMPLOYMENT_TYPES,
+  INDUSTRIES,
+  JLPT_LEVELS,
+  KAIGO_FACILITY_TYPES,
   KYUJIN_TARGET_VISA_OPTIONS,
   PROPOSED_JOINED_HANDOVER_STATUSES,
   PROPOSED_NAITEI_STATUSES,
+  SECTORS,
 } from '../data/seedData';
 import { normalizePersonNameKey } from './nyukanHelpers';
+
+export const DEFAULT_CUSTOM_DROPDOWN_OPTIONS: CustomDropdownOptionsMap = {
+  targetVisas: [],
+  sectors: [],
+  industries: [],
+  employmentTypes: [],
+  kaigoFacilityTypes: [],
+  shiftTypes: [],
+  jlptLevels: [],
+};
+
+export const CUSTOM_DROPDOWN_CATEGORIES: readonly CustomDropdownCategory[] = [
+  'targetVisas',
+  'sectors',
+  'industries',
+  'employmentTypes',
+  'kaigoFacilityTypes',
+  'shiftTypes',
+  'jlptLevels',
+] as const;
+
+export function getBuiltinOptionsForCategory(category: CustomDropdownCategory): readonly string[] {
+  switch (category) {
+    case 'targetVisas':
+      return KYUJIN_TARGET_VISA_OPTIONS;
+    case 'sectors':
+      return SECTORS;
+    case 'industries':
+      return INDUSTRIES;
+    case 'employmentTypes':
+      return EMPLOYMENT_TYPES;
+    case 'kaigoFacilityTypes':
+      return KAIGO_FACILITY_TYPES;
+    case 'shiftTypes':
+      return DEFAULT_SHIFT_TYPES;
+    case 'jlptLevels':
+      return JLPT_LEVELS;
+    default:
+      return [];
+  }
+}
+
+export function normalizeCustomDropdownLabel(
+  category: CustomDropdownCategory,
+  raw: string
+): string {
+  const trimmed = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  if (category === 'targetVisas') {
+    return normalizeKyujinTargetVisaOption(trimmed);
+  }
+  return trimmed;
+}
+
+export function sanitizeCustomDropdownOptions(raw: unknown): CustomDropdownOptionsMap {
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const result: CustomDropdownOptionsMap = {
+    targetVisas: [],
+    sectors: [],
+    industries: [],
+    employmentTypes: [],
+    kaigoFacilityTypes: [],
+    shiftTypes: [],
+    jlptLevels: [],
+  };
+  for (const cat of CUSTOM_DROPDOWN_CATEGORIES) {
+    const arr = Array.isArray(src[cat]) ? (src[cat] as unknown[]) : [];
+    const builtins = new Set(
+      getBuiltinOptionsForCategory(cat).map((x) => x.trim().toLowerCase())
+    );
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const item of arr) {
+      if (typeof item !== 'string') continue;
+      const val = normalizeCustomDropdownLabel(cat, item);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (builtins.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(val);
+    }
+    result[cat] = cleaned;
+  }
+  return result;
+}
+
+export function mergeCustomDropdownOptions(
+  baseRaw: unknown,
+  incomingRaw: unknown
+): CustomDropdownOptionsMap {
+  const base = sanitizeCustomDropdownOptions(baseRaw);
+  const incoming = sanitizeCustomDropdownOptions(incomingRaw);
+  const merged: CustomDropdownOptionsMap = {
+    targetVisas: [],
+    sectors: [],
+    industries: [],
+    employmentTypes: [],
+    kaigoFacilityTypes: [],
+    shiftTypes: [],
+    jlptLevels: [],
+  };
+  for (const cat of CUSTOM_DROPDOWN_CATEGORIES) {
+    merged[cat] = Array.from(new Set([...base[cat], ...incoming[cat]]));
+  }
+  return sanitizeCustomDropdownOptions(merged);
+}
+
+export function mergeDefaultAndCustomOptions(
+  defaults: readonly string[],
+  customs: readonly string[],
+  extras: readonly (string | undefined | null)[] = []
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val?: string | null) => {
+    const trimmed = String(val || '').trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  defaults.forEach(push);
+  customs.forEach(push);
+  extras.forEach(push);
+  return out;
+}
 
 export const JOB_CHANGE_REASON_OPTIONS = [
   '給与・待遇アップ（収入・生活基盤の安定のため）',
@@ -3616,8 +3752,9 @@ export const isCandidateGijinkoku = (cand: Partial<Candidate> = {}): boolean =>
   normalizeCandidateVisaStatus(cand.visaStatus || '') === '技術・人文知識・国際業務（技人国）';
 
 export const normalizeKyujinTargetVisaOption = (raw = ''): string => {
-  const s = String(raw || '').trim();
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!s) return '';
+  if (/^(?:不問|要確認|未設定|未定|なし|none|-|ー)$/i.test(s)) return '';
   if (/技術[・･\s]*人文|国際業務|技人国/i.test(s)) return '技術・人文知識・国際業務（技人国）';
   if (/介護\s*[（(]\s*介護福祉士\s*[)）]|介護福祉士|在留資格\s*[：:\s]*介護|^介護$/i.test(s)) {
     return '介護（介護福祉士）';
@@ -3629,7 +3766,7 @@ export const normalizeKyujinTargetVisaOption = (raw = ''): string => {
   if (/家族滞在/i.test(s)) return '家族滞在';
   if (/特定技能\s*2\s*号|tokutei(?:\s*ginou)?\s*2/i.test(s)) return '特定技能2号';
   if (/特定技能|tokutei(?:\s*ginou|\s*1)?/i.test(s)) return '特定技能1号';
-  return '';
+  return s;
 };
 
 export const resolveKyujinSlotAcceptedVisas = (
@@ -3646,7 +3783,10 @@ export const resolveKyujinSlotAcceptedVisas = (
       new Set(explicitArray.map((v) => normalizeKyujinTargetVisaOption(v)).filter(Boolean))
     );
     if (mapped.length > 0) {
-      return KYUJIN_TARGET_VISA_OPTIONS.filter((o) => mapped.includes(o));
+      const builtinSet = new Set<string>(KYUJIN_TARGET_VISA_OPTIONS);
+      const orderedBuiltins = KYUJIN_TARGET_VISA_OPTIONS.filter((o) => mapped.includes(o));
+      const customVisas = mapped.filter((v) => !builtinSet.has(v));
+      return [...orderedBuiltins, ...customVisas];
     }
   }
 
@@ -4208,6 +4348,15 @@ export const evaluateCandidateKyujinMatches = (
 
       let visaMatchedBonus = 0;
       let visaMatchedReason = '';
+      const candRawVisaTrimmed = String(cand.visaStatus || '').trim();
+      const matchedCustomVisa =
+        candRawVisaTrimmed.length > 0
+          ? slotAcceptedVisas.find(
+              (v) =>
+                v.toLowerCase() === candRawVisaTrimmed.toLowerCase() ||
+                (candNormVisa && v.toLowerCase() === candNormVisa.toLowerCase())
+            )
+          : undefined;
       if (!slotIsBaito && slotAcceptedVisas.length > 0) {
         if (candIsGijinkoku) {
           if (!slotAcceptedVisas.includes('技術・人文知識・国際業務（技人国）')) {
@@ -4265,7 +4414,7 @@ export const evaluateCandidateKyujinMatches = (
               lang === 'jp' ? '🏅 介護福祉士資格優遇' : '🏅 Có bằng quốc gia 介護福祉士';
           }
         } else {
-          // 留学 / 永住者・定住者・配偶者 / 家族滞在 / 未設定 / 要確認
+          // 留学 / 永住者・定住者・配偶者 / 家族滞在 / カスタムビザ / 未設定 / 要確認
           const allowedForOther = ['特定技能1号'];
           const isPermanentOrSettled =
             candNormVisa === '永住者・定住者・配偶者' || /永住|定住/i.test(candNormVisa);
@@ -4287,6 +4436,9 @@ export const evaluateCandidateKyujinMatches = (
             )
           ) {
             allowedForOther.push('技術・人文知識・国際業務（技人国）');
+          }
+          if (matchedCustomVisa) {
+            allowedForOther.push(matchedCustomVisa);
           }
           if (!slotAcceptedVisas.some((v) => allowedForOther.includes(v))) {
             return;
@@ -4310,6 +4462,12 @@ export const evaluateCandidateKyujinMatches = (
             visaMatchedBonus = 12;
             visaMatchedReason =
               lang === 'jp' ? '🏅 介護福祉士資格優遇' : '🏅 Có bằng quốc gia 介護福祉士';
+          } else if (matchedCustomVisa) {
+            visaMatchedBonus = 10;
+            visaMatchedReason =
+              lang === 'jp'
+                ? `✅ 対象ビザ対応 (${matchedCustomVisa})`
+                : `✅ Phù hợp Visa (${matchedCustomVisa})`;
           }
         }
       }

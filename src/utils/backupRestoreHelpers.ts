@@ -1,6 +1,7 @@
 import type {
   Candidate,
   ContractChangeRecord,
+  CustomDropdownOptionsMap,
   DailyFocusCompletionMap,
   KpiEvaluationSettings,
   KpiMonthlyTargetMap,
@@ -16,6 +17,8 @@ import {
   deduplicateAndNormalizeKyujins,
   deduplicateBackupCandidatesList,
   mergeCandidateRecords,
+  mergeCustomDropdownOptions,
+  sanitizeCustomDropdownOptions,
 } from './crmHelpers';
 import {
   cleanCompanyMastersList,
@@ -54,6 +57,7 @@ export interface CrmFullSnapshotData {
   kpiMonthlyTargets: KpiMonthlyTargetMap;
   kpiSettings: KpiEvaluationSettings;
   dailyFocusCompleted: DailyFocusCompletionMap;
+  customDropdownOptions?: CustomDropdownOptionsMap;
 }
 
 export interface PreparedBackupRestoreData {
@@ -72,6 +76,7 @@ export interface PreparedBackupRestoreData {
   hasKpiMonthlyTargets: boolean;
   hasKpiSettings: boolean;
   hasDailyFocusCompleted: boolean;
+  hasCustomDropdownOptions?: boolean;
   usedIndexedDbOffload: boolean;
   dedupedRemovedInBackup?: number;
   candidates: Candidate[];
@@ -86,6 +91,7 @@ export interface PreparedBackupRestoreData {
   kpiMonthlyTargets?: KpiMonthlyTargetMap;
   kpiSettings?: KpiEvaluationSettings;
   dailyFocusCompleted?: DailyFocusCompletionMap;
+  customDropdownOptions?: CustomDropdownOptionsMap;
 }
 
 export interface BackupRestoreDiffStats {
@@ -372,6 +378,10 @@ export function applyBackupRestorePlan(
       prepared.hasDailyFocusCompleted && prepared.dailyFocusCompleted
         ? prepared.dailyFocusCompleted
         : current.dailyFocusCompleted;
+    const nextCustomDropdownOptions =
+      prepared.hasCustomDropdownOptions && prepared.customDropdownOptions
+        ? sanitizeCustomDropdownOptions(prepared.customDropdownOptions)
+        : sanitizeCustomDropdownOptions(current.customDropdownOptions);
 
     return {
       nextSnapshot: {
@@ -387,6 +397,7 @@ export function applyBackupRestorePlan(
         kpiMonthlyTargets: nextKpiTargets,
         kpiSettings: nextKpiSettings,
         dailyFocusCompleted: nextDailyFocus,
+        customDropdownOptions: nextCustomDropdownOptions,
       },
       stats,
     };
@@ -505,6 +516,14 @@ export function applyBackupRestorePlan(
         }
       : current.dailyFocusCompleted;
 
+  const nextCustomDropdownOptions =
+    prepared.hasCustomDropdownOptions && prepared.customDropdownOptions
+      ? mergeCustomDropdownOptions(
+          current.customDropdownOptions,
+          prepared.customDropdownOptions
+        )
+      : sanitizeCustomDropdownOptions(current.customDropdownOptions);
+
   return {
     nextSnapshot: {
       candidates: candMerge.candidates,
@@ -519,6 +538,7 @@ export function applyBackupRestorePlan(
       kpiMonthlyTargets: nextKpiTargets,
       kpiSettings: nextKpiSettings,
       dailyFocusCompleted: nextDailyFocus,
+      customDropdownOptions: nextCustomDropdownOptions,
     },
     stats,
   };

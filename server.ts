@@ -2926,6 +2926,7 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         kpiMonthlyTargets: data.kpiMonthlyTargets ?? fileSnapshot?.kpiMonthlyTargets,
         kpiSettings: data.kpiSettings ?? fileSnapshot?.kpiSettings,
         dailyFocusCompleted: data.dailyFocusCompleted ?? fileSnapshot?.dailyFocusCompleted,
+        customDropdownOptions: data.customDropdownOptions ?? fileSnapshot?.customDropdownOptions,
         updatedAt: data.updatedAt || fileSnapshot?.updatedAt,
         pendingWebhookCandidates: [],
         storageMode: 'cloudsql',
@@ -2973,6 +2974,7 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         kpiMonthlyTargets,
         kpiSettings,
         dailyFocusCompleted,
+        customDropdownOptions,
         updatedAt,
       } = req.body ?? {};
       if (
@@ -3017,6 +3019,10 @@ Hãy trả về JSON chuẩn với các trường song ngữ Nhật (Ja) và Vi�
         dailyFocusCompleted:
           dailyFocusCompleted && typeof dailyFocusCompleted === 'object'
             ? dailyFocusCompleted
+            : undefined,
+        customDropdownOptions:
+          customDropdownOptions && typeof customDropdownOptions === 'object'
+            ? customDropdownOptions
             : undefined,
         updatedAt: effectiveUpdatedAt,
       };

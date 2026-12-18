@@ -788,3 +788,13 @@ export interface ExcelAnchor {
   r2: number;
 }
 
+export type CustomDropdownCategory =
+  | 'targetVisas'
+  | 'sectors'
+  | 'industries'
+  | 'employmentTypes'
+  | 'kaigoFacilityTypes'
+  | 'shiftTypes'
+  | 'jlptLevels';
+
+export type CustomDropdownOptionsMap = Record<CustomDropdownCategory, string[]>;

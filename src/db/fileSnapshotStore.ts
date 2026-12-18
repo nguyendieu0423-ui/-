@@ -3,6 +3,7 @@ import path from 'node:path';
 import type {
   Candidate,
   ContractChangeRecord,
+  CustomDropdownOptionsMap,
   DailyFocusCompletionMap,
   KpiEvaluationSettings,
   KpiMonthlyTargetMap,
@@ -27,6 +28,7 @@ export interface ServerCrmSnapshot {
   kpiMonthlyTargets?: KpiMonthlyTargetMap;
   kpiSettings?: KpiEvaluationSettings;
   dailyFocusCompleted?: DailyFocusCompletionMap;
+  customDropdownOptions?: CustomDropdownOptionsMap;
   updatedAt: string;
   savedAt: string;
 }
@@ -114,6 +116,10 @@ export async function loadUserFileSnapshot(
         parsed.dailyFocusCompleted && typeof parsed.dailyFocusCompleted === 'object'
           ? parsed.dailyFocusCompleted
           : undefined,
+      customDropdownOptions:
+        parsed.customDropdownOptions && typeof parsed.customDropdownOptions === 'object'
+          ? parsed.customDropdownOptions
+          : undefined,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
       hasExistingData,
@@ -159,6 +165,7 @@ export async function saveUserFileSnapshot(
         kpiMonthlyTargets: snapshot.kpiMonthlyTargets,
         kpiSettings: snapshot.kpiSettings,
         dailyFocusCompleted: snapshot.dailyFocusCompleted,
+        customDropdownOptions: snapshot.customDropdownOptions,
         updatedAt: snapshot.updatedAt || nowIso,
         savedAt: snapshot.savedAt || nowIso,
       };

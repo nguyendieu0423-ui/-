@@ -24,6 +24,7 @@ import {
 import type {
   Candidate,
   ContractChangeRecord,
+  CustomDropdownOptionsMap,
   DailyFocusCompletionMap,
   KpiEvaluationSettings,
   KpiMonthlyTargetMap,
@@ -45,6 +46,7 @@ interface NyukanMastersPayload {
   kpiMonthlyTargets?: KpiMonthlyTargetMap;
   kpiSettings?: KpiEvaluationSettings;
   dailyFocusCompleted?: DailyFocusCompletionMap;
+  customDropdownOptions?: CustomDropdownOptionsMap;
   updatedAt?: string;
 }
 
@@ -70,6 +72,7 @@ export interface CrmSnapshot {
   kpiMonthlyTargets?: KpiMonthlyTargetMap;
   kpiSettings?: KpiEvaluationSettings;
   dailyFocusCompleted?: DailyFocusCompletionMap;
+  customDropdownOptions?: CustomDropdownOptionsMap;
   updatedAt?: string;
 }
 
@@ -119,6 +122,7 @@ export async function loadUserCrmData(userId: number): Promise<
     let kpiMonthlyTargets: KpiMonthlyTargetMap | undefined;
     let kpiSettings: KpiEvaluationSettings | undefined;
     let dailyFocusCompleted: DailyFocusCompletionMap | undefined;
+    let customDropdownOptions: CustomDropdownOptionsMap | undefined;
     let updatedAt: string | undefined;
 
     for (const r of ptRows) {
@@ -145,6 +149,12 @@ export async function loadUserCrmData(userId: number): Promise<
         if (masterPayload.dailyFocusCompleted && typeof masterPayload.dailyFocusCompleted === 'object') {
           dailyFocusCompleted = masterPayload.dailyFocusCompleted;
         }
+        if (
+          masterPayload.customDropdownOptions &&
+          typeof masterPayload.customDropdownOptions === 'object'
+        ) {
+          customDropdownOptions = masterPayload.customDropdownOptions;
+        }
         if (typeof masterPayload.updatedAt === 'string') {
           updatedAt = masterPayload.updatedAt;
         }
@@ -166,6 +176,7 @@ export async function loadUserCrmData(userId: number): Promise<
       kpiMonthlyTargets,
       kpiSettings,
       dailyFocusCompleted,
+      customDropdownOptions,
       updatedAt,
       hasExistingData:
         candRows.length > 0 ||
@@ -302,6 +313,8 @@ export async function saveUserCrmSnapshot(
       const kpiMonthlyTargetsVal = snapshot.kpiMonthlyTargets ?? existingMastersPayload?.kpiMonthlyTargets;
       const kpiSettingsVal = snapshot.kpiSettings ?? existingMastersPayload?.kpiSettings;
       const dailyFocusVal = snapshot.dailyFocusCompleted ?? existingMastersPayload?.dailyFocusCompleted;
+      const customDropdownOptionsVal =
+        snapshot.customDropdownOptions ?? existingMastersPayload?.customDropdownOptions;
       const snapshotUpdatedAt = snapshot.updatedAt || new Date().toISOString();
 
       const ptInsertRows = realPtPartners.map((p) => ({
@@ -319,6 +332,7 @@ export async function saveUserCrmSnapshot(
         kpiMonthlyTargetsVal ||
         kpiSettingsVal ||
         dailyFocusVal ||
+        customDropdownOptionsVal ||
         snapshotUpdatedAt
       ) {
         ptInsertRows.push({
@@ -333,6 +347,7 @@ export async function saveUserCrmSnapshot(
             kpiMonthlyTargets: kpiMonthlyTargetsVal,
             kpiSettings: kpiSettingsVal,
             dailyFocusCompleted: dailyFocusVal,
+            customDropdownOptions: customDropdownOptionsVal,
             updatedAt: snapshotUpdatedAt,
           } as unknown as PtPartner,
         });
