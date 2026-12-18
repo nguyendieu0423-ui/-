@@ -3627,7 +3627,8 @@ export const normalizeKyujinTargetVisaOption = (raw = ''): string => {
   if (/定住/i.test(s)) return '定住者';
   if (/留学|資格外活動/i.test(s)) return '留学（資格外活動）';
   if (/家族滞在/i.test(s)) return '家族滞在';
-  if (/特定技能|tokutei(?:\s*ginou|\s*[12])?/i.test(s)) return '特定技能1号';
+  if (/特定技能\s*2\s*号|tokutei(?:\s*ginou)?\s*2/i.test(s)) return '特定技能2号';
+  if (/特定技能|tokutei(?:\s*ginou|\s*1)?/i.test(s)) return '特定技能1号';
   return '';
 };
 
@@ -3653,7 +3654,13 @@ export const resolveKyujinSlotAcceptedVisas = (
   const detected = new Set<string>();
   const scanTargetText = (txt: string, strictExplicit = false) => {
     if (!txt) return;
-    if (/特定技能|tokutei(?:\s*ginou|\s*[12])/i.test(txt)) detected.add('特定技能1号');
+    if (/特定技能\s*2\s*号|特定技能\s*[1１][・･、,\s\/／]*[2２]\s*号|tokutei(?:\s*ginou)?\s*2/i.test(txt)) {
+      detected.add('特定技能2号');
+    }
+    const withoutTokutei2 = txt.replace(/特定技能\s*2\s*号|tokutei(?:\s*ginou)?\s*2/gi, ' ');
+    if (/特定技能|tokutei(?:\s*ginou|\s*1)/i.test(withoutTokutei2)) {
+      detected.add('特定技能1号');
+    }
     if (/技術[・･\s]*人文|国際業務|技人国/i.test(txt)) {
       detected.add('技術・人文知識・国際業務（技人国）');
     }
@@ -4227,9 +4234,23 @@ export const evaluateCandidateKyujinMatches = (
             visaMatchedReason =
               lang === 'jp' ? '✅ 特定活動ビザ対応' : '✅ Phù hợp visa Tokutei Katsudou';
           }
+        } else if (candNormVisa === '特定技能2号') {
+          const allowedForTokutei2 = ['特定技能2号', '特定技能1号'];
+          if (candHasKaigoLicense) allowedForTokutei2.push('介護（介護福祉士）');
+          if (!slotAcceptedVisas.some((v) => allowedForTokutei2.includes(v))) {
+            return;
+          }
+          if (slotAcceptedVisas.includes('特定技能2号')) {
+            visaMatchedBonus = 12;
+            visaMatchedReason =
+              lang === 'jp' ? '✅ 特定技能2号ビザ対応' : '✅ Phù hợp visa Tokutei số 2';
+          } else if (candHasKaigoLicense && slotAcceptedVisas.includes('介護（介護福祉士）')) {
+            visaMatchedBonus = 12;
+            visaMatchedReason =
+              lang === 'jp' ? '🏅 介護福祉士資格優遇' : '🏅 Có bằng quốc gia 介護福祉士';
+          }
         } else if (
           candNormVisa === '特定技能1号' ||
-          candNormVisa === '特定技能2号' ||
           candNormVisa === '技能実習' ||
           /残り約/.test(candNormVisa)
         ) {
