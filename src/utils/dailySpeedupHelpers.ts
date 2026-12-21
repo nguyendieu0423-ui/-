@@ -19,6 +19,8 @@ import {
   hasCandidateKaigoFukushishi,
   isCandidateWaitingForEigyoFollowUp,
   isPlaceholderExtractionVal,
+  normalizeCandidateNationality,
+  normalizeCandidateVisaStatus,
   normalizeJobChangeReason,
   normalizeKyujinCompanyName,
   parseChatIntoUpdates,
@@ -26,7 +28,7 @@ import {
   stripRemarkParenNote,
   textMentionsKaigoFukushishiLicense,
 } from './crmHelpers';
-import { normalizeJlptBucket } from './genderInferenceHelpers';
+import { normalizeGenderBucket, normalizeJlptBucket } from './genderInferenceHelpers';
 import {
   addDaysToYmd,
   getJstTodayYmd,
@@ -248,6 +250,45 @@ export function toUppercaseUnaccentedName(raw = ''): string {
   return s.toUpperCase();
 }
 
+function preferRomajiUppercaseName(raw = ''): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  // Look for an ASCII/Latin ROMAJI name inside parens or separated by / or ・
+  const parenMatches = Array.from(text.matchAll(/[（(]([^)）]+)[)）]/g)).map((m) => m[1].trim());
+  for (const inner of parenMatches) {
+    if (/^(?:fb|facebook|messenger)\b/i.test(inner)) continue;
+    const cleaned = inner.replace(/^(?:romaji|英字|ローマ字|en)[：:\s]*/i, '').trim();
+    if (/^[A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ\s'.-]{3,48}$/.test(cleaned) && /[A-Za-z]{2,}/.test(cleaned)) {
+      const upper = toUppercaseUnaccentedName(cleaned);
+      if (upper.length >= 3 && !/\d{3,}/.test(upper)) return upper;
+    }
+  }
+  const slashParts = text.split(/[\/／｜|]/).map((p) => p.trim()).filter(Boolean);
+  if (slashParts.length >= 2) {
+    for (const part of slashParts) {
+      const stripped = stripRemarkParenNote(part);
+      if (/^[A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ\s'.-]{3,48}$/.test(stripped) && /[A-Za-z]{2,}/.test(stripped)) {
+        const upper = toUppercaseUnaccentedName(stripped);
+        if (upper.length >= 3 && !/\d{3,}/.test(upper)) return upper;
+      }
+    }
+  }
+  const base = stripRemarkParenNote(text).split(/[;,\t]/)[0].trim();
+  return toUppercaseUnaccentedName(base);
+}
+
+function normalizeQuickJlptValue(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s || isPlaceholderExtractionVal(s)) return '';
+  const nM = s.match(/\b(?:JLPT\s*)?(N[1-5])\b/i);
+  if (nM) return nM[1].toUpperCase();
+  if (/JFT/i.test(s)) return 'JFT';
+  if (/初級|sơ\s*cấp/i.test(s)) return '初級';
+  if (/日常会話|giao\s*tiếp(?:\s*hàng\s*ngày)?/i.test(s)) return '日常会話';
+  if (/不問|không\s*yêu\s*cầu/i.test(s)) return '不問';
+  return normalizeJlptBucket(s);
+}
+
 export function stripMissingLegalNameNote(raw = ''): string {
   return String(raw || '')
     .replace(/\[Chưa có họ tên khai sinh[^\]]*\]\s*\n?/gi, '')
@@ -376,13 +417,22 @@ export function parseCandidateReplyQuickPatch(
     if (typeof val === 'string' && val.trim() && !isPlaceholderExtractionVal(val)) {
       const trimmedVal = val.trim();
       if (key === 'fbName') {
-        // NEVER overwrite FBアカウント名 from candidate reply messages unless explicitly labeled as FB名/FBアカウント名
         if (!hasExplicitFbLabel || isSentenceLikeFbValue(trimmedVal)) {
+          continue;
+        }
+        if (/^(?:ENT|KNT|ID|NO|CAND|USR)[-_#]?\s*\d{3,}$/i.test(trimmedVal)) {
           continue;
         }
         if (existingPerson?.fbName && existingPerson.fbName.trim()) {
           continue;
         }
+      }
+      if (key === 'kintoneId') {
+        const hasExplicitIdLabel =
+          /^(?:[-・*•\s]*)?(?:kintone(?:\s*管理番号|\s*id)?|管理番号|エントリー\s*(?:no|番号)|entry\s*(?:no|id))\s*[：:]/im.test(
+            normalizedInput
+          );
+        if (!hasExplicitIdLabel) continue;
       }
       if (key === 'desiredIndustry') {
         if (!hasExplicitIndustryLabel && !hasDesiredJobIntent) {
@@ -405,11 +455,33 @@ export function parseCandidateReplyQuickPatch(
           continue;
         }
       }
+      if (key === 'gender') {
+        const gBucket = normalizeGenderBucket(trimmedVal);
+        if (gBucket === '男' || gBucket === '女') {
+          updates.gender = gBucket;
+        }
+        continue;
+      }
+      if (key === 'nationality') {
+        const normNat = normalizeCandidateNationality(trimmedVal);
+        if (normNat && normNat !== '国籍不明') {
+          updates.nationality = normNat;
+        }
+        continue;
+      }
+      if (key === 'visaStatus') {
+        const normVisa = normalizeCandidateVisaStatus(trimmedVal);
+        if (normVisa) {
+          updates.visaStatus = normVisa;
+        }
+        continue;
+      }
       (updates as Record<string, unknown>)[key] = trimmedVal;
     }
   }
   if (kvParsed.jlpt && kvParsed.jlpt !== '要確認' && !isPlaceholderExtractionVal(kvParsed.jlpt)) {
-    updates.jlpt = kvParsed.jlpt;
+    const normJlpt = normalizeQuickJlptValue(kvParsed.jlpt);
+    if (normJlpt && normJlpt !== '要確認') updates.jlpt = normJlpt;
   }
   if (
     kvParsed.progressStatus &&
@@ -446,9 +518,10 @@ export function parseCandidateReplyQuickPatch(
       /^(?:[-・*•\s]*)?(?:họ\s*(?:và\s*)?tên(?:\s*khai\s*sinh)?|tên\s*(?:đầy\s*đủ|khai\s*sinh|thật)|full\s*name|氏名(?:\s*[（(]本名[）)])?|本名|お名前|名前)\s*[：:]\s*(.+)$/i
     );
     if (labelM) {
-      const val = stripRemarkParenNote(labelM[1].split(/[;,\t]/)[0].trim());
+      const rawVal = labelM[1].trim();
+      const val = preferRomajiUppercaseName(rawVal);
       if (val && !isPlaceholderExtractionVal(val) && !/https?:\/\//i.test(val) && !/\d{3,}/.test(val)) {
-        rawNameCandidate = val;
+        rawNameCandidate = rawVal;
         break;
       }
     }
@@ -482,13 +555,54 @@ export function parseCandidateReplyQuickPatch(
     }
   }
 
-  const finalRawName = stripRemarkParenNote(
-    rawNameCandidate || (kvParsed.name && !isPlaceholderExtractionVal(kvParsed.name) ? kvParsed.name : '')
-  );
+  const finalRawName =
+    rawNameCandidate || (kvParsed.name && !isPlaceholderExtractionVal(kvParsed.name) ? kvParsed.name : '');
   if (finalRawName && !isPlaceholderExtractionVal(finalRawName)) {
-    const upperName = toUppercaseUnaccentedName(finalRawName);
-    if (upperName && upperName.length >= 3) {
+    const upperName = preferRomajiUppercaseName(finalRawName);
+    if (upperName && upperName.length >= 3 && !/^(?:ENT|KNT|ID|NO|CAND|USR)[-_#]?\s*\d{3,}$/i.test(upperName)) {
       updates.name = upperName;
+    }
+  }
+
+  // Extra structured line fallbacks for all 10 AI-extracted fields
+  for (const line of lines) {
+    const cleanLine = cleanLabelLine(line);
+    const kvM = cleanLine.match(/^(?:[-・*•\s]*)?([^：:]{1,28}?)\s*[：:]\s*(.+)$/);
+    if (!kvM) continue;
+    const lbl = kvM[1].trim();
+    const rawVal = kvM[2].trim();
+    if (!rawVal || isPlaceholderExtractionVal(rawVal)) continue;
+
+    if (!updates.fbName && /^(?:fb\s*アカウント名?|fb\s*名|facebook\s*アカウント名?|facebook\s*名|messenger名|アカウント名|tên\s*(?:nick\s*)?(?:fb|facebook)|nick\s*(?:fb|facebook))$/i.test(lbl)) {
+      if (!/https?:\/\//i.test(rawVal) && !/^(?:ENT|KNT|ID|NO|CAND|USR)[-_#]?\s*\d{3,}$/i.test(rawVal)) {
+        updates.fbName = rawVal;
+      }
+    } else if (!updates.nationality && /^(?:国籍|nationality|quốc\s*tịch)$/i.test(lbl)) {
+      const normNat = normalizeCandidateNationality(rawVal);
+      if (normNat && normNat !== '国籍不明') updates.nationality = normNat;
+    } else if (!updates.gender && /^(?:性別|gender|giới\s*tính)$/i.test(lbl)) {
+      const gBucket = normalizeGenderBucket(rawVal);
+      if (gBucket === '男' || gBucket === '女') updates.gender = gBucket;
+    } else if (!updates.jlpt && /^(?:日本語レベル|日本語資格(?:レベル)?|日本語能力|日本語|jlpt|trình\s*độ(?:\s*tiếng\s*nhật)?)$/i.test(lbl)) {
+      const normJlpt = normalizeQuickJlptValue(rawVal);
+      if (normJlpt && normJlpt !== '要確認') updates.jlpt = normJlpt;
+    } else if (!updates.desiredIndustry && /^(?:希望分野|希望職種|希望業種|希望の職種|職種|分野|ngành(?:\s*nghề)?(?:\s*mong\s*muốn)?)$/i.test(lbl)) {
+      updates.desiredIndustry = rawVal;
+    } else if (!updates.visaStatus && /^(?:在留資格|ビザ(?:種類|資格)?|visa|loại\s*visa|tư\s*cách\s*lưu\s*trú)$/i.test(lbl)) {
+      const normVisa = normalizeCandidateVisaStatus(rawVal);
+      if (normVisa) updates.visaStatus = normVisa;
+    } else if (!updates.passedExam && /^(?:合格済み試験(?:・資格)?|合格試験|取得資格|保有資格|特定技能試験|試験・資格|資格|chứng\s*chỉ|bằng\s*cấp|đã\s*đỗ)$/i.test(lbl)) {
+      updates.passedExam = rawVal;
+    } else if (!updates.startDate && /^(?:入社可能時期|入社時期|入社希望|勤務開始時期|勤務開始|thời\s*điểm\s*(?:vào\s*làm|nhận\s*việc)|ngày\s*(?:có\s*thể\s*)?(?:vào\s*làm|nhận\s*việc|đi\s*làm))$/i.test(lbl)) {
+      updates.startDate = rawVal;
+    } else if (!updates.salaryExpectation && /^(?:給与希望|希望給与|希望月給|希望時給|給与|手取り|lương(?:\s*mong\s*muốn)?|mức\s*lương)$/i.test(lbl)) {
+      updates.salaryExpectation = rawVal;
+    }
+  }
+  if (!updates.salaryExpectation) {
+    const salM = normalizedInput.match(/(?:月給|手取り|給与|希望)\s*[:：]?\s*(\d{2,3}(?:\.\d+)?\s*万(?:円)?(?:\s*以上|\s*〜|\s*~|\s*前後)?)|(\d{2,3}\s*万(?:円)?\s*以上)/i);
+    if (salM) {
+      updates.salaryExpectation = (salM[1] || salM[2] || '').trim();
     }
   }
 

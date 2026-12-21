@@ -1307,6 +1307,7 @@ export default function App() {
   const [editChatSnippet, setEditChatSnippet] = useState('');
   const editChatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const editingModalBodyRef = useRef<HTMLDivElement | null>(null);
+  const isProgrammaticDispatchRef = useRef(false);
   const dispatchEditingModalInputChangeEvents = (
     fieldValues?: Partial<Record<keyof Candidate, string>>
   ) => {
@@ -1318,31 +1319,38 @@ export default function App() {
         const controls = container.querySelectorAll<
           HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
         >('[data-cand-field]');
-        controls.forEach((el) => {
-          const fieldKey = el.getAttribute('data-cand-field') as keyof Candidate | null;
-          const explicitVal =
-            fieldKey && fieldValues && typeof fieldValues[fieldKey] === 'string'
-              ? fieldValues[fieldKey]!
-              : '';
-          if (explicitVal && el.value !== explicitVal) {
-            const proto =
-              el instanceof HTMLTextAreaElement
-                ? HTMLTextAreaElement.prototype
-                : el instanceof HTMLSelectElement
-                  ? HTMLSelectElement.prototype
-                  : HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-            if (setter) {
-              setter.call(el, explicitVal);
-            } else {
-              el.value = explicitVal;
+        isProgrammaticDispatchRef.current = true;
+        try {
+          controls.forEach((el) => {
+            const fieldKey = el.getAttribute('data-cand-field') as keyof Candidate | null;
+            if (!fieldKey || !fieldValues || !(fieldKey in fieldValues)) return;
+            const explicitVal =
+              typeof fieldValues[fieldKey] === 'string' ? fieldValues[fieldKey]! : '';
+            if (!explicitVal) return;
+            if (el instanceof HTMLSelectElement) {
+              const hasOption = Array.from(el.options).some((opt) => opt.value === explicitVal);
+              if (!hasOption) return;
             }
-          }
-          if (explicitVal || el.value) {
+            if (el.value !== explicitVal) {
+              const proto =
+                el instanceof HTMLTextAreaElement
+                  ? HTMLTextAreaElement.prototype
+                  : el instanceof HTMLSelectElement
+                    ? HTMLSelectElement.prototype
+                    : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+              if (setter) {
+                setter.call(el, explicitVal);
+              } else {
+                el.value = explicitVal;
+              }
+            }
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-        });
+          });
+        } finally {
+          isProgrammaticDispatchRef.current = false;
+        }
       });
     });
   };
@@ -9221,17 +9229,70 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             .join('\n\n')
         : cleanedNegotiationLog;
 
+    const candidateIdForCheck = editingPerson.data.id;
+    const isDuplicateKintoneId = (rawKid?: string) => {
+      const k = String(rawKid || '').trim().toLowerCase();
+      if (!k) return false;
+      return allPeopleCombined.some(
+        (c) => c.id !== candidateIdForCheck && String(c.kintoneId || '').trim().toLowerCase() === k
+      );
+    };
+
+    const normalizedUpdates: Partial<Candidate> = { ...updates };
+    if (normalizedUpdates.gender) {
+      const gBucket = normalizeGenderBucket(normalizedUpdates.gender);
+      if (gBucket === '男' || gBucket === '女') {
+        normalizedUpdates.gender = gBucket;
+      } else {
+        delete normalizedUpdates.gender;
+      }
+    }
+    if (normalizedUpdates.nationality) {
+      const normNat = normalizeCandidateNationality(normalizedUpdates.nationality);
+      if (normNat && normNat !== '国籍不明') {
+        normalizedUpdates.nationality = normNat;
+      } else {
+        delete normalizedUpdates.nationality;
+      }
+    }
+    if (normalizedUpdates.visaStatus) {
+      const normVisa = normalizeCandidateVisaStatus(normalizedUpdates.visaStatus);
+      if (normVisa) normalizedUpdates.visaStatus = normVisa;
+    }
+    if (normalizedUpdates.kintoneId && isDuplicateKintoneId(normalizedUpdates.kintoneId)) {
+      delete normalizedUpdates.kintoneId;
+    }
+
+    const protectedSetSnapshot = new Set(
+      Array.isArray(editingPerson.data.manualProtectedFields)
+        ? editingPerson.data.manualProtectedFields
+        : []
+    );
+    if (editingPerson.data.genderManuallyEdited) protectedSetSnapshot.add('gender');
+    if (editingPerson.data.nationalityManuallyEdited) protectedSetSnapshot.add('nationality');
+
+    const safeUpdates: Partial<Candidate> = { ...normalizedUpdates };
+    for (const protectedKey of protectedSetSnapshot) {
+      if (protectedKey in safeUpdates) {
+        delete (safeUpdates as Record<string, unknown>)[protectedKey];
+      }
+    }
+
     setEditingPerson((prev) => {
       if (!prev) return prev;
       const protectedSet = new Set(
         Array.isArray(prev.data.manualProtectedFields) ? prev.data.manualProtectedFields : []
       );
       if (prev.data.genderManuallyEdited) protectedSet.add('gender');
-      const safeUpdates: Partial<Candidate> = { ...updates };
+      if (prev.data.nationalityManuallyEdited) protectedSet.add('nationality');
+      const nextSafeUpdates: Partial<Candidate> = { ...normalizedUpdates };
       for (const protectedKey of protectedSet) {
-        if (protectedKey in safeUpdates) {
-          delete (safeUpdates as Record<string, unknown>)[protectedKey];
+        if (protectedKey in nextSafeUpdates) {
+          delete (nextSafeUpdates as Record<string, unknown>)[protectedKey];
         }
+      }
+      if (prev.isNew && nextSafeUpdates.kintoneId && isDuplicateKintoneId(nextSafeUpdates.kintoneId)) {
+        delete nextSafeUpdates.kintoneId;
       }
       const nextMemo = protectedSet.has('memo') ? prev.data.memo : cleanedMemo;
       return {
@@ -9239,7 +9300,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         isSchool: nextIsSchool,
         data: {
           ...prev.data,
-          ...safeUpdates,
+          ...nextSafeUpdates,
           ...(isPtRoute
             ? {
                 contactChannelType: 'pt_partner' as ContactChannelType,
@@ -9258,16 +9319,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         },
       };
     });
-    const dispatchSafeUpdates = { ...updates } as Partial<Record<keyof Candidate, string>>;
-    const dispatchProtectedSet = new Set(
-      Array.isArray(editingPerson.data.manualProtectedFields)
-        ? editingPerson.data.manualProtectedFields
-        : []
-    );
-    if (editingPerson.data.genderManuallyEdited) dispatchProtectedSet.add('gender');
-    for (const k of dispatchProtectedSet) {
-      delete dispatchSafeUpdates[k as keyof Candidate];
-    }
+    const dispatchSafeUpdates = safeUpdates as Partial<Record<keyof Candidate, string>>;
     dispatchEditingModalInputChangeEvents(dispatchSafeUpdates);
 
     const quickFieldLabels: Record<string, string> = {
@@ -10469,7 +10521,19 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         ...fallback,
         ...(aiExtracted || {}),
         channel: resolvedChannel || undefined,
-        kintoneId: pickClean(fallback.kintoneId, aiExtracted?.kintoneId),
+        kintoneId: (() => {
+          const picked = pickClean(fallback.kintoneId, aiExtracted?.kintoneId);
+          if (!picked) return '';
+          if (editingPerson.isNew) {
+            const collides = allPeopleCombined.some(
+              (c) =>
+                c.id !== editingPerson.data.id &&
+                String(c.kintoneId || '').trim().toLowerCase() === picked.toLowerCase()
+            );
+            if (collides) return '';
+          }
+          return picked;
+        })(),
         ptPartnerName: pickClean(fallback.ptPartnerName, aiExtracted?.ptPartnerName),
         schoolName: pickClean(fallback.schoolName, aiExtracted?.schoolName),
         name: pickClean(fallback.name, aiExtracted?.name),
@@ -24938,7 +25002,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 <input
                   type="text"
                   data-cand-field="kintoneId"
-                  placeholder="ENT-001119"
+                  placeholder={
+                    uiLang === 'jp'
+                      ? '例: ENT-00XXXX（新規は空欄可）'
+                      : 'VD: ENT-00XXXX (có thể để trống)'
+                  }
                   value={editingPerson.data.kintoneId || ''}
                   onChange={(e) =>
                     setEditingPerson({
@@ -25291,6 +25359,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           value={selectVal}
                           onChange={(e) => {
                             const val = e.target.value;
+                            const isManual = !isProgrammaticDispatchRef.current;
                             setEditingPerson({
                               ...editingPerson,
                               data: {
@@ -25301,7 +25370,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                       ? 'その他'
                                       : currentNat
                                     : val,
-                                nationalityManuallyEdited: true,
+                                ...(isManual ? { nationalityManuallyEdited: true } : {}),
                               },
                             });
                           }}
@@ -25373,18 +25442,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     value={normalizeGenderBucket(editingPerson.data.gender)}
                     onChange={(e) => {
                       const nextVal = normalizeGenderBucket(e.target.value);
+                      const isManual = !isProgrammaticDispatchRef.current;
                       setEditingPerson({
                         ...editingPerson,
                         data: {
                           ...editingPerson.data,
                           gender: nextVal,
-                          genderInferred: false,
-                          genderInferenceEvidence: undefined,
-                          genderManuallyEdited: true,
-                          manualProtectedFields: withManualProtectedField(
-                            editingPerson.data.manualProtectedFields,
-                            'gender'
-                          ),
+                          ...(isManual
+                            ? {
+                                genderInferred: false,
+                                genderInferenceEvidence: undefined,
+                                genderManuallyEdited: true,
+                                manualProtectedFields: withManualProtectedField(
+                                  editingPerson.data.manualProtectedFields,
+                                  'gender'
+                                ),
+                              }
+                            : {}),
                         },
                       });
                     }}
@@ -25563,19 +25637,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     data-cand-field="visaExpiry"
                     placeholder={uiLang === 'jp' ? '期限 YYYY-MM-DD' : 'Hạn YYYY-MM-DD'}
                     value={editingPerson.data.visaExpiry || ''}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const isManual = !isProgrammaticDispatchRef.current;
                       setEditingPerson({
                         ...editingPerson,
                         data: {
                           ...editingPerson.data,
                           visaExpiry: e.target.value,
-                          manualProtectedFields: withManualProtectedField(
-                            editingPerson.data.manualProtectedFields,
-                            'visaExpiry'
-                          ),
+                          ...(isManual
+                            ? {
+                                manualProtectedFields: withManualProtectedField(
+                                  editingPerson.data.manualProtectedFields,
+                                  'visaExpiry'
+                                ),
+                              }
+                            : {}),
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="min-w-0 w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
                   />
                 </div>
@@ -25774,19 +25853,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   data-cand-field="email"
                   placeholder="name@example.com"
                   value={editingPerson.data.email || ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const isManual = !isProgrammaticDispatchRef.current;
                     setEditingPerson({
                       ...editingPerson,
                       data: {
                         ...editingPerson.data,
                         email: e.target.value,
-                        manualProtectedFields: withManualProtectedField(
-                          editingPerson.data.manualProtectedFields,
-                          'email'
-                        ),
+                        ...(isManual
+                          ? {
+                              manualProtectedFields: withManualProtectedField(
+                                editingPerson.data.manualProtectedFields,
+                                'email'
+                              ),
+                            }
+                          : {}),
                       },
-                    })
-                  }
+                    });
+                  }}
                   className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
               </div>
@@ -26080,19 +26164,24 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 rows={3}
                 data-cand-field="memo"
                 value={editingPerson.data.memo || ''}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const isManual = !isProgrammaticDispatchRef.current;
                   setEditingPerson({
                     ...editingPerson,
                     data: {
                       ...editingPerson.data,
                       memo: e.target.value,
-                      manualProtectedFields: withManualProtectedField(
-                        editingPerson.data.manualProtectedFields,
-                        'memo'
-                      ),
+                      ...(isManual
+                        ? {
+                            manualProtectedFields: withManualProtectedField(
+                              editingPerson.data.manualProtectedFields,
+                              'memo'
+                            ),
+                          }
+                        : {}),
                     },
-                  })
-                }
+                  });
+                }}
                 className="w-full rounded-lg border border-slate-300 p-2.5"
               />
             </div>
