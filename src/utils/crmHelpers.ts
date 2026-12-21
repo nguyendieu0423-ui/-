@@ -896,7 +896,16 @@ export const createInitialRirekishoDraft = (cand: Partial<Candidate> = {}): Rire
     fullName: cand.name || '',
     birthDate: cand.birthDate || '',
     age: computedAge,
-    gender: cand.gender || '男性',
+    gender: (() => {
+      const g = String(cand.gender || '').trim();
+      if (/^(?:女|女性|female|f|nữ|nu)$/i.test(g) || (/女|female|\bnữ\b/i.test(g) && !/男/.test(g))) {
+        return '女性';
+      }
+      if (/^(?:男|男性|male|m|nam)$/i.test(g) || (/男|male/i.test(g) && !/女/.test(g))) {
+        return '男性';
+      }
+      return '';
+    })(),
     postalCode: cand.postalCode || '',
     address: cand.address || '',
     phone: cand.phone || '',
@@ -1780,6 +1789,8 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
       const sG = String(secondary.gender || '').trim();
       const pConfirmed = pG && pG !== '未確認' && pG !== '未設定';
       const sConfirmed = sG && sG !== '未確認' && sG !== '未設定';
+      if (primary.genderManuallyEdited && pG) return pG;
+      if (secondary.genderManuallyEdited && sG) return sG;
       if (pConfirmed && !primary.genderInferred) return pG;
       if (sConfirmed && !secondary.genderInferred) return sG;
       return pickStr(pG, sG);
@@ -1789,6 +1800,8 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
       const sG = String(secondary.gender || '').trim();
       const pConfirmed = pG && pG !== '未確認' && pG !== '未設定';
       const sConfirmed = sG && sG !== '未確認' && sG !== '未設定';
+      if (primary.genderManuallyEdited && pG) return false;
+      if (secondary.genderManuallyEdited && sG) return false;
       if (pConfirmed && !primary.genderInferred) return false;
       if (sConfirmed && !secondary.genderInferred) return false;
       if (pConfirmed && primary.genderInferred) return true;
@@ -1800,6 +1813,8 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
       const sG = String(secondary.gender || '').trim();
       const pConfirmed = pG && pG !== '未確認' && pG !== '未設定';
       const sConfirmed = sG && sG !== '未確認' && sG !== '未設定';
+      if (primary.genderManuallyEdited && pG) return undefined;
+      if (secondary.genderManuallyEdited && sG) return undefined;
       if (pConfirmed && !primary.genderInferred) return undefined;
       if (sConfirmed && !secondary.genderInferred) return undefined;
       if (pConfirmed && primary.genderInferred) return primary.genderInferenceEvidence;
@@ -1855,6 +1870,15 @@ export const mergeCandidateRecords = (primary: Candidate, secondary: Candidate):
     channelManuallyEdited: Boolean(
       primary.channelManuallyEdited || secondary.channelManuallyEdited
     ),
+    manualProtectedFields: (() => {
+      const merged = Array.from(
+        new Set([
+          ...(Array.isArray(primary.manualProtectedFields) ? primary.manualProtectedFields : []),
+          ...(Array.isArray(secondary.manualProtectedFields) ? secondary.manualProtectedFields : []),
+        ])
+      ).filter(Boolean);
+      return merged.length > 0 ? merged : undefined;
+    })(),
     googleCalendarEventId: pickStr(primary.googleCalendarEventId, secondary.googleCalendarEventId),
     googleCalendarEventLink: pickStr(
       primary.googleCalendarEventLink,
@@ -2954,6 +2978,13 @@ export const migrateCandidateRecord = (rawInput: unknown): Candidate => {
       raw.nationalityManuallyEdited ?? raw.nationality_manually_edited
     ),
     channelManuallyEdited,
+    ...(Array.isArray(raw.manualProtectedFields) && raw.manualProtectedFields.length > 0
+      ? {
+          manualProtectedFields: Array.from(
+            new Set(raw.manualProtectedFields.map((x) => cleanLegacyStr(x)).filter(Boolean))
+          ),
+        }
+      : {}),
     googleCalendarEventId: cleanLegacyStr(
       raw.googleCalendarEventId ?? raw.google_calendar_event_id
     ),

@@ -377,11 +377,14 @@ import {
   getCandidateFreeJinzaiLifecycle,
   getEigyoFollowUpMetrics,
   getNextStepShortcuts,
+  extractProfileChatSuggestions,
   isFreeJinzaiCandidate,
   parseCandidateReplyQuickPatch,
   summarizeFreeJinzaiBreakdownRows,
   upsertFreeJinzaiTagInMemo,
+  withManualProtectedField,
   type EigyoProposalDraft,
+  type ProfileChatSuggestion,
   type WeeklyScheduleEventType,
 } from './utils/dailySpeedupHelpers';
 import {
@@ -3411,7 +3414,7 @@ export default function App() {
         managementCode: record.managementCode,
         fullName: record.fullName,
         nationality: record.nationality || '',
-        gender: record.gender || '男',
+        gender: record.gender || '',
         birthDate: record.birthDate || '',
         address: record.address || '',
         residenceCardNumber: record.residenceCardNumber || '',
@@ -4955,6 +4958,7 @@ export default function App() {
             if (
               (isGenderStrictlyBlankOrUnset(next.gender) ||
                 (next.gender === '未確認' && !next.genderManuallyEdited)) &&
+              !next.manualProtectedFields?.includes('gender') &&
               d.gender
             ) {
               const cvBucket = normalizeGenderBucket(d.gender);
@@ -5532,13 +5536,19 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 name: card.fullName || prev.data.name,
                 birthDate: card.birthDate || prev.data.birthDate,
                 age: computedAge || prev.data.age,
-                gender: card.gender || prev.data.gender,
+                gender:
+                  prev.data.genderManuallyEdited ||
+                  prev.data.manualProtectedFields?.includes('gender')
+                    ? prev.data.gender
+                    : card.gender || prev.data.gender,
                 nationality: normNat || prev.data.nationality,
                 address: card.address || prev.data.address,
                 postalCode: card.postalCode || prev.data.postalCode,
                 residenceCardNumber: card.residenceCardNumber || prev.data.residenceCardNumber,
                 visaStatus: card.visaStatus || prev.data.visaStatus,
-                visaExpiry: card.visaExpiry || prev.data.visaExpiry,
+                visaExpiry: prev.data.manualProtectedFields?.includes('visaExpiry')
+                  ? prev.data.visaExpiry
+                  : card.visaExpiry || prev.data.visaExpiry,
                 previousCompany: card.previousCompany || prev.data.previousCompany,
                 desiredIndustry: card.industry || prev.data.desiredIndustry,
               },
@@ -5636,13 +5646,18 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             name: c.name || card.fullName || c.name,
             birthDate: card.birthDate || c.birthDate,
             age: computedAge || c.age,
-            gender: card.gender || c.gender,
+            gender:
+              c.genderManuallyEdited || c.manualProtectedFields?.includes('gender')
+                ? c.gender
+                : card.gender || c.gender,
             nationality: normNat || c.nationality,
             postalCode: card.postalCode || c.postalCode,
             address: card.address || c.address,
             residenceCardNumber: card.residenceCardNumber || c.residenceCardNumber,
             visaStatus: card.visaStatus || c.visaStatus,
-            visaExpiry: card.visaExpiry || c.visaExpiry,
+            visaExpiry: c.manualProtectedFields?.includes('visaExpiry')
+              ? c.visaExpiry
+              : card.visaExpiry || c.visaExpiry,
             previousCompany: card.previousCompany || c.previousCompany,
             desiredIndustry: card.industry || c.desiredIndustry,
           };
@@ -5663,14 +5678,20 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 name: prev.person.name || card.fullName || prev.person.name,
                 birthDate: card.birthDate || prev.person.birthDate,
                 age: computedAge || prev.person.age,
-                gender: card.gender || prev.person.gender,
+                gender:
+                  prev.person.genderManuallyEdited ||
+                  prev.person.manualProtectedFields?.includes('gender')
+                    ? prev.person.gender
+                    : card.gender || prev.person.gender,
                 nationality: normNat || prev.person.nationality,
                 postalCode: card.postalCode || prev.person.postalCode,
                 address: card.address || prev.person.address,
                 residenceCardNumber:
                   card.residenceCardNumber || prev.person.residenceCardNumber,
                 visaStatus: card.visaStatus || prev.person.visaStatus,
-                visaExpiry: card.visaExpiry || prev.person.visaExpiry,
+                visaExpiry: prev.person.manualProtectedFields?.includes('visaExpiry')
+                  ? prev.person.visaExpiry
+                  : card.visaExpiry || prev.person.visaExpiry,
                 previousCompany: card.previousCompany || prev.person.previousCompany,
                 desiredIndustry: card.industry || prev.person.desiredIndustry,
               },
@@ -9195,12 +9216,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
     setEditingPerson((prev) => {
       if (!prev) return prev;
+      const protectedSet = new Set(
+        Array.isArray(prev.data.manualProtectedFields) ? prev.data.manualProtectedFields : []
+      );
+      if (prev.data.genderManuallyEdited) protectedSet.add('gender');
+      const safeUpdates: Partial<Candidate> = { ...updates };
+      for (const protectedKey of protectedSet) {
+        if (protectedKey in safeUpdates) {
+          delete (safeUpdates as Record<string, unknown>)[protectedKey];
+        }
+      }
+      const nextMemo = protectedSet.has('memo') ? prev.data.memo : cleanedMemo;
       return {
         ...prev,
         isSchool: nextIsSchool,
         data: {
           ...prev.data,
-          ...updates,
+          ...safeUpdates,
           ...(isPtRoute
             ? {
                 contactChannelType: 'pt_partner' as ContactChannelType,
@@ -9210,7 +9242,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             : updates.channel && prev.data.contactChannelType === 'pt_partner'
               ? { contactChannelType: 'self' as ContactChannelType }
               : {}),
-          memo: cleanedMemo,
+          memo: nextMemo,
           negotiationLog: nextLog,
           lastContactDate: todayIso,
           ...(prev.isNew || (!prev.data.firstContactDate && prev.data.progressStatus === '新規相談')
@@ -9219,7 +9251,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         },
       };
     });
-    dispatchEditingModalInputChangeEvents(updates as Partial<Record<keyof Candidate, string>>);
+    const dispatchSafeUpdates = { ...updates } as Partial<Record<keyof Candidate, string>>;
+    const dispatchProtectedSet = new Set(
+      Array.isArray(editingPerson.data.manualProtectedFields)
+        ? editingPerson.data.manualProtectedFields
+        : []
+    );
+    if (editingPerson.data.genderManuallyEdited) dispatchProtectedSet.add('gender');
+    for (const k of dispatchProtectedSet) {
+      delete dispatchSafeUpdates[k as keyof Candidate];
+    }
+    dispatchEditingModalInputChangeEvents(dispatchSafeUpdates);
 
     const quickFieldLabels: Record<string, string> = {
       name: `氏名: ${updates.name || ''}`,
@@ -10138,10 +10180,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       fbName: cleanIncomingFb || cleanBaseFb,
       fbProfileUrl: cleanStr(extracted.fbProfileUrl || extracted.fbUrl) || base.fbProfileUrl,
       nationality: resolvedExtractedNat || base.nationality,
-      gender: cleanStr(extracted.gender) || base.gender,
+      gender:
+        base.genderManuallyEdited || base.manualProtectedFields?.includes('gender')
+          ? base.gender
+          : cleanStr(extracted.gender) || base.gender,
       birthDate: cleanStr(extracted.birthDate) || base.birthDate,
       age: cleanStr(extracted.age) || base.age,
-      email: cleanStr(extracted.email) || base.email,
+      email: base.manualProtectedFields?.includes('email')
+        ? base.email
+        : cleanStr(extracted.email) || base.email,
       postalCode: cleanStr(extracted.postalCode) || base.postalCode,
       address: cleanStr(extracted.address) || base.address,
       residenceCardNumber: cleanStr(extracted.residenceCardNumber) || base.residenceCardNumber,
@@ -10149,7 +10196,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       jlpt: resolvedJlpt,
       phone: cleanStr(extracted.phone) || base.phone,
       visaStatus: resolvedVisa,
-      visaExpiry: cleanStr(extracted.visaExpiry) || base.visaExpiry,
+      visaExpiry: base.manualProtectedFields?.includes('visaExpiry')
+        ? base.visaExpiry
+        : cleanStr(extracted.visaExpiry) || base.visaExpiry,
       desiredIndustry: cleanStr(extracted.desiredIndustry) || base.desiredIndustry,
       desiredArea: cleanStr(extracted.desiredArea) || base.desiredArea,
       passedExam: mergedExam,
@@ -10179,7 +10228,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           ? `${base.negotiationLog}\n\n${incomingLog}`
           : base.negotiationLog || incomingLog
         : base.negotiationLog,
-      memo: incomingMemo
+      memo: base.manualProtectedFields?.includes('memo')
+        ? base.memo
+        : incomingMemo
         ? base.memo && (!rawTrimmed || !base.memo.includes(rawTrimmed))
           ? `${base.memo}\n\n${incomingMemo}`
           : base.memo || incomingMemo
@@ -10486,6 +10537,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         proposedCompany: mergedPreviewData.proposedCompany,
         proposalDate: mergedPreviewData.proposalDate,
         phone: mergedPreviewData.phone,
+        email: mergedPreviewData.email,
         startDate: mergedPreviewData.startDate,
         japanExperience: mergedPreviewData.japanExperience,
         salaryExpectation: mergedPreviewData.salaryExpectation,
@@ -11277,28 +11329,54 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       memo: fallbackNote,
       gender: (() => {
         const rawG = String(data.gender || '').trim();
-        if (!rawG) return prevPerson ? '未確認' : '';
-        return rawG;
+        if (!rawG && !prevPerson) return '未確認';
+        return normalizeGenderBucket(rawG);
       })(),
       genderInferred: (() => {
-        const prevG = String(prevPerson?.gender || '').trim();
-        const nextG = String(data.gender || '').trim();
+        const prevBucket = normalizeGenderBucket(prevPerson?.gender);
+        const nextBucket = normalizeGenderBucket(data.gender);
         if (!prevPerson) return Boolean(data.genderInferred) || undefined;
-        if (nextG !== prevG || data.genderManuallyEdited) return false;
+        if (nextBucket !== prevBucket || data.genderManuallyEdited) return false;
         return Boolean(data.genderInferred) || undefined;
       })(),
       genderInferenceEvidence: (() => {
-        const prevG = String(prevPerson?.gender || '').trim();
-        const nextG = String(data.gender || '').trim();
+        const prevBucket = normalizeGenderBucket(prevPerson?.gender);
+        const nextBucket = normalizeGenderBucket(data.gender);
         if (!prevPerson) return data.genderInferenceEvidence;
-        if (nextG !== prevG || data.genderManuallyEdited) return undefined;
+        if (nextBucket !== prevBucket || data.genderManuallyEdited) return undefined;
         return data.genderInferenceEvidence;
       })(),
       genderManuallyEdited: (() => {
-        const prevG = String(prevPerson?.gender || '').trim();
-        const nextG = String(data.gender || '').trim();
-        if (prevPerson && nextG !== prevG) return true;
+        const prevBucket = normalizeGenderBucket(prevPerson?.gender);
+        const nextBucket = normalizeGenderBucket(data.gender);
+        if (prevPerson && nextBucket !== prevBucket) return true;
         return Boolean(data.genderManuallyEdited) || undefined;
+      })(),
+      manualProtectedFields: (() => {
+        const prevBucket = normalizeGenderBucket(prevPerson?.gender);
+        const nextBucket = normalizeGenderBucket(data.gender);
+        let nextList = Array.isArray(data.manualProtectedFields)
+          ? Array.from(new Set(data.manualProtectedFields.filter(Boolean)))
+          : [];
+        if ((prevPerson && nextBucket !== prevBucket) || data.genderManuallyEdited) {
+          nextList = withManualProtectedField(nextList, 'gender');
+        }
+        return nextList.length > 0 ? nextList : undefined;
+      })(),
+      savedRirekisho: (() => {
+        const existingCv = data.savedRirekisho;
+        if (!existingCv?.draft) return existingCv;
+        const canonicalBucket = normalizeGenderBucket(data.gender);
+        const syncedCvGender =
+          canonicalBucket === '男' ? '男性' : canonicalBucket === '女' ? '女性' : '';
+        if (existingCv.draft.gender === syncedCvGender) return existingCv;
+        return {
+          ...existingCv,
+          draft: {
+            ...existingCv.draft,
+            gender: syncedCvGender,
+          },
+        };
       })(),
       channel: nextChannelValue,
       channelManuallyEdited: channelChangedByUser ? true : data.channelManuallyEdited,
@@ -24321,21 +24399,52 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
               }
             }}
           >
-            <div className="mb-3 flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
-              <h3 className="text-base font-bold text-[#0F172A]">
-                {editingPerson.isNew
-                  ? uiLang === 'jp'
-                    ? '＋ 新規相談者登録'
-                    : '+ Thêm ứng viên mới'
-                  : `${uiLang === 'jp' ? 'プロフィール編集' : 'Chỉnh sửa hồ sơ'}：${getCandidateDisplayName(
-                      editingPerson.data,
-                      uiLang
-                    )}`}
-              </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <h3 className="truncate text-base font-bold text-[#0F172A]">
+                  {editingPerson.isNew
+                    ? uiLang === 'jp'
+                      ? '＋ 新規相談者登録'
+                      : '+ Thêm ứng viên mới'
+                    : `${uiLang === 'jp' ? 'プロフィール編集' : 'Chỉnh sửa hồ sơ'}：${getCandidateDisplayName(
+                        editingPerson.data,
+                        uiLang
+                      )}`}
+                </h3>
+                {(() => {
+                  const gBucket = normalizeGenderBucket(editingPerson.data.gender);
+                  const isInferred = Boolean(
+                    editingPerson.data.genderInferred && gBucket !== '未確認'
+                  );
+                  const badgeCls =
+                    gBucket === '男'
+                      ? 'border-sky-200 bg-sky-50 text-sky-800'
+                      : gBucket === '女'
+                      ? 'border-rose-200 bg-rose-50 text-rose-800'
+                      : 'border-slate-200 bg-slate-100 text-slate-600';
+                  return (
+                    <span
+                      data-testid="edit-modal-gender-badge"
+                      className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-bold ${badgeCls}`}
+                    >
+                      <span>{gBucket}</span>
+                      {isInferred ? (
+                        <span className="rounded bg-amber-100 px-1 text-[9px] text-amber-900">
+                          推定
+                        </span>
+                      ) : editingPerson.data.genderManuallyEdited && gBucket !== '未確認' ? (
+                        <span className="rounded bg-emerald-100 px-1 text-[9px] text-emerald-900">
+                          確定
+                        </span>
+                      ) : null}
+                    </span>
+                  );
+                })()}
+              </div>
               <button
                 type="button"
                 onClick={() => setEditingPerson(null)}
-                className="rounded-lg bg-slate-100 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                className="shrink-0 rounded-lg bg-slate-100 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
               >
                 {t.close}
               </button>
@@ -24537,6 +24646,122 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     : `⚠️ Đoạn chat mới ghi nhận Tên Facebook (${editingPerson.data.fbName}), chưa thấy họ tên khai sinh. Có thể bấm Lưu để dùng tạm tên FB hoặc nhập họ tên thật bên dưới.`}
                 </div>
               )}
+              {(() => {
+                const suggestions: ProfileChatSuggestion[] = extractProfileChatSuggestions(
+                  editingPerson.data,
+                  editChatSnippet
+                );
+                if (suggestions.length === 0) return null;
+                const unprotectedSuggestions = suggestions.filter((s) => !s.isProtected);
+                const applySuggestion = (s: ProfileChatSuggestion) => {
+                  setEditingPerson((prev) => {
+                    if (!prev) return prev;
+                    if (prev.data.manualProtectedFields?.includes(s.field)) return prev;
+                    if (s.field === 'memo') {
+                      const prevMemo = String(prev.data.memo || '').trim();
+                      const nextMemo =
+                        s.mode === 'append' && prevMemo
+                          ? `${prevMemo}\n${s.suggestedValue}`
+                          : s.suggestedValue;
+                      return {
+                        ...prev,
+                        data: { ...prev.data, memo: nextMemo },
+                      };
+                    }
+                    return {
+                      ...prev,
+                      data: { ...prev.data, [s.field]: s.suggestedValue },
+                    };
+                  });
+                };
+                const applyAllUnprotected = () => {
+                  if (unprotectedSuggestions.length === 0) return;
+                  setEditingPerson((prev) => {
+                    if (!prev) return prev;
+                    const protectedSet = new Set(prev.data.manualProtectedFields || []);
+                    const nextData: Candidate = { ...prev.data };
+                    for (const s of unprotectedSuggestions) {
+                      if (protectedSet.has(s.field)) continue;
+                      if (s.field === 'memo') {
+                        const prevMemo = String(nextData.memo || '').trim();
+                        nextData.memo =
+                          s.mode === 'append' && prevMemo
+                            ? `${prevMemo}\n${s.suggestedValue}`
+                            : s.suggestedValue;
+                      } else if (s.field === 'visaExpiry') {
+                        nextData.visaExpiry = s.suggestedValue;
+                      } else if (s.field === 'email') {
+                        nextData.email = s.suggestedValue;
+                      }
+                    }
+                    return { ...prev, data: nextData };
+                  });
+                };
+                return (
+                  <div
+                    data-testid="chat-log-suggestions-panel"
+                    className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px]"
+                  >
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-emerald-900">
+                        {uiLang === 'jp'
+                          ? '💡 チャットログからの自動提案（手動編集済み項目は上書きしません）'
+                          : '💡 Gợi ý tự động từ log chat (không ghi đè mục bạn đã sửa tay)'}
+                      </span>
+                      {unprotectedSuggestions.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={applyAllUnprotected}
+                          className="rounded border border-emerald-300 bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                        >
+                          {uiLang === 'jp' ? '未編集のみ一括反映' : 'Áp dụng mục chưa sửa'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-1.5">
+                      {suggestions.map((s) => (
+                        <div
+                          key={`${s.field}_${s.source}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-200/80 bg-white px-2 py-1"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="mr-1.5 font-bold text-slate-700">
+                              {uiLang === 'jp' ? s.labelJa : s.labelVi}:
+                            </span>
+                            <span className="break-all font-mono text-slate-900">
+                              {s.suggestedValue}
+                            </span>
+                            {s.currentValue && s.field !== 'memo' && (
+                              <span className="ml-1.5 text-[10px] text-slate-400">
+                                ({uiLang === 'jp' ? '現在' : 'hiện tại'}: {s.currentValue})
+                              </span>
+                            )}
+                          </div>
+                          {s.isProtected ? (
+                            <span className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                              {uiLang === 'jp' ? '🔒 手動保護（上書き不可）' : '🔒 Đã sửa tay'}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => applySuggestion(s)}
+                              className="shrink-0 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              {s.mode === 'append'
+                                ? uiLang === 'jp'
+                                  ? '追記'
+                                  : 'Thêm vào'
+                                : uiLang === 'jp'
+                                ? '反映'
+                                : 'Áp dụng'}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -24882,79 +25107,173 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 )}
               </div>
 
-              <div>
-                <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '国籍' : 'Quốc tịch'}
-                </label>
-                {(() => {
-                  const currentNat = String(editingPerson.data.nationality || '').trim();
-                  const isStandardNat =
-                    !currentNat ||
-                    (CANDIDATE_NATIONALITIES as readonly string[]).includes(currentNat);
-                  const selectVal = isStandardNat ? currentNat : 'その他';
-                  return (
-                    <div className="space-y-1.5">
-                      <select
-                        data-cand-field="nationality"
-                        value={selectVal}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setEditingPerson({
-                            ...editingPerson,
-                            data: {
-                              ...editingPerson.data,
-                              nationality:
-                                val === 'その他'
-                                  ? isStandardNat
-                                    ? 'その他'
-                                    : currentNat
-                                  : val,
-                              nationalityManuallyEdited: true,
-                            },
-                          });
-                        }}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
-                      >
-                        <option value="">
-                          {uiLang === 'jp' ? '-- 未設定 --' : '-- Chưa chọn --'}
-                        </option>
-                        {CANDIDATE_NATIONALITIES.map((nat) => (
-                          <option key={nat} value={nat}>
-                            {nat}
-                          </option>
-                        ))}
-                      </select>
-                      {selectVal === 'その他' && (
-                        <input
-                          type="text"
-                          placeholder={
-                            uiLang === 'jp'
-                              ? '国名を入力 (例: バングラデシュ)'
-                              : 'Nhập quốc tịch khác...'
-                          }
-                          value={currentNat === 'その他' ? '' : currentNat}
-                          onChange={(e) =>
+              <div className="sm:col-span-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="min-w-0">
+                  <label className="mb-1 block font-semibold">
+                    {uiLang === 'jp' ? '国籍' : 'Quốc tịch'}
+                  </label>
+                  {(() => {
+                    const currentNat = String(editingPerson.data.nationality || '').trim();
+                    const isStandardNat =
+                      !currentNat ||
+                      (CANDIDATE_NATIONALITIES as readonly string[]).includes(currentNat);
+                    const selectVal = isStandardNat ? currentNat : 'その他';
+                    return (
+                      <div className="space-y-1.5">
+                        <select
+                          data-cand-field="nationality"
+                          value={selectVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
                             setEditingPerson({
                               ...editingPerson,
                               data: {
                                 ...editingPerson.data,
-                                nationality: e.target.value || 'その他',
+                                nationality:
+                                  val === 'その他'
+                                    ? isStandardNat
+                                      ? 'その他'
+                                      : currentNat
+                                    : val,
                                 nationalityManuallyEdited: true,
                               },
-                            })
-                          }
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                        />
-                      )}
+                            });
+                          }}
+                          className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                        >
+                          <option value="">
+                            {uiLang === 'jp' ? '-- 未設定 --' : '-- Chưa chọn --'}
+                          </option>
+                          {CANDIDATE_NATIONALITIES.map((nat) => (
+                            <option key={nat} value={nat}>
+                              {nat}
+                            </option>
+                          ))}
+                        </select>
+                        {selectVal === 'その他' && (
+                          <input
+                            type="text"
+                            placeholder={
+                              uiLang === 'jp'
+                                ? '国名を入力 (例: バングラデシュ)'
+                                : 'Nhập quốc tịch khác...'
+                            }
+                            value={currentNat === 'その他' ? '' : currentNat}
+                            onChange={(e) =>
+                              setEditingPerson({
+                                ...editingPerson,
+                                data: {
+                                  ...editingPerson.data,
+                                  nationality: e.target.value || 'その他',
+                                  nationalityManuallyEdited: true,
+                                },
+                              })
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5"
+                          />
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="min-w-0 truncate font-semibold">
+                      {uiLang === 'jp' ? '性別' : 'Giới tính'}
+                    </label>
+                    {editingPerson.data.genderInferred &&
+                    normalizeGenderBucket(editingPerson.data.gender) !== '未確認' ? (
+                      <span
+                        title={
+                          editingPerson.data.genderInferenceEvidence
+                            ? `推定根拠: ${editingPerson.data.genderInferenceEvidence}`
+                            : '自動推定'
+                        }
+                        className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 whitespace-nowrap"
+                      >
+                        推定
+                      </span>
+                    ) : editingPerson.data.genderManuallyEdited &&
+                      normalizeGenderBucket(editingPerson.data.gender) !== '未確認' ? (
+                      <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 whitespace-nowrap">
+                        確定
+                      </span>
+                    ) : null}
+                  </div>
+                  <select
+                    data-cand-field="gender"
+                    aria-label={uiLang === 'jp' ? '性別' : 'Giới tính'}
+                    value={normalizeGenderBucket(editingPerson.data.gender)}
+                    onChange={(e) => {
+                      const nextVal = normalizeGenderBucket(e.target.value);
+                      setEditingPerson({
+                        ...editingPerson,
+                        data: {
+                          ...editingPerson.data,
+                          gender: nextVal,
+                          genderInferred: false,
+                          genderInferenceEvidence: undefined,
+                          genderManuallyEdited: true,
+                          manualProtectedFields: withManualProtectedField(
+                            editingPerson.data.manualProtectedFields,
+                            'gender'
+                          ),
+                        },
+                      });
+                    }}
+                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+                  >
+                    <option value="未確認">{uiLang === 'jp' ? '未確認' : 'Chưa rõ (未確認)'}</option>
+                    <option value="男">{uiLang === 'jp' ? '男' : 'Nam (男)'}</option>
+                    <option value="女">{uiLang === 'jp' ? '女' : 'Nữ (女)'}</option>
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <div className="mb-1 flex flex-nowrap items-center justify-between gap-2">
+                    <label className="min-w-0 truncate font-semibold">
+                      {uiLang === 'jp' ? '日本語レベル' : 'Trình độ tiếng Nhật'}
+                    </label>
+                    <div className="shrink-0">
+                      <CustomOptionPopoverButton
+                        category="jlptLevels"
+                        label={uiLang === 'jp' ? '日本語レベル' : 'Trình độ JLPT'}
+                        customItems={customDropdownOptions.jlptLevels}
+                        onAdd={handleAddCustomDropdownOption}
+                        onDelete={handleDeleteCustomDropdownOption}
+                        uiLang={uiLang}
+                        align="right"
+                      />
                     </div>
-                  );
-                })()}
+                  </div>
+                  <select
+                    data-cand-field="jlpt"
+                    value={editingPerson.data.jlpt || '要確認'}
+                    onChange={(e) =>
+                      setEditingPerson({
+                        ...editingPerson,
+                        data: { ...editingPerson.data, jlpt: e.target.value },
+                      })
+                    }
+                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  >
+                    {mergeDefaultAndCustomOptions(effectiveJlptLevels, [], [
+                      editingPerson.data.jlpt,
+                    ]).map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div>
+
+              <div className="min-w-0">
                 <label className="mb-1 block font-semibold">
-                  {uiLang === 'jp' ? '年齢 / 生年月日 / 性別' : 'Tuổi / Ngày sinh / Giới tính'}
+                  {uiLang === 'jp' ? '年齢 / 生年月日' : 'Tuổi / Ngày sinh'}
                 </label>
-                <div className="flex gap-1.5">
+                <div className="flex min-w-0 gap-1.5">
                   <input
                     type="text"
                     data-cand-field="age"
@@ -24966,7 +25285,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         data: { ...editingPerson.data, age: e.target.value },
                       })
                     }
-                    className="w-14 rounded-lg border border-slate-300 px-2 py-1.5"
+                    className="w-16 shrink-0 rounded-lg border border-slate-300 px-2 py-1.5"
                   />
                   <input
                     type="text"
@@ -24979,90 +25298,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         data: { ...editingPerson.data, birthDate: e.target.value },
                       })
                     }
-                    className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
-                  />
-                  <div className="flex items-center gap-1">
-                    <select
-                      data-cand-field="gender"
-                      aria-label={uiLang === 'jp' ? '性別' : 'Giới tính'}
-                      value={(() => {
-                        const g = String(editingPerson.data.gender || '').trim();
-                        if (/女|female|nữ/i.test(g)) return '女';
-                        if (/男|male|nam/i.test(g)) return '男';
-                        if (g === '未確認') return '未確認';
-                        return '';
-                      })()}
-                      onChange={(e) =>
-                        setEditingPerson({
-                          ...editingPerson,
-                          data: {
-                            ...editingPerson.data,
-                            gender: e.target.value || '未確認',
-                            genderInferred: false,
-                            genderInferenceEvidence: undefined,
-                            genderManuallyEdited: true,
-                          },
-                        })
-                      }
-                      className="w-20 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5"
-                    >
-                      <option value="">--</option>
-                      <option value="男">男</option>
-                      <option value="女">女</option>
-                      <option value="未確認">未確認</option>
-                    </select>
-                    {editingPerson.data.genderInferred && (
-                      <span
-                        title={
-                          editingPerson.data.genderInferenceEvidence
-                            ? `推定根拠: ${editingPerson.data.genderInferenceEvidence}`
-                            : '自動推定'
-                        }
-                        className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 whitespace-nowrap"
-                      >
-                        推定
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <label className="block font-semibold">
-                    {uiLang === 'jp' ? '日本語レベル' : 'Trình độ tiếng Nhật'}
-                  </label>
-                  <CustomOptionPopoverButton
-                    category="jlptLevels"
-                    label={uiLang === 'jp' ? '日本語レベル' : 'Trình độ JLPT'}
-                    customItems={customDropdownOptions.jlptLevels}
-                    onAdd={handleAddCustomDropdownOption}
-                    onDelete={handleDeleteCustomDropdownOption}
-                    uiLang={uiLang}
-                    align="right"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
                   />
                 </div>
-                <select
-                  data-cand-field="jlpt"
-                  value={editingPerson.data.jlpt || '要確認'}
-                  onChange={(e) =>
-                    setEditingPerson({
-                      ...editingPerson,
-                      data: { ...editingPerson.data, jlpt: e.target.value },
-                    })
-                  }
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
-                >
-                  {mergeDefaultAndCustomOptions(effectiveJlptLevels, [], [
-                    editingPerson.data.jlpt,
-                  ]).map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      {lvl}
-                    </option>
-                  ))}
-                </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="mb-1 block font-semibold">
                   {uiLang === 'jp' ? '希望分野' : 'Ngành nghề mong muốn'}
                 </label>
@@ -25119,11 +25360,11 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="mb-1 block font-semibold">
                   {uiLang === 'jp' ? '在留資格 / 在留期限' : 'Tư cách lưu trú / Hạn visa'}
                 </label>
-                <div className="flex gap-1.5">
+                <div className="flex min-w-0 gap-1.5">
                   <select
                     data-cand-field="visaStatus"
                     aria-label={uiLang === 'jp' ? '在留資格' : 'Loại visa'}
@@ -25134,7 +25375,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                         data: { ...editingPerson.data, visaStatus: e.target.value },
                       })
                     }
-                    className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                    className="min-w-0 w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
                   >
                     <option value="">{uiLang === 'jp' ? '-- 未設定 --' : '-- Chưa chọn --'}</option>
                     {Boolean(editingPerson.data.visaStatus) &&
@@ -25159,10 +25400,17 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                     onChange={(e) =>
                       setEditingPerson({
                         ...editingPerson,
-                        data: { ...editingPerson.data, visaExpiry: e.target.value },
+                        data: {
+                          ...editingPerson.data,
+                          visaExpiry: e.target.value,
+                          manualProtectedFields: withManualProtectedField(
+                            editingPerson.data.manualProtectedFields,
+                            'visaExpiry'
+                          ),
+                        },
                       })
                     }
-                    className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
+                    className="min-w-0 w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
                   />
                 </div>
               </div>
@@ -25327,7 +25575,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="mb-1 block font-semibold">
                   {uiLang === 'jp' ? '入社可能時期' : 'Thời điểm nhận việc'}
                 </label>
@@ -25341,7 +25589,39 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       data: { ...editingPerson.data, startDate: e.target.value },
                     })
                   }
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                  className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div className="min-w-0 sm:col-span-2">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    {uiLang === 'jp' ? 'メールアドレス (Email)' : 'Email liên hệ'}
+                  </label>
+                  {editingPerson.data.manualProtectedFields?.includes('email') && (
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      {uiLang === 'jp' ? '🔒 手動保護' : '🔒 Đã sửa tay'}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="email"
+                  data-cand-field="email"
+                  placeholder="name@example.com"
+                  value={editingPerson.data.email || ''}
+                  onChange={(e) =>
+                    setEditingPerson({
+                      ...editingPerson,
+                      data: {
+                        ...editingPerson.data,
+                        email: e.target.value,
+                        manualProtectedFields: withManualProtectedField(
+                          editingPerson.data.manualProtectedFields,
+                          'email'
+                        ),
+                      },
+                    })
+                  }
+                  className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
               </div>
             </div>
@@ -25620,16 +25900,31 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
             </div>
 
             <div className="mt-3">
-              <label className="mb-1 block font-semibold">
-                {uiLang === 'jp' ? '補足メモ（面談記録・対応履歴）' : 'Ghi chú bổ sung (Lịch sử tư vấn)'}
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="block font-semibold">
+                  {uiLang === 'jp' ? '補足メモ（面談記録・対応履歴）' : 'Ghi chú bổ sung (Lịch sử tư vấn)'}
+                </label>
+                {editingPerson.data.manualProtectedFields?.includes('memo') && (
+                  <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                    {uiLang === 'jp' ? '🔒 手動保護' : '🔒 Đã sửa tay'}
+                  </span>
+                )}
+              </div>
               <textarea
                 rows={3}
+                data-cand-field="memo"
                 value={editingPerson.data.memo || ''}
                 onChange={(e) =>
                   setEditingPerson({
                     ...editingPerson,
-                    data: { ...editingPerson.data, memo: e.target.value },
+                    data: {
+                      ...editingPerson.data,
+                      memo: e.target.value,
+                      manualProtectedFields: withManualProtectedField(
+                        editingPerson.data.manualProtectedFields,
+                        'memo'
+                      ),
+                    },
                   })
                 }
                 className="w-full rounded-lg border border-slate-300 p-2.5"
@@ -29227,9 +29522,35 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                   <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
                     {t.drawer.title}
                   </div>
-                  <h3 className="truncate text-base font-bold text-[#0F172A]">
-                    {drawerDisplayName}
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="truncate text-base font-bold text-[#0F172A]">
+                      {drawerDisplayName}
+                    </h3>
+                    {(() => {
+                      const gBucket = normalizeGenderBucket(drawerPerson.gender);
+                      const isInferred = Boolean(
+                        drawerPerson.genderInferred && gBucket !== '未確認'
+                      );
+                      const badgeCls =
+                        gBucket === '男'
+                          ? 'border-sky-200 bg-sky-50 text-sky-800'
+                          : gBucket === '女'
+                          ? 'border-rose-200 bg-rose-50 text-rose-800'
+                          : 'border-slate-200 bg-slate-100 text-slate-600';
+                      return (
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}
+                        >
+                          <span>{gBucket}</span>
+                          {isInferred ? (
+                            <span className="rounded bg-amber-100 px-1 text-[9px] text-amber-900">
+                              推定
+                            </span>
+                          ) : null}
+                        </span>
+                      );
+                    })()}
+                  </div>
                 </div>
                 <button
                   type="button"

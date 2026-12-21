@@ -2309,4 +2309,239 @@ export function buildFailureNoticeMessage(params: {
   return `${displayName}さん、こんにちは。先日は「${proposedCompany}」の面接にご参加いただきありがとうございました。企業より選考結果のご連絡があり、${interviewReasonInsertJp}誠に残念ながら今回はご縁につながらない結果となりました。お時間をいただいたにもかかわらず残念なお知らせとなり申し訳ございません。ただ、今回の面接で${displayName}さんの強みやご希望もより明確になりましたので、引き続きご希望の「${desiredIndustry}（${desiredArea}周辺）」でより合う求人をご案内できればと思っております。よろしければすぐ別の求人をお送りしましょうか？`;
 }
 
+export type ProfileSuggestibleField = 'visaExpiry' | 'email' | 'memo';
+
+export interface ProfileChatSuggestion {
+  field: ProfileSuggestibleField;
+  labelJa: string;
+  labelVi: string;
+  suggestedValue: string;
+  currentValue: string;
+  isProtected: boolean;
+  mode: 'replace' | 'append';
+  source: 'chat_snippet' | 'negotiation_log' | 'memo';
+}
+
+export function withManualProtectedField(
+  existing: string[] | undefined,
+  field: string
+): string[] {
+  const prev = Array.isArray(existing) ? existing.filter(Boolean) : [];
+  if (prev.includes(field)) return prev;
+  return [...prev, field];
+}
+
+function normalizeYmdParts(year: number, month: number, day: number): string {
+  if (year < 2020 || year > 2045) return '';
+  if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return '';
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function extractVisaExpiryCandidateFromText(rawText: string): string {
+  const normalized = normalizeFullWidthDigits(String(rawText || '').trim());
+  if (!normalized) return '';
+
+  // 1) Existing structured parser first
+  const kv = parseChatIntoUpdates(normalized, 'vi');
+  if (typeof kv.visaExpiry === 'string' && kv.visaExpiry.trim()) {
+    const m = kv.visaExpiry.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      const valid = normalizeYmdParts(Number(m[1]), Number(m[2]), Number(m[3]));
+      if (valid) return valid;
+    }
+  }
+
+  // 2) Japanese Reiwa date (e.g. 令和9年10月15日 / R9.10.15)
+  const reiwaPatterns = [
+    /(?:在留期限|ビザ期限|カード期限|期限|満了日?|valid\s*until|expir(?:y|e)|hạn\s*(?:visa|thẻ|lưu\s*trú))[^\n]{0,20}?(?:令和|R)\s*(元|\d{1,2})\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})/i,
+    /(?:令和|R)\s*(元|\d{1,2})\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?\s*(?:まで|満了|期限)/i,
+  ];
+  for (const rx of reiwaPatterns) {
+    const m = normalized.match(rx);
+    if (m) {
+      const ry = m[1] === '元' ? 1 : Number(m[1]);
+      const valid = normalizeYmdParts(2018 + ry, Number(m[2]), Number(m[3]));
+      if (valid) return valid;
+    }
+  }
+
+  // 3) Western date near visa expiry keyword (YYYY/MM/DD, YYYY-MM-DD, DD/MM/YYYY)
+  const westernKeywordYmd = normalized.match(
+    /(?:在留期限|ビザ期限|カード期限|期限|満了日?|valid\s*until|expir(?:y|e)|hạn\s*(?:visa|thẻ|lưu\s*trú))[^\n]{0,20}?(20[2-4]\d)\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})/i
+  );
+  if (westernKeywordYmd) {
+    const valid = normalizeYmdParts(
+      Number(westernKeywordYmd[1]),
+      Number(westernKeywordYmd[2]),
+      Number(westernKeywordYmd[3])
+    );
+    if (valid) return valid;
+  }
+
+  const westernKeywordDmy = normalized.match(
+    /(?:在留期限|ビザ期限|カード期限|期限|満了日?|valid\s*until|expir(?:y|e)|hạn\s*(?:visa|thẻ|lưu\s*trú))[^\n]{0,20}?(\d{1,2})\s*[./\-]\s*(\d{1,2})\s*[./\-]\s*(20[2-4]\d)/i
+  );
+  if (westernKeywordDmy) {
+    const valid = normalizeYmdParts(
+      Number(westernKeywordDmy[3]),
+      Number(westernKeywordDmy[2]),
+      Number(westernKeywordDmy[1])
+    );
+    if (valid) return valid;
+  }
+
+  const trailingKeywordYmd = normalized.match(
+    /(20[2-4]\d)\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?\s*(?:まで|満了|期限)/i
+  );
+  if (trailingKeywordYmd) {
+    const valid = normalizeYmdParts(
+      Number(trailingKeywordYmd[1]),
+      Number(trailingKeywordYmd[2]),
+      Number(trailingKeywordYmd[3])
+    );
+    if (valid) return valid;
+  }
+
+  return '';
+}
+
+function extractEmailCandidateFromText(rawText: string): string {
+  const normalized = String(rawText || '').trim();
+  if (!normalized) return '';
+
+  const kv = parseChatIntoUpdates(normalized, 'vi');
+  const kvEmail = typeof kv.email === 'string' ? kv.email.trim() : '';
+  const isUsefulEmail = (e: string): boolean => {
+    const lower = e.toLowerCase();
+    if (!/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(lower)) return false;
+    if (/(?:noreply|no-reply|example\.com|test@|dummy@|sample@)/i.test(lower)) return false;
+    return true;
+  };
+  if (kvEmail && isUsefulEmail(kvEmail)) return kvEmail;
+
+  const matches = normalized.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g) || [];
+  for (const cand of matches) {
+    if (isUsefulEmail(cand)) return cand;
+  }
+  return '';
+}
+
+const MEMO_HINT_RX =
+  /(?:希望|給与|月給|時給|手取り|エリア|勤務地|寮|夜勤|交代|ビザ|期限|面談|面接|入社|退職|転職|資格|試験|日本語|N[1-5]\b|JFT|電話|連絡|返信|別案件|旧求人|再開|開拓|lương|khu\s*vực|mong\s*muốn|nguyện\s*vọng|lịch|phỏng\s*vấn|mendan|visa|hạn|đổi\s*đơn|tìm\s*đơn|liên\s*hệ|ghi\s*chú|chú\s*ý|điều\s*kiện|ký\s*túc|ca\s*đêm)/i;
+
+function extractMemoSummaryFromText(rawText: string, existingMemo: string): string {
+  const cleanedLines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^[-・*•\s]+/, ''))
+    .filter((l) => l.length >= 4 && !/^\[?\d{4}-\d{2}-\d{2}[^\]]*\]?$/.test(l));
+  if (cleanedLines.length === 0) return '';
+
+  const normMemo = existingMemo.toLowerCase();
+  const isDuplicateLine = (line: string) => {
+    const key = line.toLowerCase().slice(0, Math.min(24, line.length));
+    return key.length >= 6 && normMemo.includes(key);
+  };
+
+  const hintLines = cleanedLines.filter(
+    (l) => MEMO_HINT_RX.test(l) && !isDuplicateLine(l) && !/^https?:\/\//i.test(l)
+  );
+  const picked = (hintLines.length > 0 ? hintLines : cleanedLines.filter((l) => !isDuplicateLine(l)))
+    .slice(0, 2)
+    .map((l) => (l.length > 90 ? `${l.slice(0, 90)}…` : l));
+
+  if (picked.length === 0) return '';
+  return picked.join(' / ');
+}
+
+export function extractProfileChatSuggestions(
+  person: Partial<Candidate>,
+  extraChatText?: string
+): ProfileChatSuggestion[] {
+  const sources: Array<{ source: 'chat_snippet' | 'negotiation_log' | 'memo'; text: string }> = [
+    { source: 'chat_snippet' as const, text: String(extraChatText || '').trim() },
+    { source: 'negotiation_log' as const, text: String(person.negotiationLog || '').trim() },
+    { source: 'memo' as const, text: String(person.memo || '').trim() },
+  ].filter((s) => s.text.length > 0);
+
+  if (sources.length === 0) return [];
+
+  const protectedSet = new Set(
+    Array.isArray(person.manualProtectedFields) ? person.manualProtectedFields : []
+  );
+  const suggestions: ProfileChatSuggestion[] = [];
+
+  // 1) visaExpiry
+  const currentExpiry = String(person.visaExpiry || '').trim();
+  for (const s of sources) {
+    const found = extractVisaExpiryCandidateFromText(s.text);
+    if (found && found !== currentExpiry) {
+      suggestions.push({
+        field: 'visaExpiry',
+        labelJa: '在留期限',
+        labelVi: 'Hạn visa',
+        suggestedValue: found,
+        currentValue: currentExpiry,
+        isProtected: protectedSet.has('visaExpiry'),
+        mode: 'replace',
+        source: s.source,
+      });
+      break;
+    }
+  }
+
+  // 2) email
+  const currentEmail = String(person.email || '').trim();
+  for (const s of sources) {
+    const found = extractEmailCandidateFromText(s.text);
+    if (found && found.toLowerCase() !== currentEmail.toLowerCase()) {
+      suggestions.push({
+        field: 'email',
+        labelJa: 'メールアドレス',
+        labelVi: 'Email',
+        suggestedValue: found,
+        currentValue: currentEmail,
+        isProtected: protectedSet.has('email'),
+        mode: 'replace',
+        source: s.source,
+      });
+      break;
+    }
+  }
+
+  // 3) memo (never suggest from memo into memo; prefer chat_snippet then negotiation_log)
+  const currentMemo = String(person.memo || '').trim();
+  const memoSources = sources.filter((s) => s.source !== 'memo');
+  for (const s of memoSources) {
+    // Only auto-suggest memo from chat snippet or when memo is short/empty or has new hint lines
+    const summary = extractMemoSummaryFromText(s.text, currentMemo);
+    if (summary) {
+      if (s.source === 'negotiation_log' && currentMemo.length >= 200) {
+        continue;
+      }
+      suggestions.push({
+        field: 'memo',
+        labelJa: '補足メモ',
+        labelVi: 'Ghi chú bổ sung',
+        suggestedValue: summary,
+        currentValue: currentMemo,
+        isProtected: protectedSet.has('memo'),
+        mode: currentMemo ? 'append' : 'replace',
+        source: s.source,
+      });
+      break;
+    }
+  }
+
+  return suggestions;
+}
+
+
 
