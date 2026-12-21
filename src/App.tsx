@@ -418,6 +418,7 @@ import {
   formatJlptDisplayLabel,
   isGenderStrictlyBlankOrUnset,
   normalizeGenderBucket,
+  normalizeJlptBucket,
 } from './utils/genderInferenceHelpers';
 import { exportCandidatesWithGenderJlptExcel } from './utils/candidateExcelExporter';
 
@@ -1164,6 +1165,11 @@ export default function App() {
     'all' | FreeJinzaiStreamType
   >('all');
   const [reportFreeScope, setReportFreeScope] = useState<'period' | 'all'>('period');
+  const [jlptDrilldownModal, setJlptDrilldownModal] = useState<{
+    jlptKey: string;
+    genderFilter?: '男' | '女' | '未確認';
+    people: Candidate[];
+  } | null>(null);
   const [eigyoWaitingOnlyFilter, setEigyoWaitingOnlyFilter] = useState(false);
   const [jitaiSubFilter, setJitaiSubFilter] = useState<JitaiSubFilter>('all');
   const [naiteiSubFilter, setNaiteiSubFilter] = useState<NaiteiSubFilter>('all');
@@ -21228,16 +21234,31 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                             {jlptChartRows.map((row) => {
                               const jlptDisplay = formatJlptDisplayLabel(row.level);
+                              const openBucketModal = () => {
+                                const matched = periodCandidates.filter(
+                                  (p) => normalizeJlptBucket(p.jlpt) === row.level
+                                );
+                                setJlptDrilldownModal({
+                                  jlptKey: row.level,
+                                  people: matched,
+                                });
+                              };
                               return (
-                                <div
+                                <button
+                                  type="button"
                                   key={row.level}
-                                  title={jlptDisplay.fullLabel}
-                                  className="flex h-full min-w-0 flex-col items-center justify-center rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-center"
+                                  onClick={openBucketModal}
+                                  title={
+                                    uiLang === 'jp'
+                                      ? `${jlptDisplay.fullLabel}（クリックで対象者${row.count}名を表示）`
+                                      : `${jlptDisplay.fullLabel} (Bấm để xem ${row.count} ứng viên)`
+                                  }
+                                  className="flex h-full min-w-0 cursor-pointer flex-col items-center justify-center rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-center transition-colors hover:border-emerald-400 hover:bg-emerald-50/60 focus:outline-none focus:ring-2 focus:ring-emerald-400"
                                 >
                                   <div
                                     className={`max-w-full truncate font-mono text-xs font-bold text-emerald-700 ${
                                       jlptDisplay.isLong
-                                        ? 'cursor-help underline decoration-dotted underline-offset-2'
+                                        ? 'underline decoration-dotted underline-offset-2'
                                         : ''
                                     }`}
                                   >
@@ -21249,7 +21270,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   <div className="font-mono text-[10px] font-semibold text-[#64748B] tabular-nums">
                                     {row.pct}%
                                   </div>
-                                </div>
+                                </button>
                               );
                             })}
                           </div>
@@ -21278,31 +21299,109 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   .filter((r) => r.total > 0)
                                   .map((r) => {
                                     const jlptDisplay = formatJlptDisplayLabel(r.jlpt);
+                                    const openCrossCell = (genderFilter?: '男' | '女' | '未確認') => {
+                                      const matched = periodCandidates.filter((p) => {
+                                        if (normalizeJlptBucket(p.jlpt) !== r.jlpt) return false;
+                                        if (genderFilter && normalizeGenderBucket(p.gender) !== genderFilter) {
+                                          return false;
+                                        }
+                                        return true;
+                                      });
+                                      setJlptDrilldownModal({
+                                        jlptKey: r.jlpt,
+                                        genderFilter,
+                                        people: matched,
+                                      });
+                                    };
                                     return (
                                       <tr key={r.jlpt} className="hover:bg-[#F8FAFC]">
-                                        <td
-                                          title={jlptDisplay.fullLabel}
-                                          className={`max-w-[140px] truncate px-2.5 py-1.5 font-mono font-bold text-[#0F172A] ${
-                                            jlptDisplay.isLong
-                                              ? 'cursor-help underline decoration-dotted underline-offset-2'
-                                              : ''
-                                          }`}
-                                        >
-                                          {jlptDisplay.shortLabel}
+                                        <td className="max-w-[140px] px-2.5 py-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => openCrossCell(undefined)}
+                                            title={
+                                              uiLang === 'jp'
+                                                ? `${jlptDisplay.fullLabel}（クリックで対象者一覧）`
+                                                : `${jlptDisplay.fullLabel} (Bấm để xem danh sách)`
+                                            }
+                                            className={`block max-w-full cursor-pointer truncate text-left font-mono font-bold text-[#0F172A] hover:text-emerald-700 hover:underline ${
+                                              jlptDisplay.isLong
+                                                ? 'underline decoration-dotted underline-offset-2'
+                                                : ''
+                                            }`}
+                                          >
+                                            {jlptDisplay.shortLabel}
+                                          </button>
                                         </td>
                                         <td className="px-2.5 py-1.5 text-right font-mono text-sky-900">
-                                          {r.male}
-                                          {r.inferredMale > 0 ? ` (${r.inferredMale})` : ''}
+                                          {r.male > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => openCrossCell('男')}
+                                              className="cursor-pointer rounded px-1 hover:bg-sky-100 hover:underline"
+                                              title={
+                                                uiLang === 'jp'
+                                                  ? `${jlptDisplay.shortLabel}・男（${r.male}名）を表示`
+                                                  : `Xem ${r.male} ứng viên Nam (${jlptDisplay.shortLabel})`
+                                              }
+                                            >
+                                              {r.male}
+                                              {r.inferredMale > 0 ? ` (${r.inferredMale})` : ''}
+                                            </button>
+                                          ) : (
+                                            <span>0</span>
+                                          )}
                                         </td>
                                         <td className="px-2.5 py-1.5 text-right font-mono text-rose-900">
-                                          {r.female}
-                                          {r.inferredFemale > 0 ? ` (${r.inferredFemale})` : ''}
+                                          {r.female > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => openCrossCell('女')}
+                                              className="cursor-pointer rounded px-1 hover:bg-rose-100 hover:underline"
+                                              title={
+                                                uiLang === 'jp'
+                                                  ? `${jlptDisplay.shortLabel}・女（${r.female}名）を表示`
+                                                  : `Xem ${r.female} ứng viên Nữ (${jlptDisplay.shortLabel})`
+                                              }
+                                            >
+                                              {r.female}
+                                              {r.inferredFemale > 0 ? ` (${r.inferredFemale})` : ''}
+                                            </button>
+                                          ) : (
+                                            <span>0</span>
+                                          )}
                                         </td>
                                         <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-amber-700">
-                                          {r.unconfirmed}
+                                          {r.unconfirmed > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => openCrossCell('未確認')}
+                                              className="cursor-pointer rounded px-1 hover:bg-amber-100 hover:underline"
+                                              title={
+                                                uiLang === 'jp'
+                                                  ? `${jlptDisplay.shortLabel}・未確認（${r.unconfirmed}名）を表示`
+                                                  : `Xem ${r.unconfirmed} ứng viên chưa rõ giới tính (${jlptDisplay.shortLabel})`
+                                              }
+                                            >
+                                              {r.unconfirmed}
+                                            </button>
+                                          ) : (
+                                            <span>0</span>
+                                          )}
                                         </td>
                                         <td className="px-2.5 py-1.5 text-right font-mono font-bold text-[#0F172A]">
-                                          {r.total}
+                                          <button
+                                            type="button"
+                                            onClick={() => openCrossCell(undefined)}
+                                            className="cursor-pointer rounded px-1 hover:bg-emerald-100 hover:text-emerald-800 hover:underline"
+                                            title={
+                                              uiLang === 'jp'
+                                                ? `${jlptDisplay.fullLabel}（計${r.total}名）を表示`
+                                                : `Xem ${r.total} ứng viên (${jlptDisplay.shortLabel})`
+                                            }
+                                          >
+                                            {r.total}
+                                          </button>
                                         </td>
                                       </tr>
                                     );
@@ -21347,10 +21446,22 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                 <ul className="mt-1.5 space-y-1 pl-3 list-disc">
                                   {longItems.map(({ row, display }) => (
                                     <li key={row.jlpt} className="break-words">
-                                      <span className="font-mono font-bold text-emerald-800">
-                                        {display.shortLabel}
-                                      </span>
-                                      <span className="mx-1 text-slate-400">({row.total}名):</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const matched = periodCandidates.filter(
+                                            (p) => normalizeJlptBucket(p.jlpt) === row.jlpt
+                                          );
+                                          setJlptDrilldownModal({
+                                            jlptKey: row.jlpt,
+                                            people: matched,
+                                          });
+                                        }}
+                                        className="cursor-pointer font-mono font-bold text-emerald-800 hover:underline"
+                                      >
+                                        {display.shortLabel} ({row.total}名)
+                                      </button>
+                                      <span className="mx-1 text-slate-400">:</span>
                                       <span className="text-[#0F172A]">{display.fullLabel}</span>
                                     </li>
                                   ))}
@@ -27174,6 +27285,159 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           </div>
         </div>
       )}
+
+      {/* MODAL: JLPT DISTRIBUTION DRILLDOWN */}
+      {jlptDrilldownModal && (() => {
+        const display = formatJlptDisplayLabel(jlptDrilldownModal.jlptKey);
+        return (
+          <div
+            className="fixed inset-0 z-[9998] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4"
+            onClick={() => setJlptDrilldownModal(null)}
+          >
+            <div
+              data-testid="jlpt-drilldown-modal"
+              className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-[#0F172A] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-[#0F172A]">
+                    {uiLang === 'jp' ? '日本語レベル別 対象者一覧' : 'Danh sách ứng viên theo JLPT'}：
+                    <span className="ml-1 font-mono text-emerald-700">{display.shortLabel}</span>
+                  </h3>
+                  {jlptDrilldownModal.genderFilter && (
+                    <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                      {jlptDrilldownModal.genderFilter}
+                    </span>
+                  )}
+                  <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                    {jlptDrilldownModal.people.length}
+                    {uiLang === 'jp' ? '名' : ' người'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setJlptDrilldownModal(null)}
+                  className="shrink-0 rounded-lg bg-slate-100 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  {t.close}
+                </button>
+              </div>
+
+              {display.isLong && (
+                <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-[#0F172A]">
+                  <span className="mr-1.5 font-bold text-amber-900">
+                    {uiLang === 'jp' ? '省略表示項目の詳細（原文）:' : 'Nội dung gốc đầy đủ:'}
+                  </span>
+                  <span className="break-words">{display.fullLabel}</span>
+                </div>
+              )}
+
+              {jlptDrilldownModal.people.length === 0 ? (
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-6 text-center text-slate-500">
+                  {uiLang === 'jp'
+                    ? '該当する候補者はいません。'
+                    : 'Không có ứng viên nào trong nhóm này.'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-[#E2E8F0]">
+                  <table className="w-full border-collapse text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
+                        <th className="px-2.5 py-2 font-bold">{uiLang === 'jp' ? '氏名' : 'Họ tên'}</th>
+                        <th className="px-2 py-2 font-bold">ID</th>
+                        <th className="px-2 py-2 font-bold">{uiLang === 'jp' ? '性別' : 'Giới tính'}</th>
+                        <th className="px-2 py-2 font-bold">{uiLang === 'jp' ? '国籍' : 'Quốc tịch'}</th>
+                        <th className="px-2 py-2 font-bold">{uiLang === 'jp' ? '希望エリア' : 'Khu vực'}</th>
+                        <th className="px-2 py-2 font-bold">{uiLang === 'jp' ? '進捗' : 'Trạng thái'}</th>
+                        <th className="px-2 py-2 font-bold">{uiLang === 'jp' ? '日本語（原文）' : 'JLPT (gốc)'}</th>
+                        <th className="px-2 py-2 text-right font-bold">{uiLang === 'jp' ? '操作' : 'Thao tác'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2E8F0]">
+                      {jlptDrilldownModal.people.map((cand) => {
+                        const gBucket = normalizeGenderBucket(cand.gender);
+                        const isSchool = Boolean(cand._isSchool || cand.channel === 'school');
+                        return (
+                          <tr key={cand.id} className="hover:bg-[#F8FAFC]">
+                            <td className="px-2.5 py-2 font-bold text-[#0F172A]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setJlptDrilldownModal(null);
+                                  setDrawerCandidateId(cand.id);
+                                }}
+                                className="cursor-pointer text-left hover:text-emerald-700 hover:underline"
+                              >
+                                {getCandidateDisplayName(cand, uiLang)}
+                              </button>
+                            </td>
+                            <td className="px-2 py-2 font-mono text-[10px] text-slate-500">
+                              {cand.kintoneId || '—'}
+                            </td>
+                            <td className="px-2 py-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                  gBucket === '男'
+                                    ? 'border-sky-200 bg-sky-50 text-sky-800'
+                                    : gBucket === '女'
+                                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                    : 'border-slate-200 bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {gBucket}
+                                {cand.genderInferred && gBucket !== '未確認' && (
+                                  <span className="rounded bg-amber-100 px-1 text-[9px] text-amber-900">
+                                    推定
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+                            <td className="px-2 py-2">{cand.nationality || '—'}</td>
+                            <td className="px-2 py-2">{cand.desiredArea || '—'}</td>
+                            <td className="px-2 py-2">{cand.progressStatus || '新規相談'}</td>
+                            <td className="max-w-[220px] break-words px-2 py-2 text-[10px] text-slate-700">
+                              {cand.jlpt || '要確認'}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setJlptDrilldownModal(null);
+                                    setDrawerCandidateId(cand.id);
+                                  }}
+                                  className="cursor-pointer rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+                                >
+                                  {uiLang === 'jp' ? '詳細' : 'Chi tiết'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setJlptDrilldownModal(null);
+                                    setEditingPerson({
+                                      isNew: false,
+                                      isSchool,
+                                      data: { ...cand },
+                                    });
+                                  }}
+                                  className="cursor-pointer rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  {uiLang === 'jp' ? '編集' : 'Sửa'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL 4: SMART REPLY MESSAGE GENERATOR */}
       {replyModal && (
