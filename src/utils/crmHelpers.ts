@@ -13472,9 +13472,18 @@ export const buildSmartReplyMessages = (
   mendanBookingUrl: string = SHARED_MENDAN_BOOKING_URL
 ): { vi: string; jp: string; en: string; mm: string } => {
   const bookingUrl = String(mendanBookingUrl || SHARED_MENDAN_BOOKING_URL).trim() || SHARED_MENDAN_BOOKING_URL;
-  const validFb = !isInvalidDisplayName(person.fbName) ? String(person.fbName || '').trim() : '';
-  const validLegal = !isInvalidDisplayName(person.name) ? String(person.name || '').trim() : '';
-  const rawName = validFb || validLegal;
+  const isIdLikeLabel = (raw?: string | null): boolean => {
+    const s = String(raw || '').trim();
+    if (!s) return true;
+    if (isInvalidDisplayName(s)) return true;
+    const kId = String(person.kintoneId || '').trim();
+    if (kId && s.toLowerCase() === kId.toLowerCase()) return true;
+    if (/^(?:ENT|KNT|ID|NO|CAND|USR)[-_#]?\s*\d{3,}$/i.test(s)) return true;
+    return false;
+  };
+  const validLegal = !isIdLikeLabel(person.name) ? String(person.name || '').trim() : '';
+  const validFb = !isIdLikeLabel(person.fbName) ? String(person.fbName || '').trim() : '';
+  const rawName = validLegal || validFb;
   const nameVi = rawName || 'bạn';
   const nameJp = rawName ? `${rawName}さん` : 'ご担当者様';
   const nameEn = rawName || 'there';
@@ -13672,19 +13681,59 @@ export const buildSmartReplyMessages = (
   }
 
   if (scenario === 'remind_interview') {
+    const rawEffectiveComp = String(getEffectiveProposedCompany(person) || '').trim();
+    const isNonCompanyPlaceholder =
+      !rawEffectiveComp ||
+      /^(?:フリー人材|未定|要確認|なし|無|なし（.*）|—|-|--)$/i.test(rawEffectiveComp) ||
+      rawEffectiveComp.includes('フリー人材');
+    const confirmedCompany = isNonCompanyPlaceholder ? '' : rawEffectiveComp;
+    const rawInterviewDate = String(person.interviewDate || '').trim();
+    const interviewStageStatuses = new Set(['面接調整中', '1次面接予定', '2次面接予定']);
+    const isEnterpriseInterview =
+      Boolean(rawInterviewDate) ||
+      (Boolean(confirmedCompany) &&
+        interviewStageStatuses.has(String(person.progressStatus || '').trim()));
+
+    if (isEnterpriseInterview) {
+      const ivDateRaw = rawInterviewDate || mendanInfo.dateLabel || person.mendanDate || '';
+      const ivDateVi = ivDateRaw || 'sắp tới';
+      const ivDateJp = ivDateRaw || '近日中';
+      const ivDateEn = ivDateRaw || 'soon';
+      const ivDateMm = ivDateRaw || 'မကြာမီ';
+      const ivCompVi = confirmedCompany || 'quý công ty';
+      const ivCompJp = confirmedCompany || '応募先企業様';
+      const ivCompEn = confirmedCompany || 'the company';
+      const ivCompMm = confirmedCompany || 'ကုမ္ပဏီ';
+
+      if (isPtPartnerRoute) {
+        return {
+          vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch phỏng vấn doanh nghiệp sắp tới của bạn ${ptCandVi} nhé:\n・Thời gian: ${ivDateVi}\n・Công ty phỏng vấn: ${ivCompVi}\n・Link đặt / đổi lịch (nếu cần): ${bookingUrl}\n\nNhờ ${ptVi} nhắn bạn ấy chuẩn bị mạng ổn định, trang phục gọn gàng và vào trước 5–10 phút giúp mình nha!`,
+          jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の企業面接のリマインド連絡です。\n・日時：${ivDateJp}\n・面接企業：${ivCompJp}\n・日程調整URL：${bookingUrl}\n\n恐れ入りますが、ご本人様へ開始5〜10分前のご準備をお声がけいただけますでしょうか。`,
+          en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming company interview:\n・Date/Time: ${ivDateEn}\n・Company: ${ivCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease remind the candidate to join 5–10 minutes early.`,
+          mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ၏ လာမည့် ကုမ္ပဏီအင်တာဗျူးအတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${ivDateMm}\n・ကုမ္ပဏီ: ${ivCompMm}\n・Link: ${bookingUrl}\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်ပြင်ဆင်ထားရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
+        };
+      }
+      return {
+        vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch phỏng vấn doanh nghiệp sắp tới:\n・Thời gian: ${ivDateVi}\n・Công ty phỏng vấn: ${ivCompVi}\n・Link đặt / đổi lịch (nếu cần): ${bookingUrl}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn thì nhắn mình ngay nha!`,
+        jp: `${nameJp}、こんにちは！企業面接のリマインド連絡です。\n・日時：${ivDateJp}\n・面接企業：${ivCompJp}\n・日程調整URL：${bookingUrl}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習や日程変更のご希望があればいつでもご連絡ください！`,
+        en: `Hello ${nameEn}! This is a friendly reminder for your upcoming company interview:\n・Date/Time: ${ivDateEn}\n・Company: ${ivCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep!`,
+        mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် ကုမ္ပဏီအင်တာဗျူးအတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${ivDateMm}\n・ကုမ္ပဏီ: ${ivCompMm}\n・ရက်ချိန်းယူရန် / ပြောင်းလဲရန် Link: ${bookingUrl}\n\nအချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်၍ အင်တာနက်လိုင်းနှင့် ဝတ်စားဆင်ယင်မှုကို ပြင်ဆင်ထားပေးပါနော်။ အင်တာဗျူးအတွက် ကြိုတင်လေ့ကျင့်လိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
+      };
+    }
+
     if (isPtPartnerRoute) {
       return {
-        vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch Mendan / Phỏng vấn sắp tới của bạn ${ptCandVi} nhé:\n・Thời gian: ${dateTextVi}\n・Công ty / Nội dung: ${proposedCompVi}\n・Link đặt / đổi lịch Mendan: ${bookingUrl}\n\nNhờ ${ptVi} nhắn bạn ấy chuẩn bị mạng ổn định, trang phục gọn gàng và vào trước 5–10 phút giúp mình nha!`,
-        jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の面談・面接のリマインド連絡です。\n・日時：${dateTextJp}\n・対象企業／内容：${proposedCompJp}\n・面談予約・日程調整URL：${bookingUrl}\n\n恐れ入りますが、ご本人様へ開始5〜10分前のご準備をお声がけいただけますでしょうか。`,
-        en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming Mendan / Interview:\n・Date/Time: ${dateTextEn}\n・Company / Details: ${proposedCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease remind the candidate to join 5–10 minutes early.`,
-        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ၏ လာမည့် Mendan / အင်တာဗျူးအတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・ကုမ္ပဏီ / အကြောင်းအရာ: ${proposedCompMm}\n・Link: ${bookingUrl}\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်ပြင်ဆင်ထားရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
+        vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch tư vấn / trao đổi sắp tới của bạn ${ptCandVi} với bên mình nhé:\n・Thời gian: ${dateTextVi}\n・Nội dung: Buổi tư vấn / trao đổi nguyện vọng và định hướng đơn phù hợp\n・Link đặt / đổi lịch: ${bookingUrl}\n\nNhờ ${ptVi} nhắn bạn ấy kiểm tra mạng ổn định và vào trước giờ hẹn khoảng 5 phút giúp mình nha!`,
+        jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}との面談・相談のリマインド連絡です。\n・日時：${dateTextJp}\n・内容：面談・相談（ご希望条件や求人のご案内）\n・面談予約・日程調整URL：${bookingUrl}\n\n恐れ入りますが、ご本人様へ開始5分前を目安にご準備をお声がけいただけますでしょうか。`,
+        en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming consultation / briefing session with us:\n・Date/Time: ${dateTextEn}\n・Details: Consultation on job preferences and matching openings\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease remind the candidate to join about 5 minutes early.`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} နှင့် လာမည့် ဆွေးနွေးတိုင်ပင်မှု (Mendan) အတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・အကြောင်းအရာ: ဆွေးနွေးတိုင်ပင်မှု (လိုအပ်ချက်နှင့် အလုပ်ရွေးချယ်မှု)\n・Link: ${bookingUrl}\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅ မိနစ်ခန့် ကြိုတင်ဝင်ရောက်ရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
       };
     }
     return {
-      vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn Mendan / Phỏng vấn sắp tới:\n・Thời gian: ${dateTextVi}\n・Nội dung / Công ty: ${proposedCompVi}\n・Link đặt / đổi lịch Mendan (nếu cần): ${bookingUrl}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn thì nhắn mình ngay nha!`,
-      jp: `${nameJp}、こんにちは！面談・面接のリマインド連絡です。\n・日時：${dateTextJp}\n・対象企業／内容：${proposedCompJp}\n・面談予約・日程調整URL：${bookingUrl}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習や日程変更のご希望があればいつでもご連絡ください！`,
-      en: `Hello ${nameEn}! This is a friendly reminder for your upcoming Mendan / Interview:\n・Date/Time: ${dateTextEn}\n・Company / Details: ${proposedCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep!`,
-      mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် Mendan / အင်တာဗျူးအတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・ကုမ္ပဏီ / အကြောင်းအရာ: ${proposedCompMm}\n・ရက်ချိန်းယူရန် / ပြောင်းလဲရန် Link: ${bookingUrl}\n\nအချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်၍ အင်တာနက်လိုင်းနှင့် ဝတ်စားဆင်ယင်မှုကို ပြင်ဆင်ထားပေးပါနော်။ အင်တာဗျူးအတွက် ကြိုတင်လေ့ကျင့်လိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
+      vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn tư vấn / trao đổi sắp tới cùng bên mình:\n・Thời gian: ${dateTextVi}\n・Nội dung: Buổi tư vấn / trao đổi nguyện vọng và tìm đơn phù hợp\n・Link đặt / đổi lịch (nếu cần): ${bookingUrl}\n\nBạn nhớ kiểm tra đường truyền mạng và vào trước giờ hẹn khoảng 5 phút nhé. Nếu cần đổi giờ hoặc muốn gửi thêm yêu cầu trước buổi trao đổi thì nhắn mình ngay nha!`,
+      jp: `${nameJp}、こんにちは！面談・相談のリマインド連絡です。\n・日時：${dateTextJp}\n・内容：面談・相談（ご希望条件や求人のご案内）\n・面談予約・日程調整URL：${bookingUrl}\n\n当日は開始5分前を目安にご準備をお願いいたします。日程変更や事前に確認したい点があればいつでもご連絡ください！`,
+      en: `Hello ${nameEn}! This is a friendly reminder for your upcoming consultation / briefing with us:\n・Date/Time: ${dateTextEn}\n・Details: Consultation on your job preferences and suitable openings\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease join about 5 minutes early with a stable connection. Let me know if you need to reschedule or share any questions in advance!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် ဆွေးနွေးတိုင်ပင်မှု (Mendan) အတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・အကြောင်းအရာ: ဆွေးနွေးတိုင်ပင်မှု (အလုပ်လိုအပ်ချက်နှင့် သင့်တော်သောအလုပ်များ)\n・ရက်ချိန်းယူရန် / ပြောင်းလဲရန် Link: ${bookingUrl}\n\nအချိန်မတိုင်မီ ၅ မိနစ်ခန့် ကြိုတင်၍ အင်တာနက်လိုင်းကို စစ်ဆေးထားပေးပါနော်။ ရက်ချိန်းပြောင်းလိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
     };
   }
 

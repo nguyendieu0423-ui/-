@@ -415,6 +415,7 @@ import {
 import {
   applyAutoGenderInferenceToList,
   buildGenderJlptCrossTab,
+  formatJlptDisplayLabel,
   isGenderStrictlyBlankOrUnset,
   normalizeGenderBucket,
 } from './utils/genderInferenceHelpers';
@@ -21225,22 +21226,32 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             </button>
                           </div>
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                            {jlptChartRows.map((row) => (
-                              <div
-                                key={row.level}
-                                className="rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-center"
-                              >
-                                <div className="font-mono text-xs font-bold text-emerald-700">
-                                  {row.level}
+                            {jlptChartRows.map((row) => {
+                              const jlptDisplay = formatJlptDisplayLabel(row.level);
+                              return (
+                                <div
+                                  key={row.level}
+                                  title={jlptDisplay.fullLabel}
+                                  className="flex h-full min-w-0 flex-col items-center justify-center rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-center"
+                                >
+                                  <div
+                                    className={`max-w-full truncate font-mono text-xs font-bold text-emerald-700 ${
+                                      jlptDisplay.isLong
+                                        ? 'cursor-help underline decoration-dotted underline-offset-2'
+                                        : ''
+                                    }`}
+                                  >
+                                    {jlptDisplay.shortLabel}
+                                  </div>
+                                  <div className="mt-0.5 font-mono text-lg font-bold text-[#0F172A] tabular-nums">
+                                    {row.count}
+                                  </div>
+                                  <div className="font-mono text-[10px] font-semibold text-[#64748B] tabular-nums">
+                                    {row.pct}%
+                                  </div>
                                 </div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[#0F172A] tabular-nums">
-                                  {row.count}
-                                </div>
-                                <div className="font-mono text-[10px] font-semibold text-[#64748B] tabular-nums">
-                                  {row.pct}%
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
 
                           <div className="mt-3 overflow-x-auto rounded border border-[#E2E8F0]">
@@ -21265,27 +21276,37 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               <tbody className="divide-y divide-[#E2E8F0]">
                                 {genderJlptCrossTab.rows
                                   .filter((r) => r.total > 0)
-                                  .map((r) => (
-                                    <tr key={r.jlpt} className="hover:bg-[#F8FAFC]">
-                                      <td className="px-2.5 py-1.5 font-mono font-bold text-[#0F172A]">
-                                        {r.jlpt}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 text-right font-mono text-sky-900">
-                                        {r.male}
-                                        {r.inferredMale > 0 ? ` (${r.inferredMale})` : ''}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 text-right font-mono text-rose-900">
-                                        {r.female}
-                                        {r.inferredFemale > 0 ? ` (${r.inferredFemale})` : ''}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-amber-700">
-                                        {r.unconfirmed}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 text-right font-mono font-bold text-[#0F172A]">
-                                        {r.total}
-                                      </td>
-                                    </tr>
-                                  ))}
+                                  .map((r) => {
+                                    const jlptDisplay = formatJlptDisplayLabel(r.jlpt);
+                                    return (
+                                      <tr key={r.jlpt} className="hover:bg-[#F8FAFC]">
+                                        <td
+                                          title={jlptDisplay.fullLabel}
+                                          className={`max-w-[140px] truncate px-2.5 py-1.5 font-mono font-bold text-[#0F172A] ${
+                                            jlptDisplay.isLong
+                                              ? 'cursor-help underline decoration-dotted underline-offset-2'
+                                              : ''
+                                          }`}
+                                        >
+                                          {jlptDisplay.shortLabel}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 text-right font-mono text-sky-900">
+                                          {r.male}
+                                          {r.inferredMale > 0 ? ` (${r.inferredMale})` : ''}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 text-right font-mono text-rose-900">
+                                          {r.female}
+                                          {r.inferredFemale > 0 ? ` (${r.inferredFemale})` : ''}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-amber-700">
+                                          {r.unconfirmed}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 text-right font-mono font-bold text-[#0F172A]">
+                                          {r.total}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
                                 <tr className="border-t-2 border-emerald-300 bg-emerald-50/70 font-bold">
                                   <td className="px-2.5 py-1.5 text-emerald-950">合計</td>
                                   <td className="px-2.5 py-1.5 text-right font-mono text-sky-950">
@@ -21310,6 +21331,33 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               </tbody>
                             </table>
                           </div>
+                          {(() => {
+                            const longItems = genderJlptCrossTab.rows
+                              .filter((r) => r.total > 0)
+                              .map((r) => ({ row: r, display: formatJlptDisplayLabel(r.jlpt) }))
+                              .filter((item) => item.display.isLong);
+                            if (longItems.length === 0) return null;
+                            return (
+                              <details className="mt-2 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] text-[#475569]">
+                                <summary className="cursor-pointer font-semibold text-[#334155]">
+                                  {uiLang === 'jp'
+                                    ? `※ 省略表示項目の詳細（原文・Excel出力では全文保持：${longItems.length}件）`
+                                    : `※ Chi tiết nhãn rút gọn (giữ nguyên văn & trong Excel: ${longItems.length} mục)`}
+                                </summary>
+                                <ul className="mt-1.5 space-y-1 pl-3 list-disc">
+                                  {longItems.map(({ row, display }) => (
+                                    <li key={row.jlpt} className="break-words">
+                                      <span className="font-mono font-bold text-emerald-800">
+                                        {display.shortLabel}
+                                      </span>
+                                      <span className="mx-1 text-slate-400">({row.total}名):</span>
+                                      <span className="text-[#0F172A]">{display.fullLabel}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -23255,8 +23303,15 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                             {row.kintoneId}
                                           </td>
                                           <td className="px-2 py-1.5">{row.nationality}</td>
-                                          <td className="px-2 py-1.5 font-mono font-semibold">
-                                            {row.jlpt}
+                                          <td
+                                            title={formatJlptDisplayLabel(row.jlpt).fullLabel}
+                                            className={`max-w-[120px] truncate px-2 py-1.5 font-mono font-semibold ${
+                                              formatJlptDisplayLabel(row.jlpt).isLong
+                                                ? 'cursor-help underline decoration-dotted underline-offset-2'
+                                                : ''
+                                            }`}
+                                          >
+                                            {formatJlptDisplayLabel(row.jlpt).shortLabel}
                                           </td>
                                           <td className="px-2 py-1.5">
                                             <div>{row.desiredArea}</div>

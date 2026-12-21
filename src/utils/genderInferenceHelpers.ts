@@ -571,6 +571,35 @@ export function normalizeJlptBucket(raw?: unknown): string {
   return s;
 }
 
+export interface JlptDisplayLabel {
+  shortLabel: string;
+  fullLabel: string;
+  isLong: boolean;
+}
+
+export function formatJlptDisplayLabel(raw?: unknown): JlptDisplayLabel {
+  const fullLabel = normalizeJlptBucket(raw);
+  if (/上級|advanc(?:e|ed)\s*level/i.test(fullLabel)) {
+    return {
+      shortLabel: '上級・その他',
+      fullLabel,
+      isLong: fullLabel !== '上級・その他',
+    };
+  }
+  if (fullLabel.length > 14) {
+    return {
+      shortLabel: `${fullLabel.slice(0, 10)}…`,
+      fullLabel,
+      isLong: true,
+    };
+  }
+  return {
+    shortLabel: fullLabel,
+    fullLabel,
+    isLong: false,
+  };
+}
+
 export interface GenderJlptCrossTabRow {
   jlpt: string;
   male: number;

@@ -71,7 +71,7 @@ export async function buildCandidatesWithGenderJlptWorkbookBuffer({
   });
 
   wsSummary.columns = [
-    { key: 'jlpt', width: 20 },
+    { key: 'jlpt', width: 30 },
     { key: 'male', width: 13 },
     { key: 'inferredMale', width: 14 },
     { key: 'female', width: 13 },
@@ -130,7 +130,8 @@ export async function buildCandidatesWithGenderJlptWorkbookBuffer({
   crossTab.rows.forEach((row, idx) => {
     const rIdx = 5 + idx;
     const wsRow = wsSummary.getRow(rIdx);
-    wsRow.height = 21;
+    const labelLen = String(row.jlpt || '').length;
+    wsRow.height = labelLen > 18 ? Math.min(72, Math.max(24, Math.ceil(labelLen / 18) * 16)) : 21;
     const pct =
       crossTab.totals.total > 0
         ? Math.round((row.total / crossTab.totals.total) * 1000) / 10
@@ -171,6 +172,7 @@ export async function buildCandidatesWithGenderJlptWorkbookBuffer({
         vertical: 'middle',
         horizontal: cIdx === 0 ? 'left' : 'right',
         indent: cIdx === 0 ? 1 : 0,
+        wrapText: cIdx === 0,
       };
       if (cIdx === 7) {
         cell.numFmt = '0.0"%"';
