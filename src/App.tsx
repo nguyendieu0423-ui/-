@@ -161,6 +161,7 @@ import {
   detectIndustryFromText,
   detectKyujinShiftType,
   detectSectorFromIndustryOrText,
+  formatSectorDisplayLabel,
   doesAreaMatchFilter,
   evaluateCandidateKyujinMatches,
   exportRirekishoToExcelFile,
@@ -982,7 +983,11 @@ export default function App() {
     [customDropdownOptions.targetVisas]
   );
   const effectiveSectors = useMemo(
-    () => mergeDefaultAndCustomOptions(SECTORS, customDropdownOptions.sectors),
+    () =>
+      mergeDefaultAndCustomOptions(
+        SECTORS,
+        (customDropdownOptions.sectors || []).map((sec) => formatSectorDisplayLabel(sec))
+      ),
     [customDropdownOptions.sectors]
   );
   const effectiveIndustries = useMemo(
@@ -8455,8 +8460,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
           if (kyujinBonusOnly && sl.bonus !== '賞与あり') return false;
 
           const slotInd = sl.industry || comp.industry || '';
-          const slotSector =
-            sl.sector || comp.sector || detectSectorFromIndustryOrText(slotInd, sl.jobDescription || '');
+          const slotSector = formatSectorDisplayLabel(
+            sl.sector || comp.sector || detectSectorFromIndustryOrText(slotInd, sl.jobDescription || '')
+          );
           const slotEmp =
             sl.employmentType ||
             comp.employmentType ||
@@ -8465,7 +8471,12 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
 
           if (kyujinMissingSalaryOnly && !isKyujinSalaryMissing(sl, isSlotBaito)) return false;
 
-          if (kyujinSectorFilter !== 'all' && slotSector !== kyujinSectorFilter) return false;
+          if (
+            kyujinSectorFilter !== 'all' &&
+            slotSector !== formatSectorDisplayLabel(kyujinSectorFilter)
+          ) {
+            return false;
+          }
           if (kyujinIndustryFilter !== 'all' && slotInd !== kyujinIndustryFilter) return false;
           if (
             kyujinEmploymentTypeFilter !== 'all' &&
@@ -12233,7 +12244,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
         `${sourceName} ${str('industry')}`
       );
       const sector =
-        str('sector') ||
+        formatSectorDisplayLabel(str('sector')) ||
         detectSectorFromIndustryOrText(industry, `${str('industry')} ${cleanDesc}`);
 
       const sanitizedHourlyInput = /時給換算|時給目安|参考時給/.test(str('hourlyWage'))
@@ -18402,7 +18413,9 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                               {comp.companyName}
                             </span>
                             <span className="rounded bg-slate-100 border border-[#E2E8F0] px-2 py-0.5 font-mono text-[10px] font-medium text-[#475569]">
-                              {comp.sector || detectSectorFromIndustryOrText(comp.industry)}
+                              {formatSectorDisplayLabel(
+                                comp.sector || detectSectorFromIndustryOrText(comp.industry)
+                              )}
                             </span>
                             <span className="font-mono text-xs font-semibold text-emerald-700">
                               {comp.industry}

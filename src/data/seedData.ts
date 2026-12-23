@@ -28,7 +28,7 @@ export const STORAGE_KEYS = {
 
 export const SECTORS = [
   'Kaigo / Điều dưỡng',
-  'Thực phẩm & Dịch vụ ăn uống',
+  'Nhà hàng',
   'Sản xuất & Nhà máy',
   'Xây dựng & Cơ khí',
   'Khách sạn & Du lịch',
@@ -447,14 +447,14 @@ export const INITIAL_KYUJINS: KyujinCompany[] = [
   {
     id: 'kj_init_3',
     companyName: '株式会社グレートイースタン',
-    sector: 'Thực phẩm & Dịch vụ ăn uống',
+    sector: 'Nhà hàng',
     industry: '外食業',
     employmentType: 'Tokutei Ginou (特定技能)',
     recruitmentStatus: '募集中',
     areaBreakdown: [
       {
         slotId: 'slot_ge_1',
-        sector: 'Thực phẩm & Dịch vụ ăn uống',
+        sector: 'Nhà hàng',
         industry: '外食業',
         employmentType: 'Tokutei Ginou (特定技能)',
         jobCode: '160',
@@ -486,7 +486,7 @@ export const INITIAL_KYUJINS: KyujinCompany[] = [
     areaBreakdown: [
       {
         slotId: 'slot_baito_1',
-        sector: 'Thực phẩm & Dịch vụ ăn uống',
+        sector: 'Nhà hàng',
         industry: '外食業',
         employmentType: 'Baito / Làm thêm (アルバイト・パート)',
         jobCode: 'BAITO-SHINJUKU',

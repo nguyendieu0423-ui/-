@@ -4833,7 +4833,7 @@ const formatKyujinSectorForJp = (sector = '', industry = ''): string => {
   const ind = String(industry || '').trim();
   if (/kaigo|điều dưỡng|介護/i.test(`${s} ${ind}`)) return '介護・福祉';
   if (/vận tải|logistics|運送|物流/i.test(`${s} ${ind}`)) return '運送・物流';
-  if (/thực phẩm|ăn uống|外食|飲食/i.test(`${s} ${ind}`)) return '飲食・食品製造';
+  if (/thực phẩm|ăn uống|nhà hàng|外食|飲食/i.test(`${s} ${ind}`)) return '飲食・食品製造';
   if (/sản xuất|nhà máy|製造/i.test(`${s} ${ind}`)) return '製造・工場';
   if (/xây dựng|cơ khí|建設|整備/i.test(`${s} ${ind}`)) return '建設・機械整備';
   if (/khách sạn|du lịch|宿泊/i.test(`${s} ${ind}`)) return '宿泊・観光';
@@ -6133,13 +6133,22 @@ export const buildCandidateAnonJobInviteMessage = (
 // ============================================================================
 // EXCEL / PDF / DOCX / SECTOR / INDUSTRY EXTRACTION ENGINE
 // ============================================================================
+const LEGACY_RESTAURANT_SECTOR_RE = /^thực\s*phẩm\s*(?:&|và)\s*dịch\s*vụ\s*ăn\s*uống$/i;
+
+export const formatSectorDisplayLabel = (raw = ''): string => {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (LEGACY_RESTAURANT_SECTOR_RE.test(trimmed)) return 'Nhà hàng';
+  return trimmed;
+};
+
 export const detectSectorFromIndustryOrText = (industry = '', text = ''): string => {
   const combined = `${industry} ${text}`;
   if (/介護|デイサービス|グループホーム|特養|老健|訪問介護|điều dưỡng|kaigo/i.test(combined)) {
     return 'Kaigo / Điều dưỡng';
   }
   if (/外食|飲食料品製造|レストラン|居酒屋|キッチン|弁当|食品|thực phẩm|nhà hàng|bếp/i.test(combined)) {
-    return 'Thực phẩm & Dịch vụ ăn uống';
+    return 'Nhà hàng';
   }
   if (/宿泊|ホテル|旅館|khách sạn|du lịch|lễ tân/i.test(combined)) {
     return 'Khách sạn & Du lịch';

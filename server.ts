@@ -304,7 +304,7 @@ const KYUJIN_EXTRACTION_PROMPT = `あなたは日本の人材紹介会社（特�
   + shiftType: その施設固有の shiftTime に基づき判定すること（22:00以降の深夜勤務がなければ「シフト制（夜勤なし）」または「日勤のみ」）。
 3. sector (Lĩnh vực lớn): 以下の8分類から最も適切なものを1つ選択:
    - "Kaigo / Điều dưỡng"
-   - "Thực phẩm & Dịch vụ ăn uống"
+   - "Nhà hàng"
    - "Sản xuất & Nhà máy"
    - "Xây dựng & Cơ khí"
    - "Khách sạn & Du lịch"
