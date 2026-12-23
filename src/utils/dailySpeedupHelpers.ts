@@ -1817,8 +1817,14 @@ export function buildFreeJinzaiReproposalTag(
       .replace(ANY_STREAM_TAG_STRIP_RX, '')
       .replace(FREE_JINZAI_MESSAGE_COMPANY, '')
       .trim() || '別求人検討';
-  const fallbackReason = source === '旧求人再開確認' ? '旧求人再開確認' : '別案件案内';
-  const cleanReason = String(reason || '').trim() || fallbackReason;
+  if (source === '旧求人再開確認') {
+    const rawReason = String(reason || '').trim();
+    if (!rawReason || rawReason === '旧求人再開確認') {
+      return `[旧求人再開確認: ${cleanCompany}]`;
+    }
+    return `[旧求人再開確認: ${cleanCompany}/${rawReason}]`;
+  }
+  const cleanReason = String(reason || '').trim() || '別案件案内';
   return `[${source}: ${cleanCompany}/${cleanReason}]`;
 }
 

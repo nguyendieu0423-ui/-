@@ -1622,15 +1622,41 @@ export default function App() {
         const cleanQual = draft.qualifications.trim();
         const cleanStart = draft.desiredJoinDate.trim();
 
+        const isOldJobReopen =
+          resolvedStream === 'reproposal' && draft.reproposalSource === '旧求人再開確認';
         const nextHistory =
           registerProposed && targetCompany
-            ? upsertProposalHistoryList(p.proposalHistory, {
-                companyName: targetCompany,
-                industry: cleanIndustry && cleanIndustry !== '未設定' ? cleanIndustry : p.desiredIndustry || '',
-                area: p.desiredArea || '',
-                actionType: 'proposed',
-                date: todayIso,
-              })
+            ? isOldJobReopen
+              ? (() => {
+                  const existingHist = Array.isArray(p.proposalHistory) ? p.proposalHistory : [];
+                  const newEntry = {
+                    companyName: targetCompany,
+                    industry:
+                      cleanIndustry && cleanIndustry !== '未設定'
+                        ? cleanIndustry
+                        : p.desiredIndustry || '',
+                    area: p.desiredArea || '',
+                    actionType: 'proposed' as const,
+                    date: todayIso,
+                  };
+                  const hasExactSameDay = existingHist.some(
+                    (h) =>
+                      h.companyName === newEntry.companyName &&
+                      (h.actionType || 'sent') === newEntry.actionType &&
+                      h.date === newEntry.date
+                  );
+                  return hasExactSameDay ? existingHist : [...existingHist, newEntry];
+                })()
+              : upsertProposalHistoryList(p.proposalHistory, {
+                  companyName: targetCompany,
+                  industry:
+                    cleanIndustry && cleanIndustry !== '未設定'
+                      ? cleanIndustry
+                      : p.desiredIndustry || '',
+                  area: p.desiredArea || '',
+                  actionType: 'proposed',
+                  date: todayIso,
+                })
             : p.proposalHistory;
 
         const baseMemo = registerProposed

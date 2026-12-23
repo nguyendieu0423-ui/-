@@ -73,35 +73,146 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
     setSavedCompanyInput(comp && !comp.includes(FREE_JINZAI_COMPANY_VALUE) ? comp : '');
   }, [person.id]);
 
-  // Open kyujin companies list (deduped)
-  const openCompanyOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{ name: string; industry: string; areas: string }> = [];
+  // All selectable companies: past proposed/follow-up history + open kyujins + closed kyujins
+  const companyOptionGroups = useMemo(() => {
+    const isSelectableCompany = (raw?: string): boolean => {
+      const s = String(raw || '').trim();
+      if (!s) return false;
+      if (s.includes(FREE_JINZAI_COMPANY_VALUE)) return false;
+      if (
+        /^(?:-|—|ー|－|なし|無|未設定|未定|不明|別求人へ再案内|別求人検討|（企業名未指定）)$/i.test(
+          s
+        )
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const kyujinMetaMap = new Map<
+      string,
+      { name: string; industry: string; areas: string; isClosed: boolean }
+    >();
+    const openCompanies: Array<{ name: string; industry: string; areas: string }> = [];
+    const closedCompanies: Array<{ name: string; industry: string; areas: string }> = [];
+
     kyujins.forEach((comp) => {
-      if (comp.recruitmentStatus === '募集終了') return;
       const cleanName = normalizeKyujinCompanyName(comp.companyName || '').trim();
       const displayName = String(comp.companyName || '').trim() || cleanName;
-      if (!displayName) return;
+      if (!isSelectableCompany(displayName)) return;
       const key = cleanName.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
+      const isClosed = comp.recruitmentStatus === '募集終了';
       const areas = Array.from(
         new Set(
           (comp.areaBreakdown || [])
-            .filter((s) => s.recruitmentStatus !== '募集終了' && s.area)
+            .filter((s) => (isClosed ? Boolean(s.area) : s.recruitmentStatus !== '募集終了' && s.area))
             .map((s) => s.area)
         )
       )
         .slice(0, 3)
         .join('・');
-      list.push({
-        name: displayName,
-        industry: comp.industry || '',
-        areas,
-      });
+      if (!kyujinMetaMap.has(key)) {
+        kyujinMetaMap.set(key, {
+          name: displayName,
+          industry: comp.industry || '',
+          areas,
+          isClosed,
+        });
+      }
     });
-    return list.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
-  }, [kyujins]);
+
+    // Collect past companies from this candidate's proposalHistory, proposedCompany, convertedCompany, eigyoFollowUps
+    const historyMap = new Map<
+      string,
+      { name: string; latestDate: string; industry: string; areas: string; isClosed: boolean }
+    >();
+    const addHistoryCompany = (
+      rawName?: string,
+      date?: string,
+      industry?: string,
+      area?: string
+    ) => {
+      const name = String(rawName || '').trim();
+      if (!isSelectableCompany(name)) return;
+      const key = normalizeKyujinCompanyName(name).toLowerCase();
+      const meta = kyujinMetaMap.get(key);
+      const prev = historyMap.get(key);
+      const nextDate = String(date || '').trim();
+      const bestDate =
+        prev?.latestDate && (!nextDate || prev.latestDate >= nextDate)
+          ? prev.latestDate
+          : nextDate;
+      historyMap.set(key, {
+        name: prev?.name || meta?.name || name,
+        latestDate: bestDate,
+        industry: prev?.industry || industry || meta?.industry || '',
+        areas: prev?.areas || area || meta?.areas || '',
+        isClosed: Boolean(meta?.isClosed),
+      });
+    };
+
+    if (Array.isArray(person.proposalHistory)) {
+      person.proposalHistory.forEach((h) => {
+        addHistoryCompany(h.companyName, h.date, h.industry, h.area);
+      });
+    }
+    if (Array.isArray(person.eigyoFollowUps)) {
+      person.eigyoFollowUps.forEach((f) => {
+        addHistoryCompany(f.company, f.date);
+      });
+    }
+    const effComp = String(getEffectiveProposedCompany(person) || '').trim();
+    if (isSelectableCompany(effComp)) {
+      addHistoryCompany(effComp, person.proposalDate);
+    }
+    if (isSelectableCompany(person.freeJinzaiConvertedCompany)) {
+      addHistoryCompany(person.freeJinzaiConvertedCompany, person.freeJinzaiConvertedDate);
+    }
+
+    const historyCompanies = Array.from(historyMap.values()).sort((a, b) => {
+      if (a.latestDate && b.latestDate && a.latestDate !== b.latestDate) {
+        return b.latestDate.localeCompare(a.latestDate);
+      }
+      if (a.latestDate && !b.latestDate) return -1;
+      if (!a.latestDate && b.latestDate) return 1;
+      return a.name.localeCompare(b.name, 'ja');
+    });
+
+    const historyKeys = new Set(historyMap.keys());
+    kyujinMetaMap.forEach((meta, key) => {
+      if (historyKeys.has(key)) return;
+      const item = { name: meta.name, industry: meta.industry, areas: meta.areas };
+      if (meta.isClosed) {
+        closedCompanies.push(item);
+      } else {
+        openCompanies.push(item);
+      }
+    });
+
+    openCompanies.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    closedCompanies.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+
+    const allKnownNames = new Set<string>([
+      ...historyCompanies.map((c) => c.name),
+      ...openCompanies.map((c) => c.name),
+      ...closedCompanies.map((c) => c.name),
+    ]);
+    const oldOrClosedKeys = new Set<string>([
+      ...historyCompanies.map((c) => normalizeKyujinCompanyName(c.name).toLowerCase()),
+      ...closedCompanies.map((c) => normalizeKyujinCompanyName(c.name).toLowerCase()),
+    ]);
+
+    return {
+      historyCompanies,
+      openCompanies,
+      closedCompanies,
+      allKnownNames,
+      oldOrClosedKeys,
+      proposalHistoryCount: Array.isArray(person.proposalHistory)
+        ? person.proposalHistory.length
+        : 0,
+    };
+  }, [kyujins, person]);
 
   // Sync preview text whenever draft changes (unless user typed directly in textarea)
   useEffect(() => {
@@ -124,6 +235,131 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
       return next;
     });
   };
+
+  const isGenericReproposalReason = (raw?: string): boolean => {
+    const s = String(raw || '').trim();
+    return !s || s === '別案件案内' || s === '条件・求人変更' || s === '旧求人再開確認';
+  };
+
+  const handleSelectCompanyForProposal = (
+    selectedName: string,
+    target: 'company' | 'reproposal',
+    forceOldReopen?: boolean
+  ) => {
+    const cleanName = selectedName.trim();
+    if (!cleanName) return;
+    const normKey = normalizeKyujinCompanyName(cleanName).toLowerCase();
+    const isOldOrClosed =
+      Boolean(forceOldReopen) || companyOptionGroups.oldOrClosedKeys.has(normKey);
+
+    setHasManualTextOverride(false);
+    if (target === 'company') {
+      setSavedCompanyInput(cleanName);
+      setDraft((prev) => ({
+        ...prev,
+        companyName: cleanName,
+        ...(isOldOrClosed
+          ? {
+              attachReproposalTag: true,
+              reproposalSource: '旧求人再開確認' as FreeJinzaiReproposalSource,
+              reproposalCompany: cleanName,
+              reproposalReason: isGenericReproposalReason(prev.reproposalReason)
+                ? '旧求人再開確認'
+                : prev.reproposalReason,
+            }
+          : {}),
+      }));
+    } else {
+      setDraft((prev) => ({
+        ...prev,
+        reproposalCompany: cleanName,
+        ...(isOldOrClosed
+          ? {
+              reproposalSource: '旧求人再開確認' as FreeJinzaiReproposalSource,
+              reproposalReason: isGenericReproposalReason(prev.reproposalReason)
+                ? '旧求人再開確認'
+                : prev.reproposalReason,
+            }
+          : {}),
+      }));
+    }
+  };
+
+  const handleSelectReproposalSource = (src: FreeJinzaiReproposalSource) => {
+    setHasManualTextOverride(false);
+    setDraft((prev) => {
+      const fallbackCompany =
+        savedCompanyInput || companyOptionGroups.historyCompanies[0]?.name || '';
+      const shouldFillCompany =
+        src === '旧求人再開確認' &&
+        (!prev.reproposalCompany.trim() ||
+          prev.reproposalCompany.trim() === '別求人へ再案内' ||
+          prev.reproposalCompany.trim() === '別求人検討') &&
+        Boolean(fallbackCompany);
+      return {
+        ...prev,
+        reproposalSource: src,
+        ...(src === '旧求人再開確認' && isGenericReproposalReason(prev.reproposalReason)
+          ? { reproposalReason: '旧求人再開確認' }
+          : {}),
+        ...(shouldFillCompany ? { reproposalCompany: fallbackCompany } : {}),
+      };
+    });
+  };
+
+  const renderGroupedCompanyOptions = () => (
+    <>
+      {companyOptionGroups.historyCompanies.length > 0 && (
+        <optgroup
+          label={
+            uiLang === 'jp'
+              ? `提案・催促履歴にある企業 (${companyOptionGroups.historyCompanies.length})`
+              : `Công ty từng đề xuất (${companyOptionGroups.historyCompanies.length})`
+          }
+        >
+          {companyOptionGroups.historyCompanies.map((c) => (
+            <option key={`hist_${c.name}`} value={c.name}>
+              🔁 {c.name}
+              {c.latestDate ? ` [${c.latestDate}]` : ''}
+              {c.isClosed ? '・募集終了' : ''}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {companyOptionGroups.openCompanies.length > 0 && (
+        <optgroup
+          label={
+            uiLang === 'jp'
+              ? `求人一覧・募集中 (${companyOptionGroups.openCompanies.length})`
+              : `Danh sách Kyujin đang tuyển (${companyOptionGroups.openCompanies.length})`
+          }
+        >
+          {companyOptionGroups.openCompanies.map((c) => (
+            <option key={`open_${c.name}`} value={c.name}>
+              {c.name}
+              {c.areas ? ` (${c.areas})` : ''}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {companyOptionGroups.closedCompanies.length > 0 && (
+        <optgroup
+          label={
+            uiLang === 'jp'
+              ? `求人一覧・募集終了／再開確認可 (${companyOptionGroups.closedCompanies.length})`
+              : `Kyujin đã đóng / Kiểm tra mở lại (${companyOptionGroups.closedCompanies.length})`
+          }
+        >
+          {companyOptionGroups.closedCompanies.map((c) => (
+            <option key={`closed_${c.name}`} value={c.name}>
+              ⏸ {c.name}
+              {c.areas ? ` (${c.areas})` : ''}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
 
   const handleSwitchMode = (
     nextMode: EigyoProposalMode,
@@ -285,44 +521,62 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                   企業名
                 </label>
                 {draft.mode === 'company' ? (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <select
-                      value={
-                        openCompanyOptions.some((c) => c.name === draft.companyName)
-                          ? draft.companyName
-                          : ''
-                      }
-                      onChange={(e) => {
-                        const selectedName = e.target.value;
-                        if (selectedName) {
-                          updateDraftField('companyName', selectedName);
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <select
+                        value={
+                          companyOptionGroups.allKnownNames.has(draft.companyName)
+                            ? draft.companyName
+                            : ''
                         }
-                      }}
-                      className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
-                    >
-                      <option value="">
-                        {uiLang === 'jp'
-                          ? '-- 求人一覧から企業を選択 --'
-                          : '-- Chọn công ty từ danh sách Kyujin --'}
-                      </option>
-                      {openCompanyOptions.map((c) => (
-                        <option key={c.name} value={c.name}>
-                          {c.name}
-                          {c.areas ? ` (${c.areas})` : ''}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            handleSelectCompanyForProposal(e.target.value, 'company');
+                          }
+                        }}
+                        className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                      >
+                        <option value="">
+                          {uiLang === 'jp'
+                            ? '-- 提案履歴・求人一覧から選択（募集終了含む） --'
+                            : '-- Chọn từ lịch sử đề xuất / Kyujin (gồm cả đơn đã đóng) --'}
                         </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={draft.companyName}
-                      onChange={(e) => updateDraftField('companyName', e.target.value)}
-                      placeholder={
-                        uiLang === 'jp'
-                          ? 'または推薦先企業名を直接入力...'
-                          : 'Hoặc gõ trực tiếp tên công ty đích...'
-                      }
-                      className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
-                    />
+                        {renderGroupedCompanyOptions()}
+                      </select>
+                      <input
+                        type="text"
+                        value={draft.companyName}
+                        onChange={(e) => updateDraftField('companyName', e.target.value)}
+                        placeholder={
+                          uiLang === 'jp'
+                            ? 'または推薦先企業名を直接入力...'
+                            : 'Hoặc gõ trực tiếp tên công ty đích...'
+                        }
+                        className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#16A34A] focus:outline-none"
+                      />
+                    </div>
+                    {companyOptionGroups.historyCompanies.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] font-bold text-[#64748B]">
+                          {uiLang === 'jp' ? '過去提案企業：' : 'Đã từng đề xuất:'}
+                        </span>
+                        {companyOptionGroups.historyCompanies.slice(0, 6).map((c) => (
+                          <button
+                            key={`chip_comp_${c.name}`}
+                            type="button"
+                            onClick={() => handleSelectCompanyForProposal(c.name, 'company', true)}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                              draft.companyName === c.name
+                                ? 'border-violet-600 bg-violet-100 text-violet-950'
+                                : 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                            }`}
+                          >
+                            🔁 {c.name}
+                            {c.latestDate ? ` (${c.latestDate})` : ''}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <input
@@ -535,23 +789,54 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                   </label>
                   {draft.attachReproposalTag && (
                     <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] font-bold text-violet-900">区分元：</span>
-                        {(['別案件案内', '旧求人再開確認'] as FreeJinzaiReproposalSource[]).map((src) => (
-                          <button
-                            key={src}
-                            type="button"
-                            onClick={() => updateDraftField('reproposalSource', src)}
-                            className={`rounded border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
-                              (draft.reproposalSource || '別案件案内') === src
-                                ? 'border-violet-600 bg-violet-600 text-white'
-                                : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
-                            }`}
-                          >
-                            {src}
-                          </button>
-                        ))}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-violet-900">区分元：</span>
+                          {(['別案件案内', '旧求人再開確認'] as FreeJinzaiReproposalSource[]).map((src) => (
+                            <button
+                              key={src}
+                              type="button"
+                              onClick={() => handleSelectReproposalSource(src)}
+                              className={`rounded border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                                (draft.reproposalSource || '別案件案内') === src
+                                  ? 'border-violet-600 bg-violet-600 text-white'
+                                  : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
+                              }`}
+                            >
+                              {src === '旧求人再開確認' ? '🔁 旧求人再開確認' : src}
+                            </button>
+                          ))}
+                        </div>
+                        {companyOptionGroups.proposalHistoryCount > 0 && (
+                          <span className="text-[10px] font-semibold text-violet-700">
+                            {uiLang === 'jp'
+                              ? `過去送信・提案履歴 ${companyOptionGroups.proposalHistoryCount}件を保持`
+                              : `Giữ nguyên ${companyOptionGroups.proposalHistoryCount} lịch sử đề xuất cũ`}
+                          </span>
+                        )}
                       </div>
+                      {(draft.reproposalSource || '別案件案内') === '旧求人再開確認' && (
+                        <select
+                          value={
+                            companyOptionGroups.allKnownNames.has(draft.companyName)
+                              ? draft.companyName
+                              : ''
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              handleSelectCompanyForProposal(e.target.value, 'company', true);
+                            }
+                          }}
+                          className="w-full rounded border border-violet-300 bg-white px-2.5 py-1 text-xs text-[#0F172A] focus:border-violet-500 focus:outline-none"
+                        >
+                          <option value="">
+                            {uiLang === 'jp'
+                              ? '-- 再開確認する企業を提案履歴・求人一覧から選択（上の入力欄で直接入力も可） --'
+                              : '-- Chọn công ty cần xác nhận mở lại từ lịch sử / Kyujin (vẫn nhập tay được) --'}
+                          </option>
+                          {renderGroupedCompanyOptions()}
+                        </select>
+                      )}
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <input
                           type="text"
@@ -559,8 +844,8 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                           onChange={(e) => updateDraftField('reproposalReason', e.target.value)}
                           placeholder={
                             uiLang === 'jp'
-                              ? '補足理由（例：条件変更・旧求人再開確認）'
-                              : 'Lý do (VD: đổi đơn / xác nhận mở lại đơn cũ)'
+                              ? '補足理由（空欄なら [旧求人再開確認: 会社名] を自動付与）'
+                              : 'Lý do bổ sung (để trống sẽ tự gắn [旧求人再開確認: 会社名])'
                           }
                           className="w-full rounded border border-violet-300 bg-white px-2.5 py-1 text-xs focus:border-violet-500 focus:outline-none"
                         />
@@ -594,38 +879,93 @@ export const EigyoProposalModal: React.FC<EigyoProposalModalProps> = ({
                           )}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] font-bold text-violet-900">案内ソース明記：</span>
-                        {(['別案件案内', '旧求人再開確認'] as FreeJinzaiReproposalSource[]).map((src) => (
-                          <button
-                            key={src}
-                            type="button"
-                            onClick={() => updateDraftField('reproposalSource', src)}
-                            className={`rounded border px-2.5 py-0.5 text-[10px] font-bold cursor-pointer ${
-                              (draft.reproposalSource || '別案件案内') === src
-                                ? 'border-violet-600 bg-violet-600 text-white'
-                                : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
-                            }`}
-                          >
-                            {src === '別案件案内'
-                              ? '🔄 別案件案内（条件変更・別求人）'
-                              : '🔁 旧求人再開確認（以前不成立求人の再開）'}
-                          </button>
-                        ))}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-violet-900">案内ソース明記：</span>
+                          {(['別案件案内', '旧求人再開確認'] as FreeJinzaiReproposalSource[]).map((src) => (
+                            <button
+                              key={src}
+                              type="button"
+                              onClick={() => handleSelectReproposalSource(src)}
+                              className={`rounded border px-2.5 py-0.5 text-[10px] font-bold cursor-pointer ${
+                                (draft.reproposalSource || '別案件案内') === src
+                                  ? 'border-violet-600 bg-violet-600 text-white'
+                                  : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
+                              }`}
+                            >
+                              {src === '別案件案内'
+                                ? '🔄 別案件案内（条件変更・別求人）'
+                                : '🔁 旧求人再開確認（以前不成立求人の再開）'}
+                            </button>
+                          ))}
+                        </div>
+                        {companyOptionGroups.proposalHistoryCount > 0 && (
+                          <span className="text-[10px] font-semibold text-violet-700">
+                            {uiLang === 'jp'
+                              ? `過去送信・提案履歴 ${companyOptionGroups.proposalHistoryCount}件を保持`
+                              : `Giữ nguyên ${companyOptionGroups.proposalHistoryCount} lịch sử cũ`}
+                          </span>
+                        )}
                       </div>
+                      <select
+                        value={
+                          companyOptionGroups.allKnownNames.has(draft.reproposalCompany)
+                            ? draft.reproposalCompany
+                            : ''
+                        }
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            handleSelectCompanyForProposal(
+                              e.target.value,
+                              'reproposal',
+                              draft.reproposalSource === '旧求人再開確認'
+                            );
+                          }
+                        }}
+                        className="w-full rounded border border-violet-300 bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-violet-500 focus:outline-none"
+                      >
+                        <option value="">
+                          {uiLang === 'jp'
+                            ? '-- 提案履歴・求人一覧から企業を選択（下の入力欄で直接入力も可） --'
+                            : '-- Chọn lại công ty từ lịch sử đề xuất / Kyujin (nhập tay bên dưới được) --'}
+                        </option>
+                        {renderGroupedCompanyOptions()}
+                      </select>
+                      {companyOptionGroups.historyCompanies.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-bold text-violet-900">
+                            {uiLang === 'jp' ? '過去提案：' : 'Đã đề xuất:'}
+                          </span>
+                          {companyOptionGroups.historyCompanies.slice(0, 6).map((c) => (
+                            <button
+                              key={`chip_reprop_${c.name}`}
+                              type="button"
+                              onClick={() => handleSelectCompanyForProposal(c.name, 'reproposal', true)}
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                                draft.reproposalCompany === c.name
+                                  ? 'border-violet-600 bg-violet-600 text-white'
+                                  : 'border-violet-300 bg-white text-violet-900 hover:bg-violet-100'
+                              }`}
+                            >
+                              🔁 {c.name}
+                              {c.latestDate ? ` (${c.latestDate})` : ''}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <input
                           type="text"
                           value={draft.reproposalCompany}
                           onChange={(e) => updateDraftField('reproposalCompany', e.target.value)}
-                          placeholder="会社名 / 求人先（例：A施設・別求人 / 旧B施設）"
+                          placeholder="会社名 / 求人先（直接入力可・例：A施設 / 旧B施設）"
                           className="w-full rounded border border-violet-300 bg-white px-2.5 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
                         />
                         <input
                           type="text"
                           value={draft.reproposalReason}
                           onChange={(e) => updateDraftField('reproposalReason', e.target.value)}
-                          placeholder="理由・補足（例：希望変更で別案件案内 / 募集再開確認）"
+                          placeholder="補足理由（空欄なら [旧求人再開確認: 会社名] を自動付与）"
                           className="w-full rounded border border-violet-300 bg-white px-2.5 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
                         />
                       </div>
