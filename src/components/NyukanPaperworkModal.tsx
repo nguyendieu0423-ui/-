@@ -1223,24 +1223,32 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setIsExporting(true);
     try {
       const effectiveSupport = getEffectiveSupportOrg();
+      const primaryPerson = batchPeople.length > 0 ? batchPeople[0] : person;
+      const primaryTerminationDate =
+        String(primaryPerson.resignationDate || '').trim() || terminationDate;
+      const primarySupportEndDate =
+        String(primaryPerson.supportEndDate || '').trim() ||
+        primaryTerminationDate ||
+        supportEndDate;
       const file = await exportNyukan312Excel({
-        person,
-        batchPeople: batchPeople.length > 1 ? batchPeople : undefined,
-        terminationDate,
-        supportEndDate,
+        person: primaryPerson,
+        batchPeople: undefined,
+        terminationDate: primaryTerminationDate,
+        supportEndDate: primarySupportEndDate,
         submissionMethod,
-        reasonCode,
-        reasonCategory,
+        reasonCode: primaryPerson.reasonCode || reasonCode,
+        reasonCategory:
+          primaryPerson.reasonCode && /^02/.test(primaryPerson.reasonCode)
+            ? 'employer'
+            : reasonCategory,
         reasonDetailNote,
         company: companyFields,
         supportOrg: effectiveSupport,
         submissionDate: selectedSubmissionDate,
       });
       await finalizePostExportActions(
-        batchPeople.length > 1
-          ? `参考様式第3-1-2号・第3-1号別紙（${batchPeople.length}名）`
-          : '参考様式第3-1-2号（特定技能雇用契約終了届）',
-        terminationDate
+        '参考様式第3-1-2号（特定技能雇用契約終了届）',
+        primaryTerminationDate
       );
       onNotify(
         isJp ? `📊 「${file}」を出力しました` : `📊 Đã xuất file "${file}"`,
@@ -3926,6 +3934,11 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   type="button"
                   disabled={isExporting}
                   onClick={() => void handleExportExcel312()}
+                  title={
+                    isJp
+                      ? '選択中の主対象者（1名）の参考様式第3-1-2号のみを出力します（別紙は「別紙のみ出力（3-1号）」をご利用ください）'
+                      : 'Luôn xuất riêng tờ khai 参考様式第3-1-2号 của 1 người chính (dùng nút 別紙のみ出力（3-1号） để xuất phụ lục)'
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3 py-2 font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />

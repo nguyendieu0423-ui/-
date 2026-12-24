@@ -3361,31 +3361,36 @@ async function generate34SinglePersonBytes(
 }
 
 export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<string> {
-  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
-  if (isBatch && form.batchPeople) {
-    const distinctDates = new Set(
-      form.batchPeople
-        .map((p) => resolveIndividualTerminationDate(p, form))
-        .filter(Boolean)
-    );
-    const fileName = buildNyukanExportFileName(
-      '参考様式第3-1-2号',
-      form.company.companyName,
-      `${form.batchPeople.length}名_別紙付`,
-      distinctDates.size === 1 ? Array.from(distinctDates)[0] : ''
-    );
-    const combinedBytes = await build312CombinedWorkbookBytes(form);
-    triggerUint8ArrayExcelDownload(combinedBytes, fileName);
-    return fileName;
-  }
-
+  // Always export a single-person 参考様式第3-1-2号 declaration form;
+  // never auto-switch or append 別紙 here (use exportNyukan31BesshiOnlyExcel / exportNyukan312IndividualZip / exportNyukan312And34Bundle instead).
+  const primaryPerson =
+    form.batchPeople && form.batchPeople.length > 0 ? form.batchPeople[0] : form.person;
+  const singleTermDate =
+    String(primaryPerson.resignationDate || '').trim() ||
+    String(form.terminationDate || '').trim();
+  const singleSupportEndDate =
+    String(primaryPerson.supportEndDate || '').trim() ||
+    singleTermDate ||
+    String(form.supportEndDate || '').trim();
+  const singleForm: Nyukan312FormData = {
+    ...form,
+    person: primaryPerson,
+    batchPeople: undefined,
+    terminationDate: singleTermDate,
+    supportEndDate: singleSupportEndDate,
+    reasonCode: primaryPerson.reasonCode || form.reasonCode,
+    reasonCategory:
+      primaryPerson.reasonCode && /^02/.test(primaryPerson.reasonCode)
+        ? 'employer'
+        : form.reasonCategory,
+  };
   const fileName = buildNyukanExportFileName(
     '参考様式第3-1-2号',
-    form.company.companyName,
-    form.person.fullName,
-    form.terminationDate || form.person.resignationDate
+    singleForm.company.companyName,
+    singleForm.person.fullName,
+    singleForm.terminationDate
   );
-  const bytes = await generate312SinglePersonBytes(form);
+  const bytes = await generate312SinglePersonBytes(singleForm, primaryPerson);
   triggerUint8ArrayExcelDownload(bytes, fileName);
   return fileName;
 }
@@ -3674,6 +3679,16 @@ export async function exportNyukan312And34Bundle(
       triggerUint8ArrayZipDownload(zipBytes, zipName);
       return [zipName];
     }
+    const combinedBytes = await build312CombinedWorkbookBytes(form312);
+    const combinedName = buildNyukanExportFileName(
+      '参考様式第3-1-2号',
+      form312.company.companyName,
+      `${people.length}名_別紙付`,
+      distinctDates.size === 1 ? Array.from(distinctDates)[0] : ''
+    );
+    triggerUint8ArrayExcelDownload(combinedBytes, combinedName);
+    const f2 = await exportNyukan34Excel(form34);
+    return [combinedName, f2];
   }
 
   const f1 = await exportNyukan312Excel(form312);
