@@ -226,6 +226,7 @@ import {
   splitDesiredIndustriesSafely,
   stripKyujinPdfNoise,
   SHARED_MENDAN_BOOKING_URL,
+  buildSeparateMendanBookingMessages,
   matchesNormalizedPhoneOrQuery,
   getEffectiveReplyQueueStatus,
   getWaitingReplyDays,
@@ -27741,28 +27742,41 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 replyModal.scenario,
                 kyujins
               );
+              const separateBookingMsgs = buildSeparateMendanBookingMessages(
+                replyModal.person,
+                SHARED_MENDAN_BOOKING_URL
+              );
               const isMyanmar =
                 normalizeCandidateNationality(replyModal.person.nationality) === 'ミャンマー';
-              const langCards = [
+              const langCards: Array<{
+                key: 'vi' | 'jp' | 'en' | 'mm';
+                lang: string;
+                text: string;
+                bookingText: string;
+              }> = [
                 {
                   key: 'vi',
                   lang: '🇻🇳 ベトナム語 (Tiếng Việt)',
                   text: msgs.vi,
+                  bookingText: separateBookingMsgs.vi,
                 },
                 {
                   key: 'jp',
                   lang: '🇯🇵 日本語 (Japanese)',
                   text: msgs.jp,
+                  bookingText: separateBookingMsgs.jp,
                 },
                 {
                   key: 'en',
                   lang: '🇬🇧 英語 (English)',
                   text: msgs.en,
+                  bookingText: separateBookingMsgs.en,
                 },
                 {
                   key: 'mm',
                   lang: '🇲🇲 ミャンマー語 (မြန်မာဘာသာ)',
                   text: msgs.mm,
+                  bookingText: separateBookingMsgs.mm,
                 },
               ];
               if (isMyanmar) {
@@ -27801,6 +27815,34 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                       <pre className="whitespace-pre-wrap font-sans leading-relaxed text-[#334155]">
                         {item.text}
                       </pre>
+                      <div className="mt-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5">
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-indigo-900">
+                            {uiLang === 'jp'
+                              ? '📩 予約案内メッセージ（別送用・2通目）'
+                              : '📩 予約案内メッセージ（別送用 / Tin nhắn thứ 2）'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await copyTextSafely(item.bookingText);
+                              showToast(
+                                ok
+                                  ? uiLang === 'jp'
+                                    ? `📩 ${item.lang} 予約案内（別送用）をコピーしました`
+                                    : `📩 Đã sao chép tin nhắn đặt lịch (${item.lang})`
+                                  : t.toasts.copyFailed
+                              );
+                            }}
+                            className="rounded-md bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                          >
+                            {t.copy}
+                          </button>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-sans leading-relaxed text-indigo-950">
+                          {item.bookingText}
+                        </pre>
+                      </div>
                     </div>
                   ))}
                 </div>

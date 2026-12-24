@@ -14024,6 +14024,55 @@ export const buildSmartReplyMessages = (
   };
 };
 
+export const buildSeparateMendanBookingMessages = (
+  person: Partial<Candidate> = {},
+  mendanBookingUrl: string = SHARED_MENDAN_BOOKING_URL
+): { vi: string; jp: string; en: string; mm: string } => {
+  const cleanUrl = (mendanBookingUrl || SHARED_MENDAN_BOOKING_URL).trim();
+  const isIdLikeLabel = (raw?: string | null): boolean => {
+    const s = String(raw || '').trim();
+    if (!s) return true;
+    if (isInvalidDisplayName(s)) return true;
+    const kId = String(person.kintoneId || '').trim();
+    if (kId && s.toLowerCase() === kId.toLowerCase()) return true;
+    if (/^(?:ENT|KNT|ID|NO|CAND|USR)[-_#]?\s*\d{3,}$/i.test(s)) return true;
+    return false;
+  };
+  const validLegal = !isIdLikeLabel(person.name) ? String(person.name || '').trim() : '';
+  const validFb = !isIdLikeLabel(person.fbName) ? String(person.fbName || '').trim() : '';
+  const rawName = validLegal || validFb;
+  const proxyName = String(person.proxyContactName || '').trim();
+  const rawPtPartnerName = String(
+    person.ptPartnerName || (person.contactChannelType === 'pt_partner' ? proxyName : '') || ''
+  ).trim();
+  const isPtPartnerRoute =
+    person.contactChannelType === 'pt_partner' ||
+    (!person.contactChannelType && (person.channel === 'pt' || Boolean(rawPtPartnerName)));
+  const ptBaseName = rawPtPartnerName.replace(/[様さん]+$/, '').trim();
+  const ptJp = ptBaseName ? `${ptBaseName}様` : 'PTパートナー様';
+  const ptVi = ptBaseName || 'đối tác PT';
+  const ptCandJp = rawName ? `${rawName}様` : '候補者様';
+  const ptCandVi = rawName || 'ứng viên';
+  const ptCandEn = rawName || 'the candidate';
+  const ptCandMm = rawName || 'ကိုယ်စားလှယ်';
+
+  if (isPtPartnerRoute) {
+    return {
+      vi: `Nếu ${ptCandVi} muốn tự chọn giờ tư vấn (Mendan 15 phút), nhờ ${ptVi} gửi giúp bạn link đặt lịch riêng bên dưới nhé:\n${cleanUrl}\nĐặt xong nhờ ${ptVi} báo giúp mình 1 tiếng để bên mình xác nhận lịch ạ!`,
+      jp: `${ptCandJp}にてご自身で面談日時をお選びになる場合は、下記の予約リンク（無料オンライン面談・15分）をご共有いただけますでしょうか：\n${cleanUrl}\nご予約完了後、${ptJp}よりご一報いただけますと幸いです！`,
+      en: `If ${ptCandEn} prefers to pick a 15-minute consultation slot directly, please share the booking link below:\n${cleanUrl}\nPlease let us know once it is booked so we can confirm!`,
+      mm: `${ptCandMm} ကိုယ်တိုင် ၁၅ မိနစ် ဆွေးနွေးတိုင်ပင်မှု (Mendan) ရက်ချိန်း ရွေးချယ်လိုပါက အောက်ပါ Link ကို မျှဝေပေးပါခင်ဗျာ/ရှင် -\n${cleanUrl}\nရက်ချိန်းယူပြီးပါက အတည်ပြုနိုင်ရန် အကြောင်းကြားပေးပါနော်!`,
+    };
+  }
+
+  return {
+    vi: `Nếu tiện, bạn chọn khung giờ tư vấn (Mendan 15 phút) trực tiếp tại link bên dưới nhé:\n${cleanUrl}\nChọn giờ xong bạn nhắn báo mình 1 tiếng nha!`,
+    jp: `ご都合のよろしい日時がございましたら、下記の予約リンクからオンライン面談（15分）をご予約いただけます：\n${cleanUrl}\nご予約後、一言お知らせいただけますと幸いです！`,
+    en: `If convenient, please pick a slot directly for a free 15-minute consultation (Mendan) using the booking link below:\n${cleanUrl}\nPlease send a quick message once you book!`,
+    mm: `အဆင်ပြေပါက အောက်ပါ Link မှတစ်ဆင့် ၁၅ မိနစ် အခမဲ့ ဆွေးနွေးတိုင်ပင်မှု (Mendan) ရက်ချိန်းကို တိုက်ရိုက်ရွေးချယ် ဘွတ်ကင်လုပ်နိုင်ပါသည် -\n${cleanUrl}\nရက်ချိန်းယူပြီးပါက မက်ဆေ့ချ်ဖြင့် တစ်ချက်အကြောင်းကြားပေးပါနော်!`,
+  };
+};
+
 // ============================================================================
 // RIREKISHO STANDALONE HTML BUILDER
 // ============================================================================
