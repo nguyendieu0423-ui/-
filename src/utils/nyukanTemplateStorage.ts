@@ -1216,6 +1216,9 @@ function computeLabelBasedPatchesWithPlan(
       let natCol = -1;
       let cardCol = -1;
       let indCol = -1;
+      let termCol = -1;
+      let supCol = -1;
+      let reasonCol = -1;
 
       for (let r = range.s.r; r <= range.e.r; r += 1) {
         let foundName = -1;
@@ -1228,6 +1231,9 @@ function computeLabelBasedPatchesWithPlan(
           if (/生年月日/.test(txt)) birthCol = c;
           if (/在留カード/.test(txt)) cardCol = c;
           if (/特定産業分野|業務区分/.test(txt)) indCol = c;
+          if (/雇用契約終了|契約終了年月日|退職日/.test(txt)) termCol = c;
+          if (/支援委託.*終了|委託契約終了/.test(txt)) supCol = c;
+          if (/終了事由|事由区分/.test(txt)) reasonCol = c;
         }
         if (foundName >= 0 && foundNat >= 0) {
           headerRow = r;
@@ -1241,6 +1247,8 @@ function computeLabelBasedPatchesWithPlan(
         data.batchPeople.forEach((p, idx) => {
           const rowIdx = headerRow + 1 + idx;
           if (rowIdx > range.e.r) return;
+          const indTermDate = String(p.resignationDate || '').trim();
+          const indSupDate = String(p.supportEndDate || '').trim() || indTermDate;
           if (nameCol >= 0) pushPatch(sheetName, rowIdx, nameCol, p.fullName);
           if (genderCol >= 0) pushPatch(sheetName, rowIdx, genderCol, p.gender);
           if (birthCol >= 0) pushPatch(sheetName, rowIdx, birthCol, formatJpDateFields(p.birthDate));
@@ -1250,6 +1258,11 @@ function computeLabelBasedPatchesWithPlan(
             if (safeC) pushPatch(sheetName, rowIdx, cardCol, safeC);
           }
           if (indCol >= 0) pushPatch(sheetName, rowIdx, indCol, p.industry);
+          if (termCol >= 0) pushPatch(sheetName, rowIdx, termCol, formatJpDateFields(indTermDate));
+          if (supCol >= 0) pushPatch(sheetName, rowIdx, supCol, formatJpDateFields(indSupDate));
+          if (reasonCol >= 0) {
+            pushPatch(sheetName, rowIdx, reasonCol, p.reasonCode || data.reasonCode || '');
+          }
         });
       }
     }
@@ -1849,33 +1862,10 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
   XLSX.utils.book_append_sheet(wb, ws, '参考様式第3-1-2号');
 
   if (form.batchPeople && form.batchPeople.length > 1) {
-    const besshiRows: unknown[][] = [
-      ['参考様式第３－１号（別紙）', '届出対象となる特定技能外国人の一覧'],
-      [''],
-      ['No.', '氏名（ローマ字）', '性別', '生年月日', '国籍・地域', '在留カード番号', '特定産業分野', '業務区分'],
-      ...form.batchPeople.map((p, idx) => [
-        idx + 1,
-        p.fullName,
-        p.gender,
-        formatJpDateFields(p.birthDate),
-        p.nationality,
-        sanitizeResidenceCardNumber(p.residenceCardNumber),
-        p.industry,
-        p.jobCategory,
-      ]),
-    ];
-    const wsBesshi = XLSX.utils.aoa_to_sheet(besshiRows);
-    wsBesshi['!cols'] = [
-      { wch: 6 },
-      { wch: 28 },
-      { wch: 8 },
-      { wch: 18 },
-      { wch: 14 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 22 },
-    ];
-    XLSX.utils.book_append_sheet(wb, wsBesshi, '参考様式第3-1号別紙');
+    const besshi = build31BesshiSheetData(form);
+    const wsBesshi = XLSX.utils.aoa_to_sheet(besshi.rows);
+    wsBesshi['!cols'] = besshi.colWidths.map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, wsBesshi, besshi.name);
   }
 
   return wb;
@@ -2287,41 +2277,297 @@ async function generate312SinglePersonBytes(
   ]);
 }
 
-async function generate31BesshiBytes(form: Nyukan312FormData): Promise<Uint8Array | null> {
-  if (!form.batchPeople || form.batchPeople.length <= 1) return null;
-  const besshiTpl = await getOfficialNyukanTemplateBuffer('3-1-besshi');
-  if (besshiTpl) {
-    const besshiPatches = computeLabelBasedPatches(besshiTpl, '3-1-besshi', {
-      batchPeople: form.batchPeople,
-      terminationDate: form.terminationDate,
-      reasonCode: form.reasonCode,
-      reasonCategory: form.reasonCategory,
-      company: form.company,
-      supportOrg: form.supportOrg,
-    });
-    return await applyPatchesToOfficialExcelTemplate(besshiTpl, besshiPatches);
-  }
-  const besshiRows: unknown[][] = [
-    ['参考様式第３－１号（別紙）', '届出対象となる特定技能外国人の一覧', '', '', '', '', '', ''],
-    ['No.', '氏名（ローマ字）', '性別', '生年月日', '国籍・地域', '在留カード番号', '特定産業分野', '業務区分'],
-    ...form.batchPeople.map((p, idx) => [
-      idx + 1,
-      p.fullName,
-      p.gender,
-      formatJpDateFields(p.birthDate),
-      p.nationality,
-      sanitizeResidenceCardNumber(p.residenceCardNumber),
-      p.industry,
-      p.jobCategory,
-    ]),
+export function resolveIndividualTerminationDate(
+  person: NyukanPersonData,
+  form: Pick<Nyukan312FormData, 'person' | 'batchPeople' | 'terminationDate'>
+): string {
+  const ownDate = String(person.resignationDate || '').trim();
+  if (ownDate) return ownDate;
+  const isSingle = !form.batchPeople || form.batchPeople.length <= 1;
+  if (isSingle) return String(form.terminationDate || '').trim();
+  const matchesPrimary =
+    String(person.fullName || '').trim().toUpperCase() ===
+      String(form.person?.fullName || '').trim().toUpperCase() &&
+    sanitizeResidenceCardNumber(person.residenceCardNumber) ===
+      sanitizeResidenceCardNumber(form.person?.residenceCardNumber);
+  return matchesPrimary ? String(form.terminationDate || '').trim() : '';
+}
+
+export const NYUKAN_31_BESSHI_SHEET_NAME = '別紙（3-1号）';
+
+export function build31BesshiSheetData(form: Nyukan312FormData): {
+  name: string;
+  rows: unknown[][];
+  colWidths: number[];
+} {
+  const people = form.batchPeople && form.batchPeople.length > 0 ? form.batchPeople : [form.person];
+  const rows: unknown[][] = [
+    ['参考様式第３－１号（別紙）', '届出対象となる特定技能外国人の一覧（一括届出）', '', '', '', '', '', '', '', '', ''],
+    [
+      '届出機関（特定技能所属機関）',
+      form.company.companyName || '',
+      '対象人数',
+      `${people.length}名`,
+      '備考',
+      '雇用契約終了年月日は各対象者の個別退職日を記載',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ],
+    [
+      'No.',
+      '氏名（ローマ字）',
+      '性別',
+      '生年月日',
+      '国籍・地域',
+      '在留カード番号',
+      '特定産業分野',
+      '業務区分',
+      '雇用契約終了年月日（退職日）',
+      '支援委託契約終了日',
+      '終了事由区分',
+    ],
+    ...people.map((p, idx) => {
+      const indTermDate = resolveIndividualTerminationDate(p, form);
+      const indSupportEndDate = String(p.supportEndDate || '').trim() || indTermDate;
+      const indReason = p.reasonCode || form.reasonCode || '10. 自己都合退職';
+      return [
+        idx + 1,
+        stripPlaceholderExampleValue(p.fullName),
+        p.gender || '',
+        formatJpDateFields(p.birthDate),
+        stripPlaceholderExampleValue(p.nationality),
+        sanitizeResidenceCardNumber(stripPlaceholderExampleValue(p.residenceCardNumber)),
+        stripPlaceholderExampleValue(p.industry),
+        stripPlaceholderExampleValue(p.jobCategory),
+        formatJpDateFields(indTermDate),
+        formatJpDateFields(indSupportEndDate),
+        indReason,
+      ];
+    }),
   ];
-  return await buildExcelJsBufferFromAoaSheet([
-    {
-      name: '参考様式第3-1号別紙',
-      rows: besshiRows,
-      colWidths: [6, 28, 8, 18, 14, 18, 18, 22],
-    },
-  ]);
+  return {
+    name: NYUKAN_31_BESSHI_SHEET_NAME,
+    rows,
+    colWidths: [6, 26, 8, 17, 14, 18, 16, 20, 24, 20, 24],
+  };
+}
+
+function sanitizeUniqueExcelSheetName(raw: string, usedNames: Set<string>): string {
+  const cleaned = String(raw || 'Sheet')
+    .replace(/[\\/?*[\]:]/g, '_')
+    .trim() || 'Sheet';
+  let base = cleaned.slice(0, 31);
+  if (!usedNames.has(base)) {
+    usedNames.add(base);
+    return base;
+  }
+  let suffixIdx = 2;
+  while (suffixIdx < 999) {
+    const suffix = `_${suffixIdx}`;
+    const candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    suffixIdx += 1;
+  }
+  return base;
+}
+
+function buildInlineStrWorksheetXml(
+  rows: unknown[][],
+  colWidths: number[]
+): string {
+  const colsXml = colWidths
+    .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
+    .join('');
+  const rowXml = rows
+    .map((rowVals, rIdx) => {
+      const cellsXml = rowVals
+        .map((val, cIdx) => {
+          const ref = `${colIndexToLetters(cIdx)}${rIdx + 1}`;
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            return `<c r="${ref}"><v>${val}</v></c>`;
+          }
+          const txt = escapeXmlText(String(val ?? ''));
+          return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${txt}</t></is></c>`;
+        })
+        .join('');
+      return `<row r="${rIdx + 1}" ht="${rIdx === 0 ? 24 : 20}" customHeight="1">${cellsXml}</row>`;
+    })
+    .join('');
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<sheetViews><sheetView workbookViewId="0"/></sheetViews>` +
+    `<sheetFormatPr defaultRowHeight="18"/>` +
+    `<cols>${colsXml}</cols>` +
+    `<sheetData>${rowXml}</sheetData>` +
+    `<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="1"/>` +
+    `</worksheet>`
+  );
+}
+
+async function appendSheetsToXlsxZipBytes(
+  baseXlsxBytes: Uint8Array,
+  extraSheets: Array<{ name: string; rows: unknown[][]; colWidths: number[] }>
+): Promise<Uint8Array> {
+  if (extraSheets.length === 0) return baseXlsxBytes;
+  const zip = await JSZip.loadAsync(baseXlsxBytes);
+  const workbookFile = zip.file('xl/workbook.xml');
+  const relsFile = zip.file('xl/_rels/workbook.xml.rels');
+  const contentTypesFile = zip.file('[Content_Types].xml');
+  if (!workbookFile || !relsFile || !contentTypesFile) return baseXlsxBytes;
+
+  let workbookXml = await workbookFile.async('string');
+  let relsXml = await relsFile.async('string');
+  let contentTypesXml = await contentTypesFile.async('string');
+
+  const usedNames = new Set<string>();
+  const existingSheetNameRx = /<sheet\b[^>]*\bname="([^"]+)"/g;
+  let snMatch: RegExpExecArray | null;
+  while ((snMatch = existingSheetNameRx.exec(workbookXml)) !== null) {
+    usedNames.add(snMatch[1]);
+  }
+
+  let maxSheetId = 0;
+  const sheetIdRx = /\bsheetId="(\d+)"/g;
+  let sidMatch: RegExpExecArray | null;
+  while ((sidMatch = sheetIdRx.exec(workbookXml)) !== null) {
+    maxSheetId = Math.max(maxSheetId, Number(sidMatch[1]) || 0);
+  }
+
+  let maxRidNum = 0;
+  const ridRx = /\bId="rId(\d+)"/g;
+  let ridMatch: RegExpExecArray | null;
+  while ((ridMatch = ridRx.exec(relsXml)) !== null) {
+    maxRidNum = Math.max(maxRidNum, Number(ridMatch[1]) || 0);
+  }
+
+  let maxSheetFileNum = 0;
+  zip.forEach((path) => {
+    const m = path.match(/^xl\/worksheets\/sheet(\d+)\.xml$/i);
+    if (m) maxSheetFileNum = Math.max(maxSheetFileNum, Number(m[1]) || 0);
+  });
+
+  for (const extra of extraSheets) {
+    const safeName = sanitizeUniqueExcelSheetName(extra.name, usedNames);
+    maxSheetId += 1;
+    maxRidNum += 1;
+    maxSheetFileNum += 1;
+    const sheetPath = `xl/worksheets/sheet${maxSheetFileNum}.xml`;
+    const rId = `rId${maxRidNum}`;
+
+    zip.file(sheetPath, buildInlineStrWorksheetXml(extra.rows, extra.colWidths));
+    workbookXml = workbookXml.replace(
+      '</sheets>',
+      `<sheet name="${escapeXmlText(safeName)}" sheetId="${maxSheetId}" r:id="${rId}"/></sheets>`
+    );
+    relsXml = relsXml.replace(
+      '</Relationships>',
+      `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${maxSheetFileNum}.xml"/></Relationships>`
+    );
+    contentTypesXml = contentTypesXml.replace(
+      '</Types>',
+      `<Override PartName="/${sheetPath}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`
+    );
+  }
+
+  zip.file('xl/workbook.xml', workbookXml);
+  zip.file('xl/_rels/workbook.xml.rels', relsXml);
+  zip.file('[Content_Types].xml', contentTypesXml);
+  return await zip.generateAsync({ type: 'uint8array' });
+}
+
+export async function build312CombinedWorkbookBytes(form: Nyukan312FormData): Promise<Uint8Array> {
+  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
+  if (!isBatch || !form.batchPeople) {
+    return await generate312SinglePersonBytes(form);
+  }
+
+  const besshi = build31BesshiSheetData(form);
+  const distinctDates = new Set(
+    form.batchPeople
+      .map((p) => resolveIndividualTerminationDate(p, form))
+      .filter(Boolean)
+  );
+  const customTpl = await getOfficialNyukanTemplateBuffer('3-1-2');
+
+  if (customTpl) {
+    const primaryBytes = await generate312SinglePersonBytes(form);
+    return await appendSheetsToXlsxZipBytes(primaryBytes, [besshi]);
+  }
+
+  const usedSheetNames = new Set<string>(['参考様式第3-1-2号', besshi.name]);
+  const primaryTerminationDisplay =
+    distinctDates.size > 1
+      ? ''
+      : resolveIndividualTerminationDate(form.person, form) || form.terminationDate;
+
+  const mainWb = buildBuiltin312Workbook({
+    ...form,
+    batchPeople: undefined,
+    terminationDate: primaryTerminationDisplay,
+    supportEndDate:
+      distinctDates.size > 1 ? '' : form.supportEndDate || primaryTerminationDisplay,
+  });
+  const mainWs = mainWb.Sheets['参考様式第3-1-2号'];
+  const mainRows = XLSX.utils.sheet_to_json<unknown[]>(mainWs, { header: 1, defval: '' });
+  if (distinctDates.size > 1) {
+    mainRows.forEach((row) => {
+      for (let c = 0; c < row.length; c += 1) {
+        if (String(row[c] || '').trim() === '雇用契約終了年月日' && c + 1 < row.length) {
+          row[c + 1] = `別紙（3-1号）参照（全${form.batchPeople!.length}名・個別記載）`;
+        }
+        if (String(row[c] || '').trim() === '支援委託契約終了日' && c + 1 < row.length) {
+          row[c + 1] = `別紙（3-1号）参照（全${form.batchPeople!.length}名・個別記載）`;
+        }
+      }
+    });
+  }
+
+  const sheetsToBuild: Array<{
+    name: string;
+    rows: unknown[][];
+    colWidths: number[];
+  }> = [
+    { name: '参考様式第3-1-2号', rows: mainRows, colWidths: [24, 36, 22, 36] },
+    besshi,
+  ];
+
+  // When batch leavers have differing resignation dates, also include an individual 3-1-2 sheet per person
+  if (distinctDates.size > 1) {
+    form.batchPeople.forEach((p, idx) => {
+      const indTermDate = resolveIndividualTerminationDate(p, form);
+      const indSupportEndDate = String(p.supportEndDate || '').trim() || indTermDate;
+      const indReasonCode = p.reasonCode || form.reasonCode;
+      const indReasonCategory =
+        p.reasonCode && /^02/.test(p.reasonCode) ? 'employer' : form.reasonCategory;
+      const indWb = buildBuiltin312Workbook({
+        ...form,
+        person: p,
+        batchPeople: undefined,
+        terminationDate: indTermDate,
+        supportEndDate: indSupportEndDate,
+        reasonCode: indReasonCode,
+        reasonCategory: indReasonCategory,
+      });
+      const indWs = indWb.Sheets['参考様式第3-1-2号'];
+      const indRows = XLSX.utils.sheet_to_json<unknown[]>(indWs, { header: 1, defval: '' });
+      const shortName = String(p.fullName || `対象者${idx + 1}`).replace(/\s+/g, ' ').trim();
+      const sName = sanitizeUniqueExcelSheetName(`個別_${idx + 1}_${shortName}`, usedSheetNames);
+      sheetsToBuild.push({
+        name: sName,
+        rows: indRows,
+        colWidths: [24, 36, 22, 36],
+      });
+    });
+  }
+
+  return await buildExcelJsBufferFromAoaSheet(sheetsToBuild);
 }
 
 async function generate34SinglePersonBytes(
@@ -2366,50 +2612,18 @@ export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<str
   const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
   if (isBatch && form.batchPeople) {
     const distinctDates = new Set(
-      form.batchPeople.map((p) => (p.resignationDate || form.terminationDate || '').trim()).filter(Boolean)
+      form.batchPeople
+        .map((p) => resolveIndividualTerminationDate(p, form))
+        .filter(Boolean)
     );
-    // If batch leavers have differing resignation dates, export individual Excel per person inside a ZIP archive
-    if (distinctDates.size > 1) {
-      const zip = new JSZip();
-      for (const p of form.batchPeople) {
-        const bytes = await generate312SinglePersonBytes(form, p);
-        const fName = buildNyukanExportFileName(
-          '参考様式第3-1-2号',
-          form.company.companyName,
-          p.fullName,
-          p.resignationDate || form.terminationDate
-        );
-        zip.file(fName, bytes);
-      }
-      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
-      const abbrComp = sanitizeFileNameToken(
-        abbreviateCompanyKabushiki(form.company.companyName || ''),
-        'Company'
-      );
-      const zipName = `参考様式第3-1-2号_${abbrComp}_${form.batchPeople.length}名_一括.zip`;
-      triggerUint8ArrayZipDownload(zipBytes, zipName);
-      return zipName;
-    }
-
     const fileName = buildNyukanExportFileName(
       '参考様式第3-1-2号',
       form.company.companyName,
-      `${form.batchPeople.length}名`,
-      form.terminationDate
+      `${form.batchPeople.length}名_別紙付`,
+      distinctDates.size === 1 ? Array.from(distinctDates)[0] : ''
     );
-    const bytes = await generate312SinglePersonBytes(form);
-    triggerUint8ArrayExcelDownload(bytes, fileName);
-
-    const besshiBytes = await generate31BesshiBytes(form);
-    if (besshiBytes) {
-      const besshiName = buildNyukanExportFileName(
-        '参考様式第3-1号別紙',
-        form.company.companyName,
-        `${form.batchPeople.length}名`,
-        form.terminationDate
-      );
-      triggerUint8ArrayExcelDownload(besshiBytes, besshiName);
-    }
+    const combinedBytes = await build312CombinedWorkbookBytes(form);
+    triggerUint8ArrayExcelDownload(combinedBytes, fileName);
     return fileName;
   }
 
@@ -2514,18 +2728,31 @@ export async function exportNyukan312And34Bundle(
   const people = form312.batchPeople && form312.batchPeople.length > 1 ? form312.batchPeople : null;
   if (people) {
     const distinctDates = new Set(
-      people.map((p) => (p.resignationDate || form312.terminationDate || '').trim()).filter(Boolean)
+      people.map((p) => resolveIndividualTerminationDate(p, form312)).filter(Boolean)
     );
     if (distinctDates.size > 1) {
       const zip = new JSZip();
       const fileNames: string[] = [];
+
+      // Always include the unified 3-1-2 + 別紙（3-1号） workbook inside the bundle ZIP
+      const combinedBytes = await build312CombinedWorkbookBytes(form312);
+      const combinedName = buildNyukanExportFileName(
+        '参考様式第3-1-2号',
+        form312.company.companyName,
+        `${people.length}名_別紙付`,
+        ''
+      );
+      zip.file(combinedName, combinedBytes);
+      fileNames.push(combinedName);
+
       for (const p of people) {
+        const indTerm = resolveIndividualTerminationDate(p, form312);
         const bytes312 = await generate312SinglePersonBytes(form312, p);
         const f312 = buildNyukanExportFileName(
           '参考様式第3-1-2号',
           form312.company.companyName,
           p.fullName,
-          p.resignationDate || form312.terminationDate
+          indTerm
         );
         zip.file(f312, bytes312);
         fileNames.push(f312);
@@ -2535,7 +2762,7 @@ export async function exportNyukan312And34Bundle(
           '参考様式第3-4号',
           form34.company.companyName,
           p.fullName,
-          p.resignationDate || form34.occurrenceDate
+          indTerm || form34.occurrenceDate
         );
         zip.file(f34, bytes34);
         fileNames.push(f34);

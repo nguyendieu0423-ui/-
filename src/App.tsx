@@ -17825,7 +17825,7 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                                   ok
                                     ? uiLang === 'jp'
                                       ? '📋 FB募集投稿文をコピーしました'
-                                      : '📋 Đã copy bài đăng tuyển FB (kèm link Mendan)'
+                                      : '📋 Đã copy bài đăng tuyển FB (đã tách riêng link đặt lịch)'
                                     : t.toasts.copyFailed
                                 );
                               }}
@@ -27571,20 +27571,39 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
       {replyModal && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
           <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-[#0F172A] shadow-2xl">
-            <div className="mb-3 flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
               <h3 className="text-base font-bold text-[#0F172A]">
                 {uiLang === 'jp'
                   ? '返信文提案（VN / JP / EN / MM）'
                   : 'Gợi ý trả lời (VN / JP / EN / MM)'}
                 ：{getCandidateDisplayName(replyModal.person, uiLang)}
               </h3>
-              <button
-                type="button"
-                onClick={() => setReplyModal(null)}
-                className="rounded-lg bg-slate-100 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
-              >
-                {t.close}
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyTextSafely(SHARED_MENDAN_BOOKING_URL);
+                    showToast(
+                      ok
+                        ? uiLang === 'jp'
+                          ? `🗓️ 予約リンクをコピーしました: ${SHARED_MENDAN_BOOKING_URL}`
+                          : `🗓️ Đã copy riêng link đặt lịch: ${SHARED_MENDAN_BOOKING_URL}`
+                        : t.toasts.copyFailed
+                    );
+                  }}
+                  title={SHARED_MENDAN_BOOKING_URL}
+                  className="rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                >
+                  🗓️ 予約リンクだけコピー
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReplyModal(null)}
+                  className="rounded-lg bg-slate-100 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  {t.close}
+                </button>
+              </div>
             </div>
 
             <div className="mb-3 flex flex-wrap gap-1.5">
@@ -28448,6 +28467,23 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely(SHARED_MENDAN_BOOKING_URL);
+                      showToast(
+                        ok
+                          ? uiLang === 'jp'
+                            ? `🗓️ 予約リンクをコピーしました: ${SHARED_MENDAN_BOOKING_URL}`
+                            : `🗓️ Đã copy riêng link đặt lịch: ${SHARED_MENDAN_BOOKING_URL}`
+                          : t.toasts.copyFailed
+                      );
+                    }}
+                    title={SHARED_MENDAN_BOOKING_URL}
+                    className="rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                  >
+                    🗓️ 予約リンクだけコピー
+                  </button>
                   <button
                     type="button"
                     onClick={() => setFbPostPreviewModal(null)}

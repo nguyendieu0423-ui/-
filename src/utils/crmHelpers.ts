@@ -13478,9 +13478,9 @@ export const buildSmartReplyMessages = (
   person: Partial<Candidate> = {},
   scenario: ReplyScenario = 'first_mendan',
   kyujins: KyujinCompany[] = [],
-  mendanBookingUrl: string = SHARED_MENDAN_BOOKING_URL
+  _mendanBookingUrl: string = SHARED_MENDAN_BOOKING_URL
 ): { vi: string; jp: string; en: string; mm: string } => {
-  const bookingUrl = String(mendanBookingUrl || SHARED_MENDAN_BOOKING_URL).trim() || SHARED_MENDAN_BOOKING_URL;
+  void _mendanBookingUrl;
   const isIdLikeLabel = (raw?: string | null): boolean => {
     const s = String(raw || '').trim();
     if (!s) return true;
@@ -13716,33 +13716,33 @@ export const buildSmartReplyMessages = (
 
       if (isPtPartnerRoute) {
         return {
-          vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch phỏng vấn doanh nghiệp sắp tới của bạn ${ptCandVi} nhé:\n・Thời gian: ${ivDateVi}\n・Công ty phỏng vấn: ${ivCompVi}\n・Link đặt / đổi lịch (nếu cần): ${bookingUrl}\n\nNhờ ${ptVi} nhắn bạn ấy chuẩn bị mạng ổn định, trang phục gọn gàng và vào trước 5–10 phút giúp mình nha!`,
-          jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の企業面接のリマインド連絡です。\n・日時：${ivDateJp}\n・面接企業：${ivCompJp}\n・日程調整URL：${bookingUrl}\n\n恐れ入りますが、ご本人様へ開始5〜10分前のご準備をお声がけいただけますでしょうか。`,
-          en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming company interview:\n・Date/Time: ${ivDateEn}\n・Company: ${ivCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease remind the candidate to join 5–10 minutes early.`,
-          mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ၏ လာမည့် ကုမ္ပဏီအင်တာဗျူးအတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${ivDateMm}\n・ကုမ္ပဏီ: ${ivCompMm}\n・Link: ${bookingUrl}\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်ပြင်ဆင်ထားရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
+          vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch phỏng vấn doanh nghiệp sắp tới của bạn ${ptCandVi} nhé:\n・Thời gian: ${ivDateVi}\n・Công ty phỏng vấn: ${ivCompVi}\n\nNhờ ${ptVi} nhắn bạn ấy chuẩn bị mạng ổn định, trang phục gọn gàng và vào trước 5–10 phút giúp mình nha! Nếu cần đổi lịch phỏng vấn, vui lòng nhắn lại để bên mình xác nhận với công ty.`,
+          jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の企業面接のリマインド連絡です。\n・日時：${ivDateJp}\n・面接企業：${ivCompJp}\n\n恐れ入りますが、ご本人様へ開始5〜10分前のご準備をお声がけいただけますでしょうか。日程変更のご希望がある場合は企業様へ調整いたしますのでお知らせください。`,
+          en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming company interview:\n・Date/Time: ${ivDateEn}\n・Company: ${ivCompEn}\n\nPlease remind the candidate to join 5–10 minutes early. Let us know if rescheduling is needed so we can coordinate with the company.`,
+          mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ၏ လာမည့် ကုမ္ပဏီအင်တာဗျူးအတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${ivDateMm}\n・ကုမ္ပဏီ: ${ivCompMm}\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်ပြင်ဆင်ထားရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
         };
       }
       return {
-        vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch phỏng vấn doanh nghiệp sắp tới:\n・Thời gian: ${ivDateVi}\n・Công ty phỏng vấn: ${ivCompVi}\n・Link đặt / đổi lịch (nếu cần): ${bookingUrl}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn thì nhắn mình ngay nha!`,
-        jp: `${nameJp}、こんにちは！企業面接のリマインド連絡です。\n・日時：${ivDateJp}\n・面接企業：${ivCompJp}\n・日程調整URL：${bookingUrl}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習や日程変更のご希望があればいつでもご連絡ください！`,
-        en: `Hello ${nameEn}! This is a friendly reminder for your upcoming company interview:\n・Date/Time: ${ivDateEn}\n・Company: ${ivCompEn}\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep!`,
-        mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် ကုမ္ပဏီအင်တာဗျူးအတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${ivDateMm}\n・ကုမ္ပဏီ: ${ivCompMm}\n・ရက်ချိန်းယူရန် / ပြောင်းလဲရန် Link: ${bookingUrl}\n\nအချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်၍ အင်တာနက်လိုင်းနှင့် ဝတ်စားဆင်ယင်မှုကို ပြင်ဆင်ထားပေးပါနော်။ အင်တာဗျူးအတွက် ကြိုတင်လေ့ကျင့်လိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
+        vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch phỏng vấn doanh nghiệp sắp tới:\n・Thời gian: ${ivDateVi}\n・Công ty phỏng vấn: ${ivCompVi}\n\nBạn nhớ kiểm tra đường truyền mạng, trang phục gọn gàng và vào trước giờ hẹn 5–10 phút nhé. Nếu cần hỗ trợ luyện tập câu hỏi phỏng vấn hoặc đổi lịch thì nhắn mình ngay nha!`,
+        jp: `${nameJp}、こんにちは！企業面接のリマインド連絡です。\n・日時：${ivDateJp}\n・面接企業：${ivCompJp}\n\n当日は開始5〜10分前にご準備をお願いいたします。事前練習や日程変更のご希望があればいつでもご連絡ください！`,
+        en: `Hello ${nameEn}! This is a friendly reminder for your upcoming company interview:\n・Date/Time: ${ivDateEn}\n・Company: ${ivCompEn}\n\nPlease be ready 5–10 minutes early in neat attire. Let me know if you need any interview prep or need to reschedule!`,
+        mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် ကုမ္ပဏီအင်တာဗျူးအတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${ivDateMm}\n・ကုမ္ပဏီ: ${ivCompMm}\n\nအချိန်မတိုင်မီ ၅-၁၀ မိနစ် ကြိုတင်၍ အင်တာနက်လိုင်းနှင့် ဝတ်စားဆင်ယင်မှုကို ပြင်ဆင်ထားပေးပါနော်။ အင်တာဗျူးအတွက် ကြိုတင်လေ့ကျင့်လိုပါက သို့မဟုတ် အချိန်ပြောင်းလိုပါက ဆက်သွယ်နိုင်ပါသည်။`,
       };
     }
 
     if (isPtPartnerRoute) {
       return {
-        vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch tư vấn / trao đổi sắp tới của bạn ${ptCandVi} với bên mình nhé:\n・Thời gian: ${dateTextVi}\n・Nội dung: Buổi tư vấn / trao đổi nguyện vọng và định hướng đơn phù hợp\n・Link đặt / đổi lịch: ${bookingUrl}\n\nNhờ ${ptVi} nhắn bạn ấy kiểm tra mạng ổn định và vào trước giờ hẹn khoảng 5 phút giúp mình nha!`,
-        jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}との面談・相談のリマインド連絡です。\n・日時：${dateTextJp}\n・内容：面談・相談（ご希望条件や求人のご案内）\n・面談予約・日程調整URL：${bookingUrl}\n\n恐れ入りますが、ご本人様へ開始5分前を目安にご準備をお声がけいただけますでしょうか。`,
-        en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming consultation / briefing session with us:\n・Date/Time: ${dateTextEn}\n・Details: Consultation on job preferences and matching openings\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease remind the candidate to join about 5 minutes early.`,
-        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} နှင့် လာမည့် ဆွေးနွေးတိုင်ပင်မှု (Mendan) အတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・အကြောင်းအရာ: ဆွေးနွေးတိုင်ပင်မှု (လိုအပ်ချက်နှင့် အလုပ်ရွေးချယ်မှု)\n・Link: ${bookingUrl}\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅ မိနစ်ခန့် ကြိုတင်ဝင်ရောက်ရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
+        vi: `Chào ${ptVi}, nhờ bạn nhắc giúp lịch tư vấn / trao đổi sắp tới của bạn ${ptCandVi} với bên mình nhé:\n・Thời gian: ${dateTextVi}\n・Nội dung: Buổi tư vấn / trao đổi nguyện vọng và định hướng đơn phù hợp\n\nNhờ ${ptVi} nhắn bạn ấy kiểm tra mạng ổn định và vào trước giờ hẹn khoảng 5 phút giúp mình nha! Nếu cần đổi giờ thì báo mình để gửi lại link đặt lịch riêng.`,
+        jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}との面談・相談のリマインド連絡です。\n・日時：${dateTextJp}\n・内容：面談・相談（ご希望条件や求人のご案内）\n\n恐れ入りますが、ご本人様へ開始5分前を目安にご準備をお声がけいただけますでしょうか。日程変更が必要な場合は予約リンクを別送いたします。`,
+        en: `Hello ${ptEn}, here is a reminder for ${ptCandEn}'s upcoming consultation / briefing session with us:\n・Date/Time: ${dateTextEn}\n・Details: Consultation on job preferences and matching openings\n\nPlease remind the candidate to join about 5 minutes early. Let us know if you need the booking link sent separately to reschedule.`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} နှင့် လာမည့် ဆွေးနွေးတိုင်ပင်မှု (Mendan) အတွက် ကြိုတင်သတိပေးအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・အကြောင်းအရာ: ဆွေးနွေးတိုင်ပင်မှု (လိုအပ်ချက်နှင့် အလုပ်ရွေးချယ်မှု)\n\nကိုယ်စားလှယ်အား အချိန်မတိုင်မီ ၅ မိနစ်ခန့် ကြိုတင်ဝင်ရောက်ရန် ပြောကြားပေးပါခင်ဗျာ/ရှင်။`,
       };
     }
     return {
-      vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn tư vấn / trao đổi sắp tới cùng bên mình:\n・Thời gian: ${dateTextVi}\n・Nội dung: Buổi tư vấn / trao đổi nguyện vọng và tìm đơn phù hợp\n・Link đặt / đổi lịch (nếu cần): ${bookingUrl}\n\nBạn nhớ kiểm tra đường truyền mạng và vào trước giờ hẹn khoảng 5 phút nhé. Nếu cần đổi giờ hoặc muốn gửi thêm yêu cầu trước buổi trao đổi thì nhắn mình ngay nha!`,
-      jp: `${nameJp}、こんにちは！面談・相談のリマインド連絡です。\n・日時：${dateTextJp}\n・内容：面談・相談（ご希望条件や求人のご案内）\n・面談予約・日程調整URL：${bookingUrl}\n\n当日は開始5分前を目安にご準備をお願いいたします。日程変更や事前に確認したい点があればいつでもご連絡ください！`,
-      en: `Hello ${nameEn}! This is a friendly reminder for your upcoming consultation / briefing with us:\n・Date/Time: ${dateTextEn}\n・Details: Consultation on your job preferences and suitable openings\n・Booking / Reschedule Link: ${bookingUrl}\n\nPlease join about 5 minutes early with a stable connection. Let me know if you need to reschedule or share any questions in advance!`,
-      mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် ဆွေးနွေးတိုင်ပင်မှု (Mendan) အတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・အကြောင်းအရာ: ဆွေးနွေးတိုင်ပင်မှု (အလုပ်လိုအပ်ချက်နှင့် သင့်တော်သောအလုပ်များ)\n・ရက်ချိန်းယူရန် / ပြောင်းလဲရန် Link: ${bookingUrl}\n\nအချိန်မတိုင်မီ ၅ မိနစ်ခန့် ကြိုတင်၍ အင်တာနက်လိုင်းကို စစ်ဆေးထားပေးပါနော်။ ရက်ချိန်းပြောင်းလိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
+      vi: `Chào ${nameVi}! Mình nhắn nhắc bạn lịch hẹn tư vấn / trao đổi sắp tới cùng bên mình:\n・Thời gian: ${dateTextVi}\n・Nội dung: Buổi tư vấn / trao đổi nguyện vọng và tìm đơn phù hợp\n\nBạn nhớ kiểm tra đường truyền mạng và vào trước giờ hẹn khoảng 5 phút nhé. Nếu cần đổi giờ thì nhắn mình ngay để mình hỗ trợ hoặc gửi riêng link đặt lịch nha!`,
+      jp: `${nameJp}、こんにちは！面談・相談のリマインド連絡です。\n・日時：${dateTextJp}\n・内容：面談・相談（ご希望条件や求人のご案内）\n\n当日は開始5分前を目安にご準備をお願いいたします。日程変更や事前に確認したい点があればいつでもご連絡ください！（変更用リンクが必要な場合は別送いたします）`,
+      en: `Hello ${nameEn}! This is a friendly reminder for your upcoming consultation / briefing with us:\n・Date/Time: ${dateTextEn}\n・Details: Consultation on your job preferences and suitable openings\n\nPlease join about 5 minutes early with a stable connection. Let me know if you need to reschedule or want the booking link sent separately!`,
+      mm: `မင်္ဂလာပါ ${nameMm}! လာမည့် ဆွေးနွေးတိုင်ပင်မှု (Mendan) အတွက် ကြိုတင်သတိပေးအကြောင်းကြားအပ်ပါသည် -\n・အချိန်: ${dateTextMm}\n・အကြောင်းအရာ: ဆွေးနွေးတိုင်ပင်မှု (အလုပ်လိုအပ်ချက်နှင့် သင့်တော်သောအလုပ်များ)\n\nအချိန်မတိုင်မီ ၅ မိနစ်ခန့် ကြိုတင်၍ အင်တာနက်လိုင်းကို စစ်ဆေးထားပေးပါနော်။ ရက်ချိန်းပြောင်းလိုပါက အချိန်မရွေး ဆက်သွယ်နိုင်ပါသည်။`,
     };
   }
 
@@ -13817,19 +13817,19 @@ export const buildSmartReplyMessages = (
   if (scenario === 'proxy_referral') {
     if (isPtPartnerRoute) {
       return {
-        vi: `Chào ${ptVi}! Cảm ơn bạn đã giới thiệu bạn ${ptCandVi} sang bên mình hỗ trợ tìm việc Tokutei nhé.\nNhờ ${ptVi} gửi giúp mình link đặt lịch Mendan miễn phí này cho ${ptCandVi} (hoặc nhắn giúp mình khung giờ bạn ấy tiện nghe máy) để bên mình trao đổi trực tiếp và tiến cử đơn nhanh nhất ạ:\n👉 Link đặt lịch Mendan (15 phút): ${bookingUrl}`,
-        jp: `${ptJp}、いつもお世話になっております！\nご紹介いただいた${ptCandJp}の件ですが、直接ご本人のご希望条件や日本語レベルを確認して最適な求人をご案内できるよう、ぜひ以下の無料オンライン面談予約リンクをご本人様へご共有いただくか、ご面談可能なお時間帯をお知らせいただけますでしょうか。\n👉 面談予約リンク（約15分）：${bookingUrl}`,
-        en: `Hello ${ptEn}, thank you for introducing ${ptCandEn}!\nPlease share this free 15-minute Mendan booking link with the candidate (or send their available time) so we can match the best openings quickly:\n👉 Mendan Booking Link: ${bookingUrl}`,
-        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ကို မိတ်ဆက်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nတိုက်ရိုက်ဆွေးနွေးပြီး အကောင်းဆုံးအလုပ်များ ရှာဖွေပေးနိုင်ရန် အောက်ပါ အခမဲ့ Mendan Link ကို ${ptCandMm} ထံသို့ မျှဝေပေးပါခင်ဗျာ/ရှင် -\n👉 Mendan ရက်ချိန်း Link (၁၅ မိနစ်): ${bookingUrl}`,
+        vi: `Chào ${ptVi}! Cảm ơn bạn đã giới thiệu bạn ${ptCandVi} sang bên mình hỗ trợ tìm việc Tokutei nhé.\nNhờ ${ptVi} nhắn giúp mình khung giờ ${ptCandVi} tiện nghe máy (hoặc cho mình gửi riêng link đặt lịch tư vấn Mendan 15 phút) để bên mình trao đổi trực tiếp và tiến cử đơn nhanh nhất ạ!`,
+        jp: `${ptJp}、いつもお世話になっております！\nご紹介いただいた${ptCandJp}の件ですが、直接ご本人のご希望条件や日本語レベルを確認して最適な求人をご案内できるよう、ご面談可能なお時間帯をお知らせいただけますでしょうか。（無料オンライン面談の予約リンクは必要に応じて別送いたします）`,
+        en: `Hello ${ptEn}, thank you for introducing ${ptCandEn}!\nPlease share their available time so we can speak directly and match the best openings quickly. (We can send the free 15-min consultation booking link separately!)`,
+        mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ကို မိတ်ဆက်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nတိုက်ရိုက်ဆွေးနွေးပြီး အကောင်းဆုံးအလုပ်များ ရှာဖွေပေးနိုင်ရန် ${ptCandMm} အဆင်ပြေမည့်အချိန်ကို ပြောပြပေးပါခင်ဗျာ/ရှင်။ (အခမဲ့ Mendan ရက်ချိန်း Link ကို သီးသန့်ပို့ပေးနိုင်ပါသည်)`,
       };
     }
     const refLabelVi = proxyName ? `bạn ${proxyName}` : 'bạn';
     const refLabelJp = proxyName ? `${proxyName}様` : 'ご担当者様';
     return {
-      vi: `Chào ${refLabelVi}! Cảm ơn bạn đã giới thiệu và kết nối hỗ trợ tìm việc Tokutei giúp ${nameVi} nhé.\nĐể bên mình có thể trao đổi trực tiếp, kiểm tra trình độ tiếng Nhật và chọn đơn phù hợp nhất cho ${nameVi}, bạn gửi giúp mình link đặt lịch Mendan miễn phí này cho ${nameVi} (hoặc nhắn SĐT/Facebook trực tiếp của bạn ấy) để chọn giờ gọi tiện nhất nha:\n👉 Link đặt lịch Mendan (15 phút): ${bookingUrl}`,
-      jp: `${refLabelJp}、お世話になっております！${nameJp}のお仕事探しについてご相談・ご紹介いただきありがとうございます。\n直接ご本人のご希望条件や日本語レベルを伺い最適な求人をご案内できるよう、ぜひ以下の無料オンライン面談予約リンクをご本人様へご共有いただくか、ご本人のご連絡先をお知らせいただけますでしょうか。\n👉 面談予約リンク（約15分）：${bookingUrl}`,
-      en: `Hello! Thank you for reaching out on behalf of ${nameEn} regarding Tokutei Ginou job support.\nSo we can speak directly with ${nameEn} and match the best openings, please share this free 15-minute Mendan booking link directly with them (or send their direct contact info):\n👉 Mendan Booking Link: ${bookingUrl}`,
-      mm: `မင်္ဂလာပါ! ${nameMm} အတွက် Tokutei အလုပ်အကိုင်ရှာဖွေရေး မိတ်ဆက်ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nကာယကံရှင်ကိုယ်တိုင်နှင့် တိုက်ရိုက်ဆွေးနွေးပြီး အသင့်တော်ဆုံးအလုပ်များ ရှာဖွေပေးနိုင်ရန် အောက်ပါ အခမဲ့ Mendan ရက်ချိန်းယူရန် Link ကို ${nameMm} ထံသို့ မျှဝေပေးပါ (သို့မဟုတ် ဖုန်းနံပါတ်/Facebook တိုက်ရိုက် ပေးပို့ပေးပါ) ခင်ဗျာ/ရှင် -\n👉 Mendan ရက်ချိန်း Link (၁၅ မိနစ်): ${bookingUrl}`,
+      vi: `Chào ${refLabelVi}! Cảm ơn bạn đã giới thiệu và kết nối hỗ trợ tìm việc Tokutei giúp ${nameVi} nhé.\nĐể bên mình có thể trao đổi trực tiếp, kiểm tra trình độ tiếng Nhật và chọn đơn phù hợp nhất cho ${nameVi}, bạn nhắn giúp mình SĐT/Facebook trực tiếp hoặc khung giờ bạn ấy tiện nghe máy nha! (Link đặt lịch Mendan 15 phút mình có thể gửi riêng nếu cần.)`,
+      jp: `${refLabelJp}、お世話になっております！${nameJp}のお仕事探しについてご相談・ご紹介いただきありがとうございます。\n直接ご本人のご希望条件や日本語レベルを伺い最適な求人をご案内できるよう、ご本人のご連絡先またはご面談可能なお時間帯をお知らせいただけますでしょうか。（無料オンライン面談の予約リンクは必要に応じて別送いたします）`,
+      en: `Hello! Thank you for reaching out on behalf of ${nameEn} regarding Tokutei Ginou job support.\nSo we can speak directly with ${nameEn} and match the best openings, please share their direct contact info or available time! (The free 15-min consultation booking link can be sent separately.)`,
+      mm: `မင်္ဂလာပါ! ${nameMm} အတွက် Tokutei အလုပ်အကိုင်ရှာဖွေရေး မိတ်ဆက်ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nကာယကံရှင်ကိုယ်တိုင်နှင့် တိုက်ရိုက်ဆွေးနွေးပြီး အသင့်တော်ဆုံးအလုပ်များ ရှာဖွေပေးနိုင်ရန် ဖုန်းနံပါတ်/Facebook တိုက်ရိုက် သို့မဟုတ် အဆင်ပြေမည့်အချိန်ကို ပေးပို့ပေးပါခင်ဗျာ/ရှင်။ (အခမဲ့ Mendan ရက်ချိန်း Link ကို သီးသန့်ပို့ပေးနိုင်ပါသည်)`,
     };
   }
 
@@ -14009,18 +14009,18 @@ export const buildSmartReplyMessages = (
   // Default: scenario === 'first_mendan'
   if (isPtPartnerRoute) {
     return {
-      vi: `Chào ${ptVi}, cảm ơn bạn đã luôn đồng hành hỗ trợ!\nVề hồ sơ bạn ${ptCandVi} do bên bạn giới thiệu, bên mình hỗ trợ miễn phí 100% từ khâu hoàn thiện Rirekisho đến luyện phỏng vấn và xin visa.\n${missingPtVi}\n\nNhờ ${ptVi} gửi giúp mình link đặt lịch Mendan 15 phút cho ${ptCandVi} hoặc nhắn giúp khung giờ bạn ấy tiện nghe máy nhé:\n👉 Link đặt lịch Mendan: ${bookingUrl}`,
-      jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の件ですが、履歴書作成から面接対策・ビザ申請まで完全無料でサポートしております。\n${missingPtJp}\n\n以下のリンクをご本人様へご共有いただくか、ご面談可能な日時をお知らせいただけますでしょうか：\n👉 面談予約リンク（約15分）：${bookingUrl}`,
-      en: `Hello ${ptEn}, thank you for introducing ${ptCandEn}!\nWe provide 100% free support from Rirekisho creation to interview coaching and visa procedures.\n${missingPtEn}\n\nPlease share this 15-minute Mendan booking link with ${ptCandEn} or reply with their available time:\n👉 Mendan Booking Link: ${bookingUrl}`,
-      mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ကို မိတ်ဆက်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nCV ပြင်ဆင်ခြင်းမှ ဗီဇာလျှောက်ထားခြင်းအထိ ၁၀၀% အခမဲ့ ကူညီပေးပါသည်။\n${missingPtMm}\n\nအောက်ပါ Link ကို ${ptCandMm} ထံသို့ မျှဝေပေးပါ သို့မဟုတ် အဆင်ပြေမည့်အချိန်ကို ပြောပြပေးပါ -\n👉 Mendan ရက်ချိန်း Link: ${bookingUrl}`,
+      vi: `Chào ${ptVi}, cảm ơn bạn đã luôn đồng hành hỗ trợ!\nVề hồ sơ bạn ${ptCandVi} do bên bạn giới thiệu, bên mình hỗ trợ miễn phí 100% từ khâu hoàn thiện Rirekisho đến luyện phỏng vấn và xin visa.\n${missingPtVi}\n\nNhờ ${ptVi} nhắn giúp mình khung giờ ${ptCandVi} tiện trao đổi tư vấn (hoặc báo để mình gửi riêng link đặt lịch Mendan 15 phút) nhé!`,
+      jp: `${ptJp}、いつもお世話になっております。\nご紹介いただいた${ptCandJp}の件ですが、履歴書作成から面接対策・ビザ申請まで完全無料でサポートしております。\n${missingPtJp}\n\nご面談・相談が可能なお時間帯をお知らせいただけますでしょうか。（予約リンクは必要に応じて別送いたします）`,
+      en: `Hello ${ptEn}, thank you for introducing ${ptCandEn}!\nWe provide 100% free support from Rirekisho creation to interview coaching and visa procedures.\n${missingPtEn}\n\nPlease reply with ${ptCandEn}'s available time for a short consultation (we can send the booking link separately if preferred).`,
+      mm: `မင်္ဂလာပါ ${ptMm}! ${ptCandMm} ကို မိတ်ဆက်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nCV ပြင်ဆင်ခြင်းမှ ဗီဇာလျှောက်ထားခြင်းအထိ ၁၀၀% အခမဲ့ ကူညီပေးပါသည်။\n${missingPtMm}\n\n${ptCandMm} ဆွေးနွေးရန် အဆင်ပြေမည့်အချိန်ကို ပြောပြပေးပါခင်ဗျာ/ရှင်။ (ရက်ချိန်း Link ကို သီးသန့်ပို့ပေးနိုင်ပါသည်)`,
     };
   }
 
   return {
-    vi: `Chào ${nameVi}! Cảm ơn bạn đã liên hệ tư vấn việc làm Tokutei Ginou.\nBên mình hỗ trợ miễn phí 100% từ khâu làm hồ sơ (CV / Rirekisho) đến luyện phỏng vấn và xin visa.\n${missingVi}\n\nBạn có thể bấm chọn trực tiếp khung giờ Mendan 15 phút tiện nhất cho bạn tại link này nhé:\n👉 Link đặt lịch Mendan: ${bookingUrl}\nHoặc nhắn lại khung giờ hôm nay/ngày mai bạn rảnh để mình gọi tư vấn đơn phù hợp nhất cho bạn nha!`,
-    jp: `${nameJp}、こんにちは！特定技能のお仕事相談にお問い合わせいただきありがとうございます。\n履歴書作成から面接対策・ビザ申請まで完全無料でサポートしております。\n${missingJp}\n\n以下のリンクより、ご都合の良い15分間のオンライン面談日時をそのままご予約いただけます：\n👉 面談予約リンク：${bookingUrl}\nもし本日または明日でご都合の良いお時間帯がございましたら、メッセージでお知らせいただいても大丈夫です！`,
-    en: `Hello ${nameEn}! Thank you for reaching out regarding Tokutei Ginou job support.\nWe provide 100% free support from resume preparation to interview coaching and visa procedures.\n${missingEn}\n\nYou can directly book a convenient 15-minute Mendan slot using this link:\n👉 Mendan Booking Link: ${bookingUrl}\nOr simply reply with your available time today or tomorrow!`,
-    mm: `မင်္ဂလာပါ ${nameMm}! Tokutei Ginou အလုပ်အကိုင်အကြံဉာဏ်အတွက် ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nCV ဖောင်ပြင်ဆင်ခြင်းမှ အင်တာဗျူးလေ့ကျင့်ပေးခြင်းနှင့် ဗီဇာလျှောက်ထားခြင်းအထိ ၁၀၀% အခမဲ့ ကူညီဆောင်ရွက်ပေးပါသည်။\n${missingMm}\n\nအောက်ပါ Link မှတစ်ဆင့် သင်အဆင်ပြေမည့် ၁၅ မိနစ် Mendan အချိန်ကို တိုက်ရိုက်ရွေးချယ် ဘွတ်ကင်တင်နိုင်ပါသည် -\n👉 Mendan ရက်ချိန်း Link: ${bookingUrl}\nသို့မဟုတ် ယနေ့/မနက်ဖြန် အဆင်ပြေမည့်အချိန်ကို မက်ဆေ့ချ်ဖြင့် ပြန်လည်ပြောပြပေးနိုင်ပါသည်!`,
+    vi: `Chào ${nameVi}! Cảm ơn bạn đã liên hệ tư vấn việc làm Tokutei Ginou.\nBên mình hỗ trợ miễn phí 100% từ khâu làm hồ sơ (CV / Rirekisho) đến luyện phỏng vấn và xin visa.\n${missingVi}\n\nBạn nhắn lại khung giờ hôm nay/ngày mai bạn rảnh để mình gọi trao đổi tư vấn đơn phù hợp nhất cho bạn nha! (Nếu bạn muốn tự chọn giờ trên lịch, mình sẽ gửi riêng link đặt lịch Mendan 15 phút cho bạn nhé.)`,
+    jp: `${nameJp}、こんにちは！特定技能のお仕事相談にお問い合わせいただきありがとうございます。\n履歴書作成から面接対策・ビザ申請まで完全無料でサポートしております。\n${missingJp}\n\n本日または明日でご都合の良いお時間帯がございましたら、メッセージでお知らせください！（ご自身で日時を選びたい場合は、面談予約リンクを別にお送りいたします）`,
+    en: `Hello ${nameEn}! Thank you for reaching out regarding Tokutei Ginou job support.\nWe provide 100% free support from resume preparation to interview coaching and visa procedures.\n${missingEn}\n\nPlease reply with your available time today or tomorrow for a quick consultation! (If you prefer to pick a slot yourself, I can send the 15-minute booking link separately.)`,
+    mm: `မင်္ဂလာပါ ${nameMm}! Tokutei Ginou အလုပ်အကိုင်အကြံဉာဏ်အတွက် ဆက်သွယ်ပေးသည့်အတွက် ကျေးဇူးတင်ပါသည်။\nCV ဖောင်ပြင်ဆင်ခြင်းမှ အင်တာဗျူးလေ့ကျင့်ပေးခြင်းနှင့် ဗီဇာလျှောက်ထားခြင်းအထိ ၁၀၀% အခမဲ့ ကူညီဆောင်ရွက်ပေးပါသည်။\n${missingMm}\n\nယနေ့/မနက်ဖြန် အဆင်ပြေမည့်အချိန်ကို မက်ဆေ့ချ်ဖြင့် ပြန်လည်ပြောပြပေးနိုင်ပါသည်! (ကိုယ်တိုင် အချိန်ရွေးချယ်လိုပါက ၁၅ မိနစ် Mendan ရက်ချိန်း Link ကို သီးသန့်ပို့ပေးပါမည်)`,
   };
 };
 
@@ -15030,7 +15030,7 @@ export const buildFbJobRecruitPostCopy = (
       .split('\n')
       .map((line) => (hasVietnameseLeakage(line) ? sanitizeTextForJpOutput(stripVietnameseParentheticals(line)) : line))
       .join('\n');
-    return `${body}\n\n📩 ご応募・オンライン面談（無料）のご予約はこちら：\n👉 ${SHARED_MENDAN_BOOKING_URL}`;
+    return `${body}\n\n📩 ご応募・ご相談はメッセージ（DM）またはコメントにてお気軽にお知らせください！（無料オンライン面談の予約リンクは個別にお送りします）`;
   }
 
   const jobCode = formatAnonymousJobCodeBadge(comp, slot);
@@ -15098,8 +15098,7 @@ export const buildFbJobRecruitPostCopy = (
       `🏠 Housing: ${housing}`,
       '',
       '✅ 100% Free Support: Resume (Rirekisho) creation, interview coaching & visa renewal/change!',
-      '📩 Apply & book your free 15-min consultation slot here:',
-      `👉 ${SHARED_MENDAN_BOOKING_URL}`,
+      '📩 Interested? Send us a DM or comment below! (The free 15-min consultation booking link is shared separately in chat.)',
     ].join('\n');
   }
 
@@ -15126,13 +15125,12 @@ export const buildFbJobRecruitPostCopy = (
       `🏠 အဆောင် / ထောက်ပံ့မှု - ${housing}`,
       '',
       '✅ ၁၀၀% အခမဲ့ ကူညီဆောင်ရွက်ပေးမှု - CV (Rirekisho) ပြင်ဆင်ခြင်း၊ အင်တာဗျူးလေ့ကျင့်ပေးခြင်းနှင့် ဗီဇာလျှောက်ထားခြင်း!',
-      '📩 လျှောက်ထားရန်နှင့် ၁၅ မိနစ် အခမဲ့ Mendan ရက်ချိန်းယူရန်:',
-      `👉 ${SHARED_MENDAN_BOOKING_URL}`,
+      '📩 စိတ်ဝင်စားပါက DM သို့မဟုတ် Comment ဖြင့် ဆက်သွယ်နိုင်ပါသည်! (၁၅ မိနစ် အခမဲ့ Mendan ရက်ချိန်း Link ကို သီးသန့်ပို့ပေးပါမည်)',
     ].join('\n');
   }
 
   const body = buildAnonymousJobPostText(comp, slot, 'vi');
-  return `${body}\n\n📩 Đăng ký ứng tuyển & đặt lịch tư vấn miễn phí (15 phút) tại đây:\n👉 ${SHARED_MENDAN_BOOKING_URL}\n(Hỗ trợ hoàn thiện hồ sơ CV / Rirekisho & xin visa trọn gói 0đ phí!)`;
+  return `${body}\n\n📩 Quan tâm ứng tuyển? Nhắn tin (Inbox) hoặc bình luận bên dưới để bên mình gửi thông tin chi tiết & hỗ trợ tư vấn miễn phí nhé!\n(Hỗ trợ hoàn thiện hồ sơ CV / Rirekisho & xin visa trọn gói 0đ phí! Link đặt lịch Mendan được gửi riêng.)`;
 };
 
 export interface CandidateLifecycleLinkSets {

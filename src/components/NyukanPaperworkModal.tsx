@@ -1969,6 +1969,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                           <th className="border-b px-2 py-1.5">在留カード番号</th>
                           <th className="border-b px-2 py-1.5">住居地</th>
                           <th className="border-b px-2 py-1.5">特定産業分野</th>
+                          <th className="border-b px-2 py-1.5">雇用契約終了年月日（退職日）</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
@@ -2036,6 +2037,27 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                               />
                             </td>
                             <td className="px-2 py-1.5">{bp.industry || '-'}</td>
+                            <td className="px-2 py-1.5">
+                              <input
+                                type="date"
+                                value={bp.resignationDate || ''}
+                                onChange={(e) => {
+                                  const nextDate = e.target.value;
+                                  setBatchPeople((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            resignationDate: nextDate,
+                                            supportEndDate: nextDate || item.supportEndDate,
+                                          }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                className="rounded border px-1 py-0.5 font-mono"
+                              />
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -3968,6 +3990,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                           <th className="border border-black p-1">国籍</th>
                           <th className="border border-black p-1">在留カード</th>
                           <th className="border border-black p-1">分野</th>
+                          <th className="border border-black p-1">雇用契約終了年月日（退職日）</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -3980,6 +4003,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                             <td className="border border-black p-1">{bp.nationality}</td>
                             <td className="border border-black p-1">{bp.residenceCardNumber}</td>
                             <td className="border border-black p-1">{bp.industry}</td>
+                            <td className="border border-black p-1">{bp.resignationDate || '-'}</td>
                           </tr>
                         ))}
                       </tbody>
