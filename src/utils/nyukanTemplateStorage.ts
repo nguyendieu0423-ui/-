@@ -2310,8 +2310,11 @@ async function generate312SinglePersonBytes(
   const effectiveTerminationDate = personOverride
     ? resolveIndividualTerminationDate(personOverride, form)
     : form.terminationDate || resolveIndividualTerminationDate(effectivePerson, form);
+  const isBatchMode = Boolean(form.batchPeople && form.batchPeople.length > 1);
   const effectiveSupportEndDate =
-    effectivePerson.supportEndDate || effectiveTerminationDate || form.supportEndDate || '';
+    String(effectivePerson.supportEndDate || '').trim() ||
+    effectiveTerminationDate ||
+    (!isBatchMode ? String(form.supportEndDate || '').trim() : '');
   const effectiveReasonCode = effectivePerson.reasonCode || form.reasonCode;
   const effectiveReasonCategory =
     effectivePerson.reasonCode && /^02/.test(effectivePerson.reasonCode)
@@ -3176,7 +3179,8 @@ export async function build312CombinedWorkbookBytes(
       : await getOfficialNyukanTemplateBuffer('3-1-besshi');
 
   if (customTpl) {
-    const primaryBytes = await generate312SinglePersonBytes(form, form.person, customTpl);
+    const primaryPerson = form.batchPeople[0] || form.person;
+    const primaryBytes = await generate312SinglePersonBytes(form, primaryPerson, customTpl);
 
     // Prepare official 3-1-besshi sheets (chunked at 21 rows per official government form)
     const besshiChunks: Array<{ sheetName: string; bytes: Uint8Array; rowCount: number }> = [];
@@ -3374,6 +3378,152 @@ export async function exportNyukan312Excel(form: Nyukan312FormData): Promise<str
   const bytes = await generate312SinglePersonBytes(form);
   triggerUint8ArrayExcelDownload(bytes, fileName);
   return fileName;
+}
+
+export async function build31BesshiOnlyBytes(
+  form: Nyukan312FormData,
+  templateOverride?: ArrayBuffer | null
+): Promise<{ bytes: Uint8Array; isZip: boolean; partCount: number }> {
+  const peopleRaw =
+    form.batchPeople && form.batchPeople.length > 0 ? form.batchPeople : [form.person];
+  const normalizedPeople: NyukanPersonData[] = peopleRaw.map((p) => {
+    const indTerm = resolveIndividualTerminationDate(p, form);
+    return {
+      ...p,
+      resignationDate: indTerm,
+      supportEndDate: String(p.supportEndDate || '').trim() || indTerm,
+    };
+  });
+
+  const besshiTpl =
+    templateOverride !== undefined
+      ? templateOverride
+      : await getOfficialNyukanTemplateBuffer('3-1-besshi');
+
+  if (besshiTpl) {
+    const chunkBytesList: Uint8Array[] = [];
+    for (let start = 0; start < normalizedPeople.length; start += 21) {
+      const chunk = normalizedPeople.slice(start, start + 21);
+      const patches = computeLabelBasedPatches(besshiTpl, '3-1-besshi', {
+        batchPeople: chunk,
+        terminationDate: '',
+        supportEndDate: '',
+        submissionDate: form.submissionDate,
+        reasonCode: form.reasonCode,
+        reasonCategory: form.reasonCategory,
+        reasonDetailNote: form.reasonDetailNote,
+        company: form.company,
+        supportOrg: form.supportOrg,
+      });
+      const outChunk = await applyPatchesToOfficialExcelTemplate(besshiTpl, patches, {
+        pageOrientation: 'landscape',
+        fitToHeight: 1,
+      });
+      chunkBytesList.push(outChunk);
+    }
+
+    if (chunkBytesList.length === 1) {
+      return { bytes: chunkBytesList[0], isZip: false, partCount: 1 };
+    }
+
+    const zip = new JSZip();
+    const abbrComp = sanitizeFileNameToken(
+      abbreviateCompanyKabushiki(form.company.companyName || ''),
+      '企業'
+    );
+    chunkBytesList.forEach((b, idx) => {
+      zip.file(`参考様式第3-1号別紙_${abbrComp}_part${idx + 1}.xlsx`, b);
+    });
+    const zipBytes = await zip.generateAsync({
+      type: 'uint8array',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    });
+    return { bytes: zipBytes, isZip: true, partCount: chunkBytesList.length };
+  }
+
+  // Fallback only if official template cannot be loaded at all
+  const besshi = build31BesshiSheetData({
+    ...form,
+    batchPeople: normalizedPeople,
+  });
+  const bytes = await buildExcelJsBufferFromAoaSheet([besshi]);
+  return { bytes, isZip: false, partCount: 1 };
+}
+
+export async function exportNyukan31BesshiOnlyExcel(form: Nyukan312FormData): Promise<string> {
+  const peopleCount =
+    form.batchPeople && form.batchPeople.length > 0 ? form.batchPeople.length : 1;
+  const abbrComp = sanitizeFileNameToken(
+    abbreviateCompanyKabushiki(form.company.companyName || ''),
+    '企業'
+  );
+  const { bytes, isZip } = await build31BesshiOnlyBytes(form);
+  if (isZip) {
+    const zipName = `参考様式第3-1号別紙_${abbrComp}_${peopleCount}名.zip`;
+    triggerUint8ArrayZipDownload(bytes, zipName);
+    return zipName;
+  }
+  const fileName = `参考様式第3-1号別紙_${abbrComp}_${peopleCount}名.xlsx`;
+  triggerUint8ArrayExcelDownload(bytes, fileName);
+  return fileName;
+}
+
+export async function build312IndividualZipBytes(
+  form: Nyukan312FormData,
+  templateOverride?: ArrayBuffer | null
+): Promise<{ bytes: Uint8Array; fileNames: string[] }> {
+  const people =
+    form.batchPeople && form.batchPeople.length > 0 ? form.batchPeople : [form.person];
+  const customTpl =
+    templateOverride !== undefined
+      ? templateOverride
+      : await getOfficialNyukanTemplateBuffer('3-1-2');
+
+  const zip = new JSZip();
+  const usedNames = new Set<string>();
+  const fileNames: string[] = [];
+
+  for (let idx = 0; idx < people.length; idx += 1) {
+    const p = people[idx];
+    const indTerm = resolveIndividualTerminationDate(p, form);
+    const indBytes = await generate312SinglePersonBytes(form, p, customTpl);
+    const baseName = buildNyukanExportFileName(
+      '参考様式第3-1-2号',
+      form.company.companyName,
+      p.fullName || `対象者${idx + 1}`,
+      indTerm
+    );
+    let finalName = baseName;
+    let dup = 2;
+    while (usedNames.has(finalName)) {
+      finalName = baseName.replace(/\.xlsx$/i, `_${dup}.xlsx`);
+      dup += 1;
+    }
+    usedNames.add(finalName);
+    zip.file(finalName, indBytes);
+    fileNames.push(finalName);
+  }
+
+  const zipBytes = await zip.generateAsync({
+    type: 'uint8array',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+  return { bytes: zipBytes, fileNames };
+}
+
+export async function exportNyukan312IndividualZip(form: Nyukan312FormData): Promise<string> {
+  const peopleCount =
+    form.batchPeople && form.batchPeople.length > 0 ? form.batchPeople.length : 1;
+  const abbrComp = sanitizeFileNameToken(
+    abbreviateCompanyKabushiki(form.company.companyName || ''),
+    '企業'
+  );
+  const { bytes } = await build312IndividualZipBytes(form);
+  const zipName = `参考様式第3-1-2号_${abbrComp}_個別${peopleCount}名.zip`;
+  triggerUint8ArrayZipDownload(bytes, zipName);
+  return zipName;
 }
 
 export function buildBuiltin34Workbook(form: Nyukan34FormData): XLSX.WorkBook {

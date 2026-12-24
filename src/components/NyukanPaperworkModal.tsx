@@ -54,6 +54,8 @@ import {
   exportNyukan311Excel,
   exportNyukan312And34Bundle,
   exportNyukan312Excel,
+  exportNyukan312IndividualZip,
+  exportNyukan31BesshiOnlyExcel,
   exportNyukan34Excel,
   extractUnified16BesshiPreviewModel,
   ISA_OFFICIAL_FORM_URL,
@@ -800,6 +802,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       setSelectedPersonSelectValue(`resig:${primary.id}`);
       const mc0 = findMatchingCandidateForResignation(primary, candidates);
       setPerson(buildPersonDataFromCandidate(mc0, primary));
+      const pDate = primary.resignationDate || '';
+      setTerminationDate(pDate);
+      setSupportEndDate(primary.supportEndDate || pDate);
+      setOccurrenceDate34(pDate || getJstTodayYmd());
     }
     if (chosenRecords.length > 1) {
       setBatchPeople(
@@ -1235,6 +1241,72 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Lỗi xuất Excel 3-1-2号', 'error');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportExcel31BesshiOnly = async () => {
+    setIsExporting(true);
+    try {
+      const effectiveSupport = getEffectiveSupportOrg();
+      const targetList = batchPeople.length > 0 ? batchPeople : [person];
+      const file = await exportNyukan31BesshiOnlyExcel({
+        person,
+        batchPeople: targetList,
+        terminationDate,
+        supportEndDate,
+        submissionMethod,
+        reasonCode,
+        reasonCategory,
+        reasonDetailNote,
+        company: companyFields,
+        supportOrg: effectiveSupport,
+        submissionDate: selectedSubmissionDate,
+      });
+      await finalizePostExportActions(
+        `参考様式第3-1号（別紙・${targetList.length}名）`,
+        terminationDate
+      );
+      onNotify(
+        isJp ? `📄 「${file}」を出力しました` : `📄 Đã xuất riêng file phụ lục "${file}"`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lỗi xuất Excel 別紙（3-1号）', 'error');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportExcel312IndividualZip = async () => {
+    setIsExporting(true);
+    try {
+      const effectiveSupport = getEffectiveSupportOrg();
+      const targetList = batchPeople.length > 0 ? batchPeople : [person];
+      const file = await exportNyukan312IndividualZip({
+        person,
+        batchPeople: targetList,
+        terminationDate,
+        supportEndDate,
+        submissionMethod,
+        reasonCode,
+        reasonCategory,
+        reasonDetailNote,
+        company: companyFields,
+        supportOrg: effectiveSupport,
+        submissionDate: selectedSubmissionDate,
+      });
+      await finalizePostExportActions(
+        `参考様式第3-1-2号 個別ZIP（${targetList.length}名）`,
+        terminationDate
+      );
+      onNotify(
+        isJp ? `🗂️ 「${file}」を出力しました` : `🗂️ Đã xuất gói file riêng từng người "${file}"`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lỗi xuất ZIP từng người', 'error');
     } finally {
       setIsExporting(false);
     }
@@ -1970,6 +2042,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                           <th className="border-b px-2 py-1.5">住居地</th>
                           <th className="border-b px-2 py-1.5">特定産業分野</th>
                           <th className="border-b px-2 py-1.5">雇用契約終了年月日（退職日）</th>
+                          <th className="border-b px-2 py-1.5">支援委託契約終了日</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
@@ -2051,9 +2124,28 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                         ? {
                                             ...item,
                                             resignationDate: nextDate,
-                                            supportEndDate: nextDate || item.supportEndDate,
+                                            supportEndDate:
+                                              !item.supportEndDate ||
+                                              item.supportEndDate === item.resignationDate
+                                                ? nextDate
+                                                : item.supportEndDate,
                                           }
                                         : item
+                                    )
+                                  );
+                                }}
+                                className="rounded border px-1 py-0.5 font-mono"
+                              />
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <input
+                                type="date"
+                                value={bp.supportEndDate || bp.resignationDate || ''}
+                                onChange={(e) => {
+                                  const nextSupDate = e.target.value;
+                                  setBatchPeople((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, supportEndDate: nextSupDate } : item
                                     )
                                   );
                                 }}
@@ -3831,6 +3923,24 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
                   📥 3-1-2号 (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => void handleExportExcel31BesshiOnly()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-600 bg-sky-50 px-3 py-2 font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  📄 別紙のみ出力（3-1号）
+                </button>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => void handleExportExcel312IndividualZip()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-600 bg-indigo-50 px-3 py-2 font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  🗂️ 氏名ごとに個別ファイル出力（ZIP）
                 </button>
                 {needsForm34 && (
                   <>
