@@ -4843,6 +4843,84 @@ const formatKyujinSectorForJp = (sector = '', industry = ''): string => {
   return cleanInd || '特定技能';
 };
 
+const resolveKyujinRepresentativeTitleIndustry = (
+  comp: KyujinCompany,
+  slot: KyujinSlot
+): { jp: string; vi: string; en: string; isGijinkokuOnly: boolean } => {
+  const rawInd = String(slot.industry || comp.industry || '').trim();
+  const resolvedVisas = resolveKyujinSlotAcceptedVisas(comp, slot);
+  const isGijinkokuVisa = (v: string) => /技人国|技術・人文知識・国際業務/.test(String(v || ''));
+  const isGijinkokuOnly =
+    (resolvedVisas.length > 0 && resolvedVisas.every((v) => isGijinkokuVisa(v))) ||
+    /^(?:技人国|技術・人文知識・国際業務)(?:（技人国）)?$/.test(rawInd);
+
+  if (isGijinkokuOnly) {
+    return {
+      jp: '技術・人文知識・国際業務（技人国）',
+      vi: '技術・人文知識・国際業務（技人国）',
+      en: '技術・人文知識・国際業務（技人国）',
+      isGijinkokuOnly: true,
+    };
+  }
+
+  // Strictly derive from the left-column industry value ONLY (never slot.sector, never concatenate sub-industries)
+  const cleanedJp = sanitizeTextForJpOutput(
+    rawInd
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/分野$/g, '')
+      .trim()
+  )
+    .replace(/分野$/g, '')
+    .trim();
+
+  let jp = cleanedJp || '特定技能';
+  if (/^ビルクリーニング/.test(jp)) jp = 'ビルクリーニング';
+  else if (/^建設/.test(jp)) jp = '建設';
+  else if (/^外食業?$/.test(jp)) jp = '外食業';
+  else if (/^自動車運送業?$/.test(jp)) jp = '自動車運送業';
+  else if (/^物流倉庫/.test(jp)) jp = '物流倉庫';
+  else if (/^飲食料品製造業?$/.test(jp)) jp = '飲食料品製造業';
+  else if (/^自動車整備/.test(jp)) jp = '自動車整備';
+  else if (/^宿泊/.test(jp)) jp = '宿泊';
+  else if (/^介護/.test(jp)) jp = '介護';
+  else if (/^農業/.test(jp)) jp = '農業';
+
+  const viMap: Array<[RegExp, string]> = [
+    [/^ビルクリーニング$/, 'Vệ sinh tòa nhà'],
+    [/^建設$/, 'Xây dựng'],
+    [/^外食業$/, 'Nhà hàng'],
+    [/^飲食料品製造業$/, 'Chế biến thực phẩm'],
+    [/^自動車運送業$/, 'Vận tải ô tô'],
+    [/^物流倉庫$/, 'Kho vận'],
+    [/^自動車整備$/, 'Bảo dưỡng ô tô'],
+    [/^宿泊$/, 'Khách sạn'],
+    [/^介護$/, 'Điều dưỡng (Kaigo)'],
+    [/^農業$/, 'Nông nghiệp'],
+  ];
+  const enMap: Array<[RegExp, string]> = [
+    [/^ビルクリーニング$/, 'Building Cleaning'],
+    [/^建設$/, 'Construction'],
+    [/^外食業$/, 'Food Service'],
+    [/^飲食料品製造業$/, 'Food Manufacturing'],
+    [/^自動車運送業$/, 'Automobile Transport'],
+    [/^物流倉庫$/, 'Logistics Warehouse'],
+    [/^自動車整備$/, 'Auto Maintenance'],
+    [/^宿泊$/, 'Accommodation'],
+    [/^介護$/, 'Nursing Care (Kaigo)'],
+    [/^農業$/, 'Agriculture'],
+  ];
+
+  const viHit = viMap.find(([rx]) => rx.test(jp));
+  const enHit = enMap.find(([rx]) => rx.test(jp));
+
+  return {
+    jp,
+    vi: viHit ? viHit[1] : translateIndustryToVi(jp, ''),
+    en: enHit ? enHit[1] : translateKyujinIndustryToEn(jp),
+    isGijinkokuOnly: false,
+  };
+};
+
 const formatKyujinEmploymentForJp = (empType = ''): string => {
   const s = String(empType || '').trim();
   if (/baito|アルバイト|パート/i.test(s)) return 'アルバイト・パート';
@@ -5714,8 +5792,7 @@ export const buildAnonymousJobPostText = (
         ) || 'Không yêu cầu kinh nghiệm';
 
   if (lang === 'jp') {
-    const jpSector = formatKyujinSectorForJp(sector, industry);
-    const jpIndustry = sanitizeTextForJpOutput(industry);
+    const repTitleJp = resolveKyujinRepresentativeTitleIndustry(comp, slot);
     const jpSalary = sanitizeTextForJpOutput(slot.salary || '') || '応相談';
     const jpHourly = sanitizeTextForJpOutput(slot.hourlyWage || '');
     const jpNet = sanitizeTextForJpOutput(slot.estimatedNetSalary || '');
@@ -5728,7 +5805,6 @@ export const buildAnonymousJobPostText = (
     const jpExpDetail = isBoilerplateOrEmptyValue(cleanExpDetail) ? '' : sanitizeTextForJpOutput(cleanExpDetail);
     const jpInterview = isBoilerplateOrEmptyValue(cleanInterview) ? '' : sanitizeTextForJpOutput(cleanInterview);
     const jpBenefits = isBoilerplateOrEmptyValue(cleanBenefits) ? '' : sanitizeTextForJpOutput(cleanBenefits);
-    const jpFacilityType = sanitizeTextForJpOutput(slot.facilityType || '');
     const jpShift = cleanKyujinShiftTimeText(sanitizeTextForJpOutput(cleanShiftTime));
     const jpShiftType = sanitizeTextForJpOutput(slot.shiftType || '');
     const jpHolidays = isBoilerplateOrEmptyValue(cleanHolidays) ? '' : sanitizeTextForJpOutput(cleanHolidays);
@@ -5736,7 +5812,9 @@ export const buildAnonymousJobPostText = (
       ? ''
       : sanitizeOvertimeHoursText(sanitizeTextForJpOutput(cleanOvertime));
 
-    const headerTitle = `【求人番号 ${anonJobCode}｜${sanitizeTextForJpOutput(visaEmploymentSummary)}｜${jpSector.includes(jpIndustry) ? jpSector : `${jpSector}・${jpIndustry}`}${jpFacilityType ? `（${jpFacilityType}）` : ''}】`;
+    const headerTitle = repTitleJp.isGijinkokuOnly
+      ? `【求人番号 ${anonJobCode}｜${repTitleJp.jp}】`
+      : `【求人番号 ${anonJobCode}｜${sanitizeTextForJpOutput(visaEmploymentSummary)}｜${repTitleJp.jp}】`;
 
     const jpNightAllowance =
       slot.nightShiftAllowance && !isBoilerplateOrEmptyValue(slot.nightShiftAllowance)
@@ -5822,9 +5900,7 @@ export const buildAnonymousJobPostText = (
   }
 
   // VIETNAMESE OUTPUT (100% Vietnamese, zero JP leaks, mobile-friendly bullet layout)
-  const sectorVi = translateSectorToVi(sector, industry);
-  const industryVi = translateIndustryToVi(industry, sector);
-  const facilityVi = translateFacilityTypeToVi(slot.facilityType || '');
+  const repTitleVi = resolveKyujinRepresentativeTitleIndustry(comp, slot);
   const jobDescSummaryVi = translateJobDescriptionToVi(
     cleanJobDesc,
     sector,
@@ -5941,13 +6017,10 @@ export const buildAnonymousJobPostText = (
       : '',
   ].filter(Boolean);
 
-  const sectorTitleVi =
-    sectorVi.toLowerCase() === industryVi.toLowerCase()
-      ? sectorVi
-      : `${sectorVi} - ${industryVi}`;
-
   const assembledVi = [
-    `📢 [MÃ ĐƠN ${anonJobCode} | ${visaEmploymentSummary}] ${sectorTitleVi}${facilityVi ? ` (${facilityVi})` : ''}`,
+    repTitleVi.isGijinkokuOnly
+      ? `📢 [MÃ ĐƠN ${anonJobCode}] ${repTitleVi.vi}`
+      : `📢 [MÃ ĐƠN ${anonJobCode} | ${visaEmploymentSummary}] ${repTitleVi.vi}`,
     `📍 Khu vực làm việc: ${publicAreaVi}`,
     '',
     '💼 Công việc',
@@ -14982,13 +15055,14 @@ export const evaluateKyujinFbPostingRotation = (
 
 const translateKyujinIndustryToEn = (raw = ''): string => {
   const s = String(raw || '').trim();
+  if (/技人国|技術・人文知識・国際業務/i.test(s)) return '技術・人文知識・国際業務（技人国）';
   if (/介護|kaigo/i.test(s)) return 'Nursing Care (Kaigo)';
-  if (/外食|レストラン|居酒屋|飲食店/i.test(s)) return 'Food Service / Restaurant';
-  if (/宿泊|ホテル|旅館/i.test(s)) return 'Hotel & Hospitality';
+  if (/外食|レストラン|居酒屋|飲食店/i.test(s)) return 'Food Service';
+  if (/宿泊|ホテル|旅館/i.test(s)) return 'Accommodation';
   if (/飲食料品|食品製造/i.test(s)) return 'Food Manufacturing';
   if (/ビルクリーニング|清掃/i.test(s)) return 'Building Cleaning';
-  if (/自動車運送|ドライバー|運送/i.test(s)) return 'Transport & Logistics';
-  if (/物流|倉庫/i.test(s)) return 'Logistics & Warehouse';
+  if (/自動車運送|ドライバー|運送/i.test(s)) return 'Automobile Transport';
+  if (/物流|倉庫/i.test(s)) return 'Logistics Warehouse';
   if (/建設/i.test(s)) return 'Construction';
   if (/自動車整備/i.test(s)) return 'Auto Maintenance';
   if (/農業/i.test(s)) return 'Agriculture';
@@ -15083,7 +15157,8 @@ export const buildFbJobRecruitPostCopy = (
   }
 
   const jobCode = formatAnonymousJobCodeBadge(comp, slot);
-  const industryEn = translateKyujinIndustryToEn(slot.industry || comp.industry || '');
+  const repTitle = resolveKyujinRepresentativeTitleIndustry(comp, slot);
+  const industryEn = repTitle.en;
   const rawArea = formatPublicArea(slot.area || '') || slot.area || 'Japan';
   const cleanArea =
     sanitizeTextForEnMmOutput(
@@ -15162,7 +15237,7 @@ export const buildFbJobRecruitPostCopy = (
         ? 'မရှိပါ'
         : 'မေးမြန်းနိုင်ပါသည်';
     return [
-      `📢 [အလုပ်နံပါတ် ${jobCode} | ${industryEn} (Tokutei Ginou)]`,
+      `📢 [အလုပ်နံပါတ် ${jobCode} | ${repTitle.isGijinkokuOnly ? repTitle.jp : `${industryEn} (Tokutei Ginou)`}]`,
       `📍 တည်နေရာ - ${cleanArea}`,
       `💼 အလုပ်အကြောင်းအရာ - ${jobDescEn}`,
       `✨ အတွေ့အကြုံ - ${expEn}`,
