@@ -653,52 +653,87 @@ function computeLabelBasedPatchesWithPlan(
     const range = XLSX.utils.decode_range(ws['!ref']);
     const resolveAnchor = buildMergeResolver(ws);
 
+    // Skip hidden lookup sheet in official 3-1-besshi template
+    if (formType === '3-1-besshi' && /^Sheet2$/i.test(sheetName)) {
+      continue;
+    }
+
     // Explicit table fill for official 参考様式第3-1号（別紙）(001340520)
     if (formType === '3-1-besshi' && data.batchPeople && data.batchPeople.length > 0) {
-      const comp = data.company;
-      if (comp?.corporateNumber) pushPatch(sheetName, 3, 2, String(comp.corporateNumber).replace(/\D/g, ''));
-      if (comp?.companyName) pushPatch(sheetName, 4, 2, comp.companyName);
-      if (comp?.address || comp?.postalCode) {
-        const { postal, address } = cleanOrgAddressWithoutDuplicates(
-          comp.address,
-          comp.companyName,
-          comp.postalCode
-        );
-        pushPatch(sheetName, 5, 2, postal ? `〒${postal} ${address}` : address);
-      }
-
-      const termParts = toSeirekiParts(data.terminationDate);
-      const isEmployer = data.reasonCategory === 'employer';
       const firstCellA12 = readCellText(ws, 11, 0);
-      if (firstCellA12 === '1') {
+      const unitCellD12 = readCellText(ws, 11, 3);
+      if (firstCellA12 === '1' && unitCellD12 === '年') {
+        const comp = data.company;
+        if (comp?.corporateNumber) {
+          pushPatch(sheetName, 3, 2, String(comp.corporateNumber).replace(/\D/g, ''));
+        }
+        if (comp?.companyName) pushPatch(sheetName, 4, 2, comp.companyName);
+        if (comp?.address || comp?.postalCode) {
+          const { postal, address } = cleanOrgAddressWithoutDuplicates(
+            comp.address,
+            comp.companyName,
+            comp.postalCode
+          );
+          pushPatch(sheetName, 5, 2, postal ? `〒${postal} ${address}` : address);
+        }
+
+        const isSingleBatch = data.batchPeople.length <= 1;
         data.batchPeople.slice(0, 21).forEach((p, idx) => {
           const rIdx = 11 + idx;
+          const ownTermDate =
+            String(p.resignationDate || '').trim() ||
+            (isSingleBatch ? String(data.terminationDate || '').trim() : '');
+          const termParts = toSeirekiParts(ownTermDate);
+          const rawReason = String(p.reasonCode || data.reasonCode || '10.自己都合退職').trim();
+          const rcNum = rawReason.match(/^(\d{2})/)?.[1] || '10';
+          const mappedBesshiReason = mapReasonCodeToOfficialBesshi(rawReason, data.reasonCategory);
+
           pushPatch(sheetName, rIdx, 1, '特定技能雇用契約の終了');
           if (termParts) {
             pushPatch(sheetName, rIdx, 2, termParts.year);
             pushPatch(sheetName, rIdx, 4, termParts.month);
             pushPatch(sheetName, rIdx, 6, termParts.day);
+          } else {
+            pushPatch(sheetName, rIdx, 2, NYUKAN_MISSING_FIELD_MARK);
           }
-          pushPatch(
-            sheetName,
-            rIdx,
-            11,
-            isEmployer ? '特定技能所属機関の都合' : '特定技能外国人の都合'
+          pushPatch(sheetName, rIdx, 11, mappedBesshiReason.category);
+          pushPatch(sheetName, rIdx, 12, mappedBesshiReason.detail);
+          if ((rcNum === '05' || rcNum === '11') && data.reasonDetailNote) {
+            pushPatch(
+              sheetName,
+              rIdx,
+              13,
+              String(data.reasonDetailNote).replace(/\s+/g, '').slice(0, 20)
+            );
+          }
+
+          const cleanName = stripPlaceholderExampleValue(p.fullName);
+          const cleanNat = stripPlaceholderExampleValue(p.nationality);
+          const safeCard = sanitizeResidenceCardNumber(
+            stripPlaceholderExampleValue(p.residenceCardNumber)
           );
-          pushPatch(sheetName, rIdx, 12, data.reasonCode || '10.自己都合退職');
-          pushPatch(sheetName, rIdx, 15, p.fullName);
-          pushPatch(sheetName, rIdx, 16, /女/.test(p.gender) ? '女' : '男');
-          pushPatch(sheetName, rIdx, 17, p.nationality);
+          const cleanIndustry = stripPlaceholderExampleValue(p.industry);
+          const cleanJobCat = stripPlaceholderExampleValue(p.jobCategory);
+          const gLabel = /女/.test(p.gender)
+            ? '女'
+            : /男/.test(p.gender)
+            ? '男'
+            : NYUKAN_MISSING_FIELD_MARK;
+
+          pushPatch(sheetName, rIdx, 15, cleanName || NYUKAN_MISSING_FIELD_MARK);
+          pushPatch(sheetName, rIdx, 16, gLabel);
+          pushPatch(sheetName, rIdx, 17, cleanNat || NYUKAN_MISSING_FIELD_MARK);
           const bp = toSeirekiParts(p.birthDate);
           if (bp) {
             pushPatch(sheetName, rIdx, 18, bp.year);
             pushPatch(sheetName, rIdx, 20, bp.month);
             pushPatch(sheetName, rIdx, 22, bp.day);
+          } else {
+            pushPatch(sheetName, rIdx, 18, NYUKAN_MISSING_FIELD_MARK);
           }
-          const safeCard = sanitizeResidenceCardNumber(p.residenceCardNumber);
-          if (safeCard) pushPatch(sheetName, rIdx, 24, safeCard);
-          if (p.industry) pushPatch(sheetName, rIdx, 27, p.industry);
-          if (p.jobCategory) pushPatch(sheetName, rIdx, 30, p.jobCategory);
+          pushPatch(sheetName, rIdx, 24, safeCard || NYUKAN_MISSING_FIELD_MARK);
+          pushPatch(sheetName, rIdx, 27, cleanIndustry || NYUKAN_MISSING_FIELD_MARK);
+          pushPatch(sheetName, rIdx, 30, cleanJobCat || NYUKAN_MISSING_FIELD_MARK);
         });
         continue;
       }
@@ -1025,37 +1060,61 @@ function computeLabelBasedPatchesWithPlan(
           const cleanPeriod = stripPlaceholderExampleValue(person.visaPeriod);
           const cleanIndustry = stripPlaceholderExampleValue(person.industry);
           const cleanJobCat = stripPlaceholderExampleValue(person.jobCategory);
+          const markMissing =
+            formType === '3-1-2' || formType === '3-4' || formType === '3-1-besshi';
 
           if (/氏名\s*[（(]ローマ字[）)]|^氏\s*名$|特定技能外国人氏名/.test(cellText)) {
             if (cleanName) pushPatch(sheetName, target.r, target.c, cleanName);
+            else if (markMissing) pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
           } else if (/^性\s*別$/.test(cellText)) {
-            const gLabel = /女/.test(person.gender) ? '女' : /男/.test(person.gender) ? '男' : person.gender;
+            const hasFemale = /女/.test(person.gender);
+            const hasMale = /男/.test(person.gender);
             const curVal = readCellText(ws, target.r, target.c);
             if (curVal.includes('男') && curVal.includes('女')) {
-              const marked = /女/.test(gLabel)
-                ? curVal.replace(/[☐□☑]?\s*女/, '☑ 女')
-                : curVal.replace(/[☐□☑]?\s*男/, '☑ 男');
-              pushPatch(sheetName, target.r, target.c, marked);
-            } else if (gLabel) {
-              pushPatch(sheetName, target.r, target.c, gLabel);
+              if (hasFemale) {
+                pushPatch(sheetName, target.r, target.c, curVal.replace(/[☐□☑]?\s*女/, '☑ 女'));
+              } else if (hasMale) {
+                pushPatch(sheetName, target.r, target.c, curVal.replace(/[☐□☑]?\s*男/, '☑ 男'));
+              } else if (markMissing) {
+                pushPatch(sheetName, target.r, target.c, `${curVal}（${NYUKAN_MISSING_FIELD_MARK}）`);
+              }
+            } else if (hasFemale) {
+              pushPatch(sheetName, target.r, target.c, '女');
+            } else if (hasMale) {
+              pushPatch(sheetName, target.r, target.c, '男');
+            } else if (person.gender?.trim()) {
+              pushPatch(sheetName, target.r, target.c, person.gender.trim());
+            } else if (markMissing) {
+              pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
             }
           } else if (/生年月日/.test(cellText)) {
             if (person.birthDate) {
               patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, person.birthDate);
+            } else if (markMissing) {
+              pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
             }
           } else if (/国籍・地域|^国\s*籍$/.test(cellText)) {
             if (cleanNat) pushPatch(sheetName, target.r, target.c, cleanNat);
+            else if (markMissing) pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
           } else if (/住居地|居住地|^現住所$/.test(cellText)) {
             if (cleanAddr) {
               pushPatch(sheetName, target.r, target.c, cleanAddr);
+            } else if (markMissing) {
+              pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
             }
           } else if (/在留カード番号/.test(cellText)) {
+            const boxes = findCharGridBoxes(ws, r, c, 12);
             if (safeCardNo) {
-              const boxes = findCharGridBoxes(ws, r, c, 12);
               if (boxes.length === 12) {
                 boxes.forEach((box, idx) => pushPatch(sheetName, box.r, box.c, safeCardNo[idx]));
               } else {
                 pushPatch(sheetName, target.r, target.c, safeCardNo);
+              }
+            } else if (markMissing) {
+              if (boxes.length === 12) {
+                pushPatch(sheetName, boxes[0].r, boxes[0].c, NYUKAN_MISSING_FIELD_MARK);
+              } else {
+                pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
               }
             }
           } else if (/^在留資格(?:[（(][^）)]*[）)])?$/.test(cellText)) {
@@ -1088,8 +1147,10 @@ function computeLabelBasedPatchesWithPlan(
             patchDateTarget(sheetName, ws, resolveAnchor, r, c, range.e.r, range.e.c, person.visaExpiry);
           } else if (/^特定産業分野(?:[（(][^）)]*[）)])?$/.test(cellText)) {
             if (cleanIndustry) pushPatch(sheetName, target.r, target.c, cleanIndustry);
+            else if (markMissing) pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
           } else if (/^業務区分(?:[（(][^）)]*[）)])?$/.test(cellText)) {
             if (cleanJobCat) pushPatch(sheetName, target.r, target.c, cleanJobCat);
+            else if (markMissing) pushPatch(sheetName, target.r, target.c, NYUKAN_MISSING_FIELD_MARK);
           }
         }
 
@@ -1249,17 +1310,26 @@ function computeLabelBasedPatchesWithPlan(
           if (rowIdx > range.e.r) return;
           const indTermDate = String(p.resignationDate || '').trim();
           const indSupDate = String(p.supportEndDate || '').trim() || indTermDate;
-          if (nameCol >= 0) pushPatch(sheetName, rowIdx, nameCol, p.fullName);
-          if (genderCol >= 0) pushPatch(sheetName, rowIdx, genderCol, p.gender);
-          if (birthCol >= 0) pushPatch(sheetName, rowIdx, birthCol, formatJpDateFields(p.birthDate));
-          if (natCol >= 0) pushPatch(sheetName, rowIdx, natCol, p.nationality);
+          if (nameCol >= 0) pushPatch(sheetName, rowIdx, nameCol, p.fullName || NYUKAN_MISSING_FIELD_MARK);
+          if (genderCol >= 0) {
+            const gVal = /女/.test(p.gender) ? '女' : /男/.test(p.gender) ? '男' : NYUKAN_MISSING_FIELD_MARK;
+            pushPatch(sheetName, rowIdx, genderCol, gVal);
+          }
+          if (birthCol >= 0) {
+            pushPatch(sheetName, rowIdx, birthCol, formatJpDateFields(p.birthDate) || NYUKAN_MISSING_FIELD_MARK);
+          }
+          if (natCol >= 0) pushPatch(sheetName, rowIdx, natCol, p.nationality || NYUKAN_MISSING_FIELD_MARK);
           if (cardCol >= 0) {
             const safeC = sanitizeResidenceCardNumber(p.residenceCardNumber);
-            if (safeC) pushPatch(sheetName, rowIdx, cardCol, safeC);
+            pushPatch(sheetName, rowIdx, cardCol, safeC || NYUKAN_MISSING_FIELD_MARK);
           }
-          if (indCol >= 0) pushPatch(sheetName, rowIdx, indCol, p.industry);
-          if (termCol >= 0) pushPatch(sheetName, rowIdx, termCol, formatJpDateFields(indTermDate));
-          if (supCol >= 0) pushPatch(sheetName, rowIdx, supCol, formatJpDateFields(indSupDate));
+          if (indCol >= 0) pushPatch(sheetName, rowIdx, indCol, p.industry || NYUKAN_MISSING_FIELD_MARK);
+          if (termCol >= 0) {
+            pushPatch(sheetName, rowIdx, termCol, formatJpDateFields(indTermDate) || NYUKAN_MISSING_FIELD_MARK);
+          }
+          if (supCol >= 0) {
+            pushPatch(sheetName, rowIdx, supCol, formatJpDateFields(indSupDate) || NYUKAN_MISSING_FIELD_MARK);
+          }
           if (reasonCol >= 0) {
             pushPatch(sheetName, rowIdx, reasonCol, p.reasonCode || data.reasonCode || '');
           }
@@ -1806,11 +1876,11 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
     ],
     [''],
     ['① 届出の対象となる特定技能外国人', '', '', ''],
-    ['氏名（ローマ字）', stripPlaceholderExampleValue(form.person.fullName), '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'],
-    ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', stripPlaceholderExampleValue(form.person.nationality)],
-    ['住居地', stripPlaceholderExampleValue(form.person.address), '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
-    ['在留カード番号', safeCardNo, '在留期間（満了日）', stripPlaceholderExampleValue(form.person.visaPeriod) || formatJpDateFields(form.person.visaExpiry) || ''],
-    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry), '業務区分', stripPlaceholderExampleValue(form.person.jobCategory)],
+    ['氏名（ローマ字）', stripPlaceholderExampleValue(form.person.fullName) || NYUKAN_MISSING_FIELD_MARK, '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : /男/.test(form.person.gender) ? '☑ 男 / ☐ 女' : `☐ 男 / ☐ 女（${NYUKAN_MISSING_FIELD_MARK}）`],
+    ['生年月日', formatJpDateFields(form.person.birthDate) || NYUKAN_MISSING_FIELD_MARK, '国籍・地域', stripPlaceholderExampleValue(form.person.nationality) || NYUKAN_MISSING_FIELD_MARK],
+    ['住居地', stripPlaceholderExampleValue(form.person.address) || NYUKAN_MISSING_FIELD_MARK, '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
+    ['在留カード番号', safeCardNo || NYUKAN_MISSING_FIELD_MARK, '在留期間（満了日）', stripPlaceholderExampleValue(form.person.visaPeriod) || formatJpDateFields(form.person.visaExpiry) || ''],
+    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry) || NYUKAN_MISSING_FIELD_MARK, '業務区分', stripPlaceholderExampleValue(form.person.jobCategory) || NYUKAN_MISSING_FIELD_MARK],
     [''],
     ['② 特定技能雇用契約の終了の内容', '', '', ''],
     ['届出区分', '☑ １ 特定技能雇用契約の終了　☐ ２ 特定技能雇用契約の締結　☐ ３ 登録支援機関との委託契約', '', ''],
@@ -1880,7 +1950,7 @@ export function buildBuiltin311Workbook(form: Nyukan311FormData): XLSX.WorkBook 
     ['出入国在留管理庁長官 殿', '', '', `届出日：${subDateStr}`],
     [''],
     ['① 届出の対象となる特定技能外国人', '', '', ''],
-    ['氏名（ローマ字）', stripPlaceholderExampleValue(form.person.fullName), '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'],
+    ['氏名（ローマ字）', stripPlaceholderExampleValue(form.person.fullName), '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : /男/.test(form.person.gender) ? '☑ 男 / ☐ 女' : `☐ 男 / ☐ 女（${NYUKAN_MISSING_FIELD_MARK}）`],
     ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', stripPlaceholderExampleValue(form.person.nationality)],
     ['住居地', stripPlaceholderExampleValue(form.person.address), '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
     ['在留カード番号', safeCardNo, '特定産業分野', stripPlaceholderExampleValue(form.person.industry)],
@@ -2233,19 +2303,25 @@ async function buildExcelJsBufferFromAoaSheet(
 
 async function generate312SinglePersonBytes(
   form: Nyukan312FormData,
-  personOverride?: NyukanPersonData
+  personOverride?: NyukanPersonData,
+  templateOverride?: ArrayBuffer | null
 ): Promise<Uint8Array> {
   const effectivePerson = personOverride || form.person;
-  const effectiveTerminationDate = effectivePerson.resignationDate || form.terminationDate;
+  const effectiveTerminationDate = personOverride
+    ? resolveIndividualTerminationDate(personOverride, form)
+    : form.terminationDate || resolveIndividualTerminationDate(effectivePerson, form);
   const effectiveSupportEndDate =
-    effectivePerson.supportEndDate || form.supportEndDate || effectiveTerminationDate;
+    effectivePerson.supportEndDate || effectiveTerminationDate || form.supportEndDate || '';
   const effectiveReasonCode = effectivePerson.reasonCode || form.reasonCode;
   const effectiveReasonCategory =
     effectivePerson.reasonCode && /^02/.test(effectivePerson.reasonCode)
       ? 'employer'
       : form.reasonCategory;
 
-  const customTpl = await getOfficialNyukanTemplateBuffer('3-1-2');
+  const customTpl =
+    templateOverride !== undefined
+      ? templateOverride
+      : await getOfficialNyukanTemplateBuffer('3-1-2');
   if (customTpl) {
     const patches = computeLabelBasedPatches(customTpl, '3-1-2', {
       person: effectivePerson,
@@ -2335,15 +2411,16 @@ export function build31BesshiSheetData(form: Nyukan312FormData): {
       const indReason = p.reasonCode || form.reasonCode || '10. 自己都合退職';
       return [
         idx + 1,
-        stripPlaceholderExampleValue(p.fullName),
-        p.gender || '',
-        formatJpDateFields(p.birthDate),
-        stripPlaceholderExampleValue(p.nationality),
-        sanitizeResidenceCardNumber(stripPlaceholderExampleValue(p.residenceCardNumber)),
-        stripPlaceholderExampleValue(p.industry),
-        stripPlaceholderExampleValue(p.jobCategory),
-        formatJpDateFields(indTermDate),
-        formatJpDateFields(indSupportEndDate),
+        stripPlaceholderExampleValue(p.fullName) || NYUKAN_MISSING_FIELD_MARK,
+        /女/.test(p.gender) ? '女' : /男/.test(p.gender) ? '男' : NYUKAN_MISSING_FIELD_MARK,
+        formatJpDateFields(p.birthDate) || NYUKAN_MISSING_FIELD_MARK,
+        stripPlaceholderExampleValue(p.nationality) || NYUKAN_MISSING_FIELD_MARK,
+        sanitizeResidenceCardNumber(stripPlaceholderExampleValue(p.residenceCardNumber)) ||
+          NYUKAN_MISSING_FIELD_MARK,
+        stripPlaceholderExampleValue(p.industry) || NYUKAN_MISSING_FIELD_MARK,
+        stripPlaceholderExampleValue(p.jobCategory) || NYUKAN_MISSING_FIELD_MARK,
+        formatJpDateFields(indTermDate) || NYUKAN_MISSING_FIELD_MARK,
+        formatJpDateFields(indSupportEndDate) || NYUKAN_MISSING_FIELD_MARK,
         indReason,
       ];
     }),
@@ -2482,25 +2559,686 @@ async function appendSheetsToXlsxZipBytes(
   return await zip.generateAsync({ type: 'uint8array' });
 }
 
-export async function build312CombinedWorkbookBytes(form: Nyukan312FormData): Promise<Uint8Array> {
-  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
-  if (!isBatch || !form.batchPeople) {
-    return await generate312SinglePersonBytes(form);
+export const NYUKAN_MISSING_FIELD_MARK = '要確認';
+
+function mapReasonCodeToOfficialBesshi(
+  rawReason?: string,
+  fallbackCategory?: 'foreigner' | 'employer'
+): { category: string; detail: string } {
+  const s = String(rawReason || '').trim();
+  const code = s.match(/^(\d{2})/)?.[1] || '';
+  if (code === '01') return { category: '雇用契約の期間満了', detail: '01.なし' };
+  if (code === '02') return { category: '特定技能所属機関の都合', detail: '02.経営上の都合' };
+  if (code === '03') return { category: '特定技能所属機関の都合', detail: '03.基準不適合' };
+  if (code === '04') return { category: '特定技能所属機関の都合', detail: '04.死亡（個人事業主）' };
+  if (code === '05') return { category: '特定技能所属機関の都合', detail: '05.その他' };
+  if (code === '06') return { category: '特定技能外国人の都合', detail: '06.死亡' };
+  if (code === '07') return { category: '特定技能外国人の都合', detail: '07.病気・怪我' };
+  if (code === '08') return { category: '特定技能外国人の都合', detail: '08.行方不明' };
+  if (code === '09') {
+    return {
+      category: '特定技能外国人の都合',
+      detail: '09.重責解雇（外国人の責めに帰すべき事由による解雇）',
+    };
+  }
+  if (code === '10') return { category: '特定技能外国人の都合', detail: '10.自己都合退職' };
+  if (code === '11') return { category: '特定技能外国人の都合', detail: '11.その他' };
+  if (fallbackCategory === 'employer') {
+    return { category: '特定技能所属機関の都合', detail: '05.その他' };
+  }
+  return { category: '特定技能外国人の都合', detail: '10.自己都合退職' };
+}
+
+function parseSharedStringsXml(xml: string | null): string[] {
+  if (!xml) return [];
+  const items: string[] = [];
+  const siRx = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  let m: RegExpExecArray | null;
+  while ((m = siRx.exec(xml)) !== null) {
+    const inner = m[1];
+    // Skip phonetic reading (<rPh>) runs so Japanese strings stay clean
+    const withoutPhonetic = inner.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '');
+    const tParts: string[] = [];
+    const tRx = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tRx.exec(withoutPhonetic)) !== null) {
+      tParts.push(
+        tm[1]
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/&amp;/g, '&')
+      );
+    }
+    items.push(tParts.join(''));
+  }
+  return items;
+}
+
+function extractXmlDirectChildren(inner: string, tagName: string): string[] {
+  const out: string[] = [];
+  const rx = new RegExp(`<${tagName}\\b(?:[^>/]|\\/(?!>))*(?:\\/>|>[\\s\\S]*?<\\/${tagName}>)`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(inner)) !== null) {
+    out.push(m[0]);
+  }
+  return out;
+}
+
+function mergeOfficialStylesXml(
+  mainStylesXml: string,
+  extraStylesXml: string
+): { mergedStylesXml: string; cellStyleMap: Map<string, string> } {
+  const cellStyleMap = new Map<string, string>();
+  let out = mainStylesXml;
+
+  const getSection = (xml: string, tag: string) => {
+    const rx = new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)<\\/${tag}>`);
+    const m = xml.match(rx);
+    if (!m) return null;
+    const countAttr = m[1].match(/\bcount="(\d+)"/);
+    return {
+      full: m[0],
+      attrs: m[1],
+      inner: m[2],
+      count: countAttr ? Number.parseInt(countAttr[1], 10) : 0,
+    };
+  };
+
+  // 1. Merge numFmts (reassigning conflicting custom numFmtIds >= 164)
+  const numFmtMap = new Map<string, string>();
+  const extraNumFmtsSec = getSection(extraStylesXml, 'numFmts');
+  if (extraNumFmtsSec) {
+    const extraNumFmts = extractXmlDirectChildren(extraNumFmtsSec.inner, 'numFmt');
+    if (extraNumFmts.length > 0) {
+      const mainNumFmtsSec = getSection(out, 'numFmts');
+      let maxId = 163;
+      const existingIds = new Set<number>();
+      if (mainNumFmtsSec) {
+        const idRx = /\bnumFmtId="(\d+)"/g;
+        let im: RegExpExecArray | null;
+        while ((im = idRx.exec(mainNumFmtsSec.inner)) !== null) {
+          const id = Number.parseInt(im[1], 10);
+          existingIds.add(id);
+          if (id > maxId) maxId = id;
+        }
+      }
+      const appendedNumFmts: string[] = [];
+      for (const nf of extraNumFmts) {
+        const oldIdM = nf.match(/\bnumFmtId="(\d+)"/);
+        if (!oldIdM) continue;
+        const oldId = oldIdM[1];
+        const oldIdNum = Number.parseInt(oldId, 10);
+        let newIdNum = oldIdNum;
+        if (existingIds.has(newIdNum) || newIdNum < 164) {
+          maxId += 1;
+          newIdNum = maxId;
+        }
+        existingIds.add(newIdNum);
+        numFmtMap.set(oldId, String(newIdNum));
+        appendedNumFmts.push(nf.replace(/\bnumFmtId="\d+"/, `numFmtId="${newIdNum}"`));
+      }
+      if (mainNumFmtsSec) {
+        const mainItems = extractXmlDirectChildren(mainNumFmtsSec.inner, 'numFmt');
+        const newCount = mainItems.length + appendedNumFmts.length;
+        const newAttrs = mainNumFmtsSec.attrs.replace(/\bcount="\d+"/, `count="${newCount}"`);
+        out = out.replace(
+          mainNumFmtsSec.full,
+          `<numFmts${newAttrs}>${mainNumFmtsSec.inner}${appendedNumFmts.join('')}</numFmts>`
+        );
+      } else {
+        out = out.replace(
+          /(<styleSheet\b[^>]*>)/,
+          `$1<numFmts count="${appendedNumFmts.length}">${appendedNumFmts.join('')}</numFmts>`
+        );
+      }
+    }
   }
 
-  const besshi = build31BesshiSheetData(form);
+  // 2. Append fonts, fills, borders and record index offsets
+  const appendIndexedSection = (containerTag: string, itemTag: string): number => {
+    const mainSec = getSection(out, containerTag);
+    const extraSec = getSection(extraStylesXml, containerTag);
+    if (!mainSec || !extraSec) return 0;
+    const mainItems = extractXmlDirectChildren(mainSec.inner, itemTag);
+    const extraItems = extractXmlDirectChildren(extraSec.inner, itemTag);
+    const offset = mainItems.length;
+    if (extraItems.length === 0) return offset;
+    const newCount = mainItems.length + extraItems.length;
+    const newAttrs = /\bcount="\d+"/.test(mainSec.attrs)
+      ? mainSec.attrs.replace(/\bcount="\d+"/, `count="${newCount}"`)
+      : `${mainSec.attrs} count="${newCount}"`;
+    out = out.replace(
+      mainSec.full,
+      `<${containerTag}${newAttrs}>${mainSec.inner}${extraItems.join('')}</${containerTag}>`
+    );
+    return offset;
+  };
+
+  const fontOffset = appendIndexedSection('fonts', 'font');
+  const fillOffset = appendIndexedSection('fills', 'fill');
+  const borderOffset = appendIndexedSection('borders', 'border');
+
+  // 3. Append cellXfs with remapped fontId, fillId, borderId, numFmtId, and xfId="0"
+  const mainXfsSec = getSection(out, 'cellXfs');
+  const extraXfsSec = getSection(extraStylesXml, 'cellXfs');
+  if (mainXfsSec && extraXfsSec) {
+    const mainXfs = extractXmlDirectChildren(mainXfsSec.inner, 'xf');
+    const extraXfs = extractXmlDirectChildren(extraXfsSec.inner, 'xf');
+    const xfOffset = mainXfs.length;
+    const remappedXfs = extraXfs.map((xfXml, idx) => {
+      cellStyleMap.set(String(idx), String(xfOffset + idx));
+      // Rewrite only the opening <xf ...> tag attributes
+      const remapOpenTag = (tag: string) =>
+        tag
+          .replace(/\bnumFmtId="(\d+)"/, (_m, id: string) => {
+            const mapped = numFmtMap.get(id);
+            return `numFmtId="${mapped ?? id}"`;
+          })
+          .replace(/\bfontId="(\d+)"/, (_m, id: string) => `fontId="${Number(id) + fontOffset}"`)
+          .replace(/\bfillId="(\d+)"/, (_m, id: string) => `fillId="${Number(id) + fillOffset}"`)
+          .replace(
+            /\bborderId="(\d+)"/,
+            (_m, id: string) => `borderId="${Number(id) + borderOffset}"`
+          )
+          .replace(/\bxfId="\d+"/, 'xfId="0"');
+
+      if (xfXml.endsWith('/>')) {
+        return remapOpenTag(xfXml);
+      }
+      const closeBracket = xfXml.indexOf('>');
+      return remapOpenTag(xfXml.slice(0, closeBracket + 1)) + xfXml.slice(closeBracket + 1);
+    });
+    const newCount = mainXfs.length + remappedXfs.length;
+    const newAttrs = /\bcount="\d+"/.test(mainXfsSec.attrs)
+      ? mainXfsSec.attrs.replace(/\bcount="\d+"/, `count="${newCount}"`)
+      : `${mainXfsSec.attrs} count="${newCount}"`;
+    out = out.replace(
+      mainXfsSec.full,
+      `<cellXfs${newAttrs}>${mainXfsSec.inner}${remappedXfs.join('')}</cellXfs>`
+    );
+  }
+
+  return { mergedStylesXml: out, cellStyleMap };
+}
+
+function convertSharedStringsAndRemapStyles(
+  sheetXml: string,
+  sharedStrings: string[],
+  cellStyleMap: Map<string, string>,
+  stripTabSelected: boolean
+): string {
+  let xml = sheetXml;
+  if (stripTabSelected) {
+    xml = xml.replace(/\s*\btabSelected="1"/g, '');
+  }
+  const cellRx = /<c\b([^>]*?)(\/>|>((?:(?!<\/c>)[\s\S])*)<\/c>)/g;
+  xml = xml.replace(cellRx, (full, attrs: string, endOrBody: string, inner?: string) => {
+    let nextAttrs = attrs.replace(/\bs="(\d+)"/, (_m, sIdx: string) => {
+      const mapped = cellStyleMap.get(sIdx);
+      return `s="${mapped ?? sIdx}"`;
+    });
+    const isShared = /\bt="s"/.test(nextAttrs);
+    if (isShared && inner) {
+      const vMatch = inner.match(/<v\b[^>]*>(\d+)<\/v>/);
+      if (vMatch) {
+        const sIdx = Number.parseInt(vMatch[1], 10);
+        const textVal = sharedStrings[sIdx] ?? '';
+        nextAttrs = nextAttrs.replace(/\bt="s"/, 't="inlineStr"');
+        return `<c${nextAttrs}><is><t xml:space="preserve">${escapeXmlText(textVal)}</t></is></c>`;
+      }
+    }
+    if (endOrBody === '/>') {
+      return `<c${nextAttrs}/>`;
+    }
+    return `<c${nextAttrs}>${inner ?? ''}</c>`;
+  });
+  return xml;
+}
+
+function ensureSheetWorkbookRelations(
+  zip: JSZip,
+  workbookXml: string,
+  relsXml: string,
+  contentTypesXml: string
+): {
+  usedNames: Set<string>;
+  maxSheetId: number;
+  maxRidNum: number;
+  maxSheetFileNum: number;
+  workbookXml: string;
+  relsXml: string;
+  contentTypesXml: string;
+} {
+  const usedNames = new Set<string>();
+  const existingSheetNameRx = /<sheet\b[^>]*\bname="([^"]+)"/g;
+  let snMatch: RegExpExecArray | null;
+  while ((snMatch = existingSheetNameRx.exec(workbookXml)) !== null) {
+    usedNames.add(snMatch[1]);
+  }
+  let maxSheetId = 0;
+  const sheetIdRx = /\bsheetId="(\d+)"/g;
+  let sidMatch: RegExpExecArray | null;
+  while ((sidMatch = sheetIdRx.exec(workbookXml)) !== null) {
+    maxSheetId = Math.max(maxSheetId, Number(sidMatch[1]) || 0);
+  }
+  let maxRidNum = 0;
+  const ridRx = /\bId="rId(\d+)"/g;
+  let ridMatch: RegExpExecArray | null;
+  while ((ridMatch = ridRx.exec(relsXml)) !== null) {
+    maxRidNum = Math.max(maxRidNum, Number(ridMatch[1]) || 0);
+  }
+  let maxSheetFileNum = 0;
+  zip.forEach((path) => {
+    const m = path.match(/^xl\/worksheets\/sheet(\d+)\.xml$/i);
+    if (m) maxSheetFileNum = Math.max(maxSheetFileNum, Number(m[1]) || 0);
+  });
+  return {
+    usedNames,
+    maxSheetId,
+    maxRidNum,
+    maxSheetFileNum,
+    workbookXml,
+    relsXml,
+    contentTypesXml,
+  };
+}
+
+function appendDefinedNameToWorkbookXml(workbookXml: string, entryXml: string): string {
+  if (workbookXml.includes('</definedNames>')) {
+    return workbookXml.replace('</definedNames>', `${entryXml}</definedNames>`);
+  }
+  if (workbookXml.includes('</sheets>')) {
+    return workbookXml.replace('</sheets>', `</sheets><definedNames>${entryXml}</definedNames>`);
+  }
+  return workbookXml;
+}
+
+function extractSheetXmlByName(
+  workbookXml: string,
+  relsXml: string,
+  targetNameMatch: (name: string) => boolean
+): { name: string; path: string; relsPath: string } | null {
+  const relMap = new Map<string, string>();
+  const relRx = /<Relationship\b[^>]*>/g;
+  let rm: RegExpExecArray | null;
+  while ((rm = relRx.exec(relsXml)) !== null) {
+    const id = rm[0].match(/\bId="([^"]+)"/)?.[1];
+    const target = rm[0].match(/\bTarget="([^"]+)"/)?.[1];
+    if (id && target) {
+      relMap.set(id, target.startsWith('/') ? target.slice(1) : `xl/${target.replace(/^\/?xl\//, '')}`);
+    }
+  }
+  const sheetRx = /<sheet\b[^>]*>/g;
+  let sm: RegExpExecArray | null;
+  while ((sm = sheetRx.exec(workbookXml)) !== null) {
+    const name = sm[0].match(/\bname="([^"]+)"/)?.[1];
+    const rid = sm[0].match(/\br:id="([^"]+)"/)?.[1];
+    if (name && rid && relMap.has(rid) && targetNameMatch(name)) {
+      const p = relMap.get(rid)!;
+      const baseName = p.split('/').pop()!;
+      return { name, path: p, relsPath: `xl/worksheets/_rels/${baseName}.rels` };
+    }
+  }
+  return null;
+}
+
+async function mergeOfficialBesshiAndIndividualSheets(
+  mainBytes: Uint8Array,
+  besshiChunks: Array<{ sheetName: string; bytes: Uint8Array; rowCount: number }>,
+  individualCopies: Array<{ sheetName: string; bytes: Uint8Array }>
+): Promise<Uint8Array> {
+  const mainZip = await JSZip.loadAsync(mainBytes);
+  const mainWbFile = mainZip.file('xl/workbook.xml');
+  const mainRelsFile = mainZip.file('xl/_rels/workbook.xml.rels');
+  const mainCtFile = mainZip.file('[Content_Types].xml');
+  const mainStylesFile = mainZip.file('xl/styles.xml');
+  if (!mainWbFile || !mainRelsFile || !mainCtFile || !mainStylesFile) return mainBytes;
+
+  let mainWbXml = await mainWbFile.async('string');
+  let mainRelsXml = await mainRelsFile.async('string');
+  let mainCtXml = await mainCtFile.async('string');
+  let mainStylesXml = await mainStylesFile.async('string');
+
+  const mainSheetCountMatch = (mainWbXml.match(/<sheet\b/g) || []).length;
+  let nextLocalSheetIdx = mainSheetCountMatch;
+
+  const state = ensureSheetWorkbookRelations(mainZip, mainWbXml, mainRelsXml, mainCtXml);
+  const mainSheet1Info = extractSheetXmlByName(mainWbXml, mainRelsXml, () => true);
+  const mainSheet1RelsXml =
+    mainSheet1Info && mainZip.file(mainSheet1Info.relsPath)
+      ? await mainZip.file(mainSheet1Info.relsPath)!.async('string')
+      : null;
+  const mainPrintAreaMatch = mainWbXml.match(
+    /<definedName\b[^>]*name="_xlnm\.Print_Area"[^>]*localSheetId="0"[^>]*>([\s\S]*?)<\/definedName>/
+  );
+  const mainPrintAreaFormula = mainPrintAreaMatch ? mainPrintAreaMatch[1] : '';
+
+  // Snapshot original main cellXfs before appending besshi styles so cloned individual 3-1-2 sheets
+  // map every cell style index accurately (never colliding with besshi's appended style indices).
+  const baseMainXfSectionMatch = mainStylesXml.match(/<cellXfs\b([^>]*)>([\s\S]*?)<\/cellXfs>/);
+  const baseMainXfs = baseMainXfSectionMatch
+    ? extractXmlDirectChildren(baseMainXfSectionMatch[2], 'xf')
+    : [];
+  const mainXfByXml = new Map<string, string>();
+  baseMainXfs.forEach((xf, i) => {
+    if (!mainXfByXml.has(xf)) mainXfByXml.set(xf, String(i));
+  });
+
+  const ensureXfInMainStyles = (xfXml: string): string => {
+    const existing = mainXfByXml.get(xfXml);
+    if (existing !== undefined) return existing;
+    const secRx = /(<cellXfs\b[^>]*>)([\s\S]*?)(<\/cellXfs>)/;
+    const m = mainStylesXml.match(secRx);
+    if (!m) return '0';
+    const currentItems = extractXmlDirectChildren(m[2], 'xf');
+    const newIdx = String(currentItems.length);
+    const updatedOpen = /\bcount="\d+"/.test(m[1])
+      ? m[1].replace(/\bcount="\d+"/, `count="${currentItems.length + 1}"`)
+      : m[1].replace(/>$/, ` count="${currentItems.length + 1}">`);
+    mainStylesXml = mainStylesXml.replace(secRx, `${updatedOpen}${m[2]}${xfXml}${m[3]}`);
+    mainXfByXml.set(xfXml, newIdx);
+    return newIdx;
+  };
+
+  // 1. Merge official 3-1-besshi template sheets (merging styles once from chunk[0])
+  if (besshiChunks.length > 0) {
+    const firstBesshiZip = await JSZip.loadAsync(besshiChunks[0].bytes);
+    const bStylesXml = firstBesshiZip.file('xl/styles.xml')
+      ? await firstBesshiZip.file('xl/styles.xml')!.async('string')
+      : null;
+    const bSharedXml = firstBesshiZip.file('xl/sharedStrings.xml')
+      ? await firstBesshiZip.file('xl/sharedStrings.xml')!.async('string')
+      : null;
+    const bSharedStrings = parseSharedStringsXml(bSharedXml);
+    const bWbXml = firstBesshiZip.file('xl/workbook.xml')
+      ? await firstBesshiZip.file('xl/workbook.xml')!.async('string')
+      : '';
+    const bRelsXml = firstBesshiZip.file('xl/_rels/workbook.xml.rels')
+      ? await firstBesshiZip.file('xl/_rels/workbook.xml.rels')!.async('string')
+      : '';
+
+    let styleMap = new Map<string, string>();
+    if (bStylesXml) {
+      const merged = mergeOfficialStylesXml(mainStylesXml, bStylesXml);
+      mainStylesXml = merged.mergedStylesXml;
+      styleMap = merged.cellStyleMap;
+    }
+
+    // Track whether hidden Sheet2 lookup sheet should be copied for native Excel dropdowns
+    let copiedHiddenLookupSheetName = '';
+    const bLookupInfo = extractSheetXmlByName(bWbXml, bRelsXml, (n) => /^Sheet2$/i.test(n));
+    const copyBesshiMainSheet = async (
+      chunkBytes: Uint8Array,
+      requestedName: string,
+      rowCount: number
+    ) => {
+      const cz = await JSZip.loadAsync(chunkBytes);
+      const czWb = await cz.file('xl/workbook.xml')!.async('string');
+      const czRels = await cz.file('xl/_rels/workbook.xml.rels')!.async('string');
+      const czShared = cz.file('xl/sharedStrings.xml')
+        ? parseSharedStringsXml(await cz.file('xl/sharedStrings.xml')!.async('string'))
+        : bSharedStrings;
+      const mainInfo = extractSheetXmlByName(czWb, czRels, (n) => !/^Sheet2$/i.test(n));
+      if (!mainInfo || !cz.file(mainInfo.path)) return;
+
+      const rawSheetXml = await cz.file(mainInfo.path)!.async('string');
+      const remappedXml = convertSharedStringsAndRemapStyles(rawSheetXml, czShared, styleMap, true);
+      const safeName = sanitizeUniqueExcelSheetName(requestedName, state.usedNames);
+
+      state.maxSheetId += 1;
+      state.maxRidNum += 1;
+      state.maxSheetFileNum += 1;
+      const outPath = `xl/worksheets/sheet${state.maxSheetFileNum}.xml`;
+      const rId = `rId${state.maxRidNum}`;
+      const localSheetId = nextLocalSheetIdx;
+      nextLocalSheetIdx += 1;
+
+      mainZip.file(outPath, remappedXml);
+      state.workbookXml = state.workbookXml.replace(
+        '</sheets>',
+        `<sheet name="${escapeXmlText(safeName)}" sheetId="${state.maxSheetId}" r:id="${rId}"/></sheets>`
+      );
+      state.relsXml = state.relsXml.replace(
+        '</Relationships>',
+        `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${state.maxSheetFileNum}.xml"/></Relationships>`
+      );
+      state.contentTypesXml = state.contentTypesXml.replace(
+        '</Types>',
+        `<Override PartName="/${outPath}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`
+      );
+
+      // Preserve Print_Area (expanded to include all populated rows) and Print_Titles
+      const lastRow = Math.max(25, 11 + rowCount);
+      const quotedSheet = `'${safeName.replace(/'/g, "''")}'`;
+      state.workbookXml = appendDefinedNameToWorkbookXml(
+        state.workbookXml,
+        `<definedName name="_xlnm.Print_Area" localSheetId="${localSheetId}">${escapeXmlText(`${quotedSheet}!$A$1:$AG$${lastRow}`)}</definedName>`
+      );
+      state.workbookXml = appendDefinedNameToWorkbookXml(
+        state.workbookXml,
+        `<definedName name="_xlnm.Print_Titles" localSheetId="${localSheetId}">${escapeXmlText(`${quotedSheet}!$3:$11`)}</definedName>`
+      );
+    };
+
+    for (const chunk of besshiChunks) {
+      await copyBesshiMainSheet(chunk.bytes, chunk.sheetName, chunk.rowCount);
+    }
+
+    // Copy hidden Sheet2 (dropdown source lists) and non-_xlnm. definedNames for native dropdowns
+    if (bLookupInfo && firstBesshiZip.file(bLookupInfo.path)) {
+      copiedHiddenLookupSheetName = sanitizeUniqueExcelSheetName(bLookupInfo.name, state.usedNames);
+      const rawLookupXml = await firstBesshiZip.file(bLookupInfo.path)!.async('string');
+      const remappedLookupXml = convertSharedStringsAndRemapStyles(
+        rawLookupXml,
+        bSharedStrings,
+        styleMap,
+        true
+      );
+      state.maxSheetId += 1;
+      state.maxRidNum += 1;
+      state.maxSheetFileNum += 1;
+      const outPath = `xl/worksheets/sheet${state.maxSheetFileNum}.xml`;
+      const rId = `rId${state.maxRidNum}`;
+      nextLocalSheetIdx += 1;
+
+      mainZip.file(outPath, remappedLookupXml);
+      state.workbookXml = state.workbookXml.replace(
+        '</sheets>',
+        `<sheet name="${escapeXmlText(copiedHiddenLookupSheetName)}" sheetId="${state.maxSheetId}" state="hidden" r:id="${rId}"/></sheets>`
+      );
+      state.relsXml = state.relsXml.replace(
+        '</Relationships>',
+        `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${state.maxSheetFileNum}.xml"/></Relationships>`
+      );
+      state.contentTypesXml = state.contentTypesXml.replace(
+        '</Types>',
+        `<Override PartName="/${outPath}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`
+      );
+
+      if (copiedHiddenLookupSheetName === 'Sheet2') {
+        const defNameRx = /<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/g;
+        let dm: RegExpExecArray | null;
+        while ((dm = defNameRx.exec(bWbXml)) !== null) {
+          const attrs = dm[1];
+          if (/name="_xlnm\./i.test(attrs)) continue;
+          const nm = attrs.match(/\bname="([^"]+)"/)?.[1];
+          if (!nm) continue;
+          if (state.workbookXml.includes(`name="${nm}"`)) continue;
+          state.workbookXml = appendDefinedNameToWorkbookXml(state.workbookXml, dm[0]);
+        }
+      }
+    }
+  }
+
+  // 2. Append cloned official 3-1-2 individual sheets (remapping any appended cellXfs safely!)
+  const mainSharedStrings = mainZip.file('xl/sharedStrings.xml')
+    ? parseSharedStringsXml(await mainZip.file('xl/sharedStrings.xml')!.async('string'))
+    : [];
+  for (const ind of individualCopies) {
+    const iz = await JSZip.loadAsync(ind.bytes);
+    const izWb = await iz.file('xl/workbook.xml')!.async('string');
+    const izRels = await iz.file('xl/_rels/workbook.xml.rels')!.async('string');
+    const info = extractSheetXmlByName(izWb, izRels, () => true);
+    if (!info || !iz.file(info.path)) continue;
+
+    const indStyleMap = new Map<string, string>();
+    const izStylesFile = iz.file('xl/styles.xml');
+    if (izStylesFile) {
+      const izStylesXml = await izStylesFile.async('string');
+      const izXfMatch = izStylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+      if (izXfMatch) {
+        const izXfs = extractXmlDirectChildren(izXfMatch[1], 'xf');
+        izXfs.forEach((xfXml, idx) => {
+          indStyleMap.set(String(idx), ensureXfInMainStyles(xfXml));
+        });
+      }
+    }
+
+    const rawXml = await iz.file(info.path)!.async('string');
+    const cleanXml = convertSharedStringsAndRemapStyles(
+      rawXml,
+      mainSharedStrings,
+      indStyleMap,
+      true
+    );
+
+    const safeName = sanitizeUniqueExcelSheetName(ind.sheetName, state.usedNames);
+    state.maxSheetId += 1;
+    state.maxRidNum += 1;
+    state.maxSheetFileNum += 1;
+    const outPath = `xl/worksheets/sheet${state.maxSheetFileNum}.xml`;
+    const rId = `rId${state.maxRidNum}`;
+    const localSheetId = nextLocalSheetIdx;
+    nextLocalSheetIdx += 1;
+
+    mainZip.file(outPath, cleanXml);
+    if (mainSheet1RelsXml) {
+      mainZip.file(`xl/worksheets/_rels/sheet${state.maxSheetFileNum}.xml.rels`, mainSheet1RelsXml);
+    }
+    state.workbookXml = state.workbookXml.replace(
+      '</sheets>',
+      `<sheet name="${escapeXmlText(safeName)}" sheetId="${state.maxSheetId}" r:id="${rId}"/></sheets>`
+    );
+    state.relsXml = state.relsXml.replace(
+      '</Relationships>',
+      `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${state.maxSheetFileNum}.xml"/></Relationships>`
+    );
+    state.contentTypesXml = state.contentTypesXml.replace(
+      '</Types>',
+      `<Override PartName="/${outPath}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`
+    );
+    if (mainPrintAreaFormula) {
+      const rangePart = mainPrintAreaFormula.includes('!')
+        ? mainPrintAreaFormula.split('!').slice(1).join('!')
+        : '$A$1:$AJ$169';
+      const quotedSheet = `'${safeName.replace(/'/g, "''")}'`;
+      state.workbookXml = appendDefinedNameToWorkbookXml(
+        state.workbookXml,
+        `<definedName name="_xlnm.Print_Area" localSheetId="${localSheetId}">${escapeXmlText(`${quotedSheet}!${rangePart}`)}</definedName>`
+      );
+    }
+  }
+
+  mainZip.file('xl/styles.xml', mainStylesXml);
+  mainZip.file('xl/workbook.xml', state.workbookXml);
+  mainZip.file('xl/_rels/workbook.xml.rels', state.relsXml);
+  mainZip.file('[Content_Types].xml', state.contentTypesXml);
+  return await mainZip.generateAsync({
+    type: 'uint8array',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+}
+
+export async function build312CombinedWorkbookBytes(
+  form: Nyukan312FormData,
+  templateOverrides?: { main?: ArrayBuffer | null; besshi?: ArrayBuffer | null }
+): Promise<Uint8Array> {
+  const isBatch = Boolean(form.batchPeople && form.batchPeople.length > 1);
+  if (!isBatch || !form.batchPeople) {
+    return await generate312SinglePersonBytes(form, undefined, templateOverrides?.main);
+  }
+
   const distinctDates = new Set(
     form.batchPeople
       .map((p) => resolveIndividualTerminationDate(p, form))
       .filter(Boolean)
   );
-  const customTpl = await getOfficialNyukanTemplateBuffer('3-1-2');
+  const customTpl =
+    templateOverrides?.main !== undefined
+      ? templateOverrides.main
+      : await getOfficialNyukanTemplateBuffer('3-1-2');
+  const besshiTpl =
+    templateOverrides?.besshi !== undefined
+      ? templateOverrides.besshi
+      : await getOfficialNyukanTemplateBuffer('3-1-besshi');
 
   if (customTpl) {
-    const primaryBytes = await generate312SinglePersonBytes(form);
+    const primaryBytes = await generate312SinglePersonBytes(form, form.person, customTpl);
+
+    // Prepare official 3-1-besshi sheets (chunked at 21 rows per official government form)
+    const besshiChunks: Array<{ sheetName: string; bytes: Uint8Array; rowCount: number }> = [];
+    if (besshiTpl) {
+      const normalizedPeople: NyukanPersonData[] = form.batchPeople.map((p) => {
+        const indTerm = resolveIndividualTerminationDate(p, form);
+        return {
+          ...p,
+          resignationDate: indTerm,
+          supportEndDate: String(p.supportEndDate || '').trim() || indTerm,
+        };
+      });
+      for (let start = 0; start < normalizedPeople.length; start += 21) {
+        const chunk = normalizedPeople.slice(start, start + 21);
+        const patches = computeLabelBasedPatches(besshiTpl, '3-1-besshi', {
+          batchPeople: chunk,
+          terminationDate: '',
+          supportEndDate: '',
+          submissionDate: form.submissionDate,
+          reasonCode: form.reasonCode,
+          reasonCategory: form.reasonCategory,
+          reasonDetailNote: form.reasonDetailNote,
+          company: form.company,
+          supportOrg: form.supportOrg,
+        });
+        const chunkBytes = await applyPatchesToOfficialExcelTemplate(besshiTpl, patches, {
+          pageOrientation: 'landscape',
+          fitToHeight: 1,
+        });
+        const sheetName =
+          start === 0 ? '参考様式第３－１号（別紙）' : `参考様式第３－１号（別紙）_${Math.floor(start / 21) + 1}`;
+        besshiChunks.push({ sheetName, bytes: chunkBytes, rowCount: chunk.length });
+      }
+    }
+
+    // Clone official 3-1-2 sheet for every individual person when resignation dates differ
+    const individualCopies: Array<{ sheetName: string; bytes: Uint8Array }> = [];
+    if (distinctDates.size > 1) {
+      const usedIndNames = new Set<string>();
+      for (let idx = 0; idx < form.batchPeople.length; idx += 1) {
+        const p = form.batchPeople[idx];
+        const indBytes = await generate312SinglePersonBytes(form, p, customTpl);
+        const shortName = String(p.fullName || `対象者${idx + 1}`).replace(/\s+/g, ' ').trim();
+        const sheetName = sanitizeUniqueExcelSheetName(`個別_${idx + 1}_${shortName}`, usedIndNames);
+        individualCopies.push({ sheetName, bytes: indBytes });
+      }
+    }
+
+    if (besshiChunks.length > 0) {
+      return await mergeOfficialBesshiAndIndividualSheets(
+        primaryBytes,
+        besshiChunks,
+        individualCopies
+      );
+    }
+
+    // Last-resort fallback only if official 3-1-besshi file could not be loaded at all
+    const besshi = build31BesshiSheetData(form);
     return await appendSheetsToXlsxZipBytes(primaryBytes, [besshi]);
   }
 
+  const besshi = build31BesshiSheetData(form);
   const usedSheetNames = new Set<string>(['参考様式第3-1-2号', besshi.name]);
   const primaryTerminationDisplay =
     distinctDates.size > 1
@@ -2652,11 +3390,11 @@ export function buildBuiltin34Workbook(form: Nyukan34FormData): XLSX.WorkBook {
     ],
     [''],
     ['① 受入れが困難となった特定技能外国人', '', '', ''],
-    ['氏名（ローマ字）', stripPlaceholderExampleValue(form.person.fullName), '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'],
-    ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', stripPlaceholderExampleValue(form.person.nationality)],
-    ['住居地', stripPlaceholderExampleValue(form.person.address), '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
-    ['在留カード番号', safeCardNo, '在留期限', formatJpDateFields(form.person.visaExpiry) || ''],
-    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry), '業務区分', stripPlaceholderExampleValue(form.person.jobCategory)],
+    ['氏名（ローマ字）', stripPlaceholderExampleValue(form.person.fullName) || NYUKAN_MISSING_FIELD_MARK, '性別', /女/.test(form.person.gender) ? '☐ 男 / ☑ 女' : /男/.test(form.person.gender) ? '☑ 男 / ☐ 女' : `☐ 男 / ☐ 女（${NYUKAN_MISSING_FIELD_MARK}）`],
+    ['生年月日', formatJpDateFields(form.person.birthDate) || NYUKAN_MISSING_FIELD_MARK, '国籍・地域', stripPlaceholderExampleValue(form.person.nationality) || NYUKAN_MISSING_FIELD_MARK],
+    ['住居地', stripPlaceholderExampleValue(form.person.address) || NYUKAN_MISSING_FIELD_MARK, '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
+    ['在留カード番号', safeCardNo || NYUKAN_MISSING_FIELD_MARK, '在留期限', formatJpDateFields(form.person.visaExpiry) || ''],
+    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry) || NYUKAN_MISSING_FIELD_MARK, '業務区分', stripPlaceholderExampleValue(form.person.jobCategory) || NYUKAN_MISSING_FIELD_MARK],
     [''],
     ['② 受入れが困難となった事由等', '', '', ''],
     ['受入れ困難事由発生年月日', formatJpDateFields(form.occurrenceDate), '事由区分', form.reasonCode],

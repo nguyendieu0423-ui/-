@@ -184,7 +184,7 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
   const rawCard = stripPlaceholderExampleValue(resig?.residenceCardNumber || c?.residenceCardNumber || '');
   return {
     fullName,
-    gender: resig?.gender || draft?.gender || c?.gender || '男',
+    gender: resig?.gender || draft?.gender || c?.gender || '',
     birthDate: resig?.birthDate || draft?.birthDate || c?.birthDate || '',
     nationality: nationality === '国籍不明' ? '' : nationality,
     residenceCardNumber: sanitizeResidenceCardNumber(rawCard) || '',
@@ -215,7 +215,7 @@ function buildPersonDataFromContractChange(
   const rawCard = stripPlaceholderExampleValue(cc.residenceCardNumber || cand?.residenceCardNumber || '');
   return {
     fullName,
-    gender: cc.gender || draft?.gender || cand?.gender || '男',
+    gender: cc.gender || draft?.gender || cand?.gender || '',
     birthDate: cc.birthDate || draft?.birthDate || cand?.birthDate || '',
     nationality: nationality === '国籍不明' ? '' : nationality,
     residenceCardNumber: sanitizeResidenceCardNumber(rawCard) || '',
@@ -275,7 +275,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   );
   const [person, setPerson] = useState<NyukanPersonData>({
     fullName: '',
-    gender: '男',
+    gender: '',
     birthDate: '',
     nationality: '',
     residenceCardNumber: '',
@@ -1980,6 +1980,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                               <input
                                 type="text"
                                 value={bp.gender}
+                                placeholder="要確認"
                                 onChange={(e) =>
                                   setBatchPeople((prev) =>
                                     prev.map((item, i) =>
@@ -1987,7 +1988,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                     )
                                   )
                                 }
-                                className="w-12 rounded border px-1 py-0.5"
+                                className={`w-14 rounded border px-1 py-0.5 ${!bp.gender?.trim() ? 'border-amber-400 bg-amber-50 text-amber-800 placeholder:text-amber-600' : ''}`}
                               />
                             </td>
                             <td className="px-2 py-1.5">
@@ -2004,7 +2005,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                 className="rounded border px-1 py-0.5"
                               />
                             </td>
-                            <td className="px-2 py-1.5">{bp.nationality}</td>
+                            <td className="px-2 py-1.5">{bp.nationality || <span className="font-semibold text-amber-700">要確認</span>}</td>
                             <td className="px-2 py-1.5">
                               <input
                                 type="text"
@@ -2018,14 +2019,15 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                     )
                                   )
                                 }
-                                placeholder="AB12345678CD"
-                                className="w-28 rounded border px-1 py-0.5 font-mono"
+                                placeholder="要確認"
+                                className={`w-28 rounded border px-1 py-0.5 font-mono ${!bp.residenceCardNumber?.trim() ? 'border-amber-400 bg-amber-50 placeholder:text-amber-600' : ''}`}
                               />
                             </td>
                             <td className="px-2 py-1.5">
                               <input
                                 type="text"
                                 value={bp.address || ''}
+                                placeholder="要確認"
                                 onChange={(e) =>
                                   setBatchPeople((prev) =>
                                     prev.map((item, i) =>
@@ -2033,10 +2035,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                                     )
                                   )
                                 }
-                                className="w-36 rounded border px-1 py-0.5"
+                                className={`w-36 rounded border px-1 py-0.5 ${!bp.address?.trim() ? 'border-amber-400 bg-amber-50 placeholder:text-amber-600' : ''}`}
                               />
                             </td>
-                            <td className="px-2 py-1.5">{bp.industry || '-'}</td>
+                            <td className="px-2 py-1.5">{bp.industry || <span className="font-semibold text-amber-700">要確認</span>}</td>
                             <td className="px-2 py-1.5">
                               <input
                                 type="date"
@@ -2080,10 +2082,11 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   <div>
                     <label className="mb-0.5 block font-semibold text-[#475569]">性別</label>
                     <select
-                      value={/女/.test(person.gender) ? '女' : '男'}
+                      value={/女/.test(person.gender) ? '女' : /男/.test(person.gender) ? '男' : ''}
                       onChange={(e) => setPerson((p) => ({ ...p, gender: e.target.value }))}
-                      className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
+                      className={`w-full rounded-lg border px-2.5 py-1.5 ${!person.gender?.trim() ? 'border-amber-400 bg-amber-50' : 'border-[#CBD5E1] bg-white'}`}
                     >
+                      <option value="">要確認（未設定）</option>
                       <option value="男">男</option>
                       <option value="女">女</option>
                     </select>
@@ -3931,7 +3934,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                       <td className="border border-black bg-slate-100 p-1.5 font-bold w-40">氏名（ローマ字）</td>
                       <td className="border border-black p-1.5">{person.fullName}</td>
                       <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">性別</td>
-                      <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'}</td>
+                      <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : /男/.test(person.gender) ? '☑ 男 / ☐ 女' : '☐ 男 / ☐ 女（要確認）'}</td>
                     </tr>
                     <tr>
                       <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
@@ -3998,12 +4001,12 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                           <tr key={i}>
                             <td className="border border-black p-1">{i + 1}</td>
                             <td className="border border-black p-1">{bp.fullName}</td>
-                            <td className="border border-black p-1">{bp.gender}</td>
-                            <td className="border border-black p-1">{bp.birthDate}</td>
-                            <td className="border border-black p-1">{bp.nationality}</td>
-                            <td className="border border-black p-1">{bp.residenceCardNumber}</td>
-                            <td className="border border-black p-1">{bp.industry}</td>
-                            <td className="border border-black p-1">{bp.resignationDate || '-'}</td>
+                            <td className="border border-black p-1">{bp.gender || '要確認'}</td>
+                            <td className="border border-black p-1">{bp.birthDate || '要確認'}</td>
+                            <td className="border border-black p-1">{bp.nationality || '要確認'}</td>
+                            <td className="border border-black p-1">{bp.residenceCardNumber || '要確認'}</td>
+                            <td className="border border-black p-1">{bp.industry || '要確認'}</td>
+                            <td className="border border-black p-1">{bp.resignationDate || '要確認'}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -4032,7 +4035,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                       <td className="border border-black bg-slate-100 p-1.5 font-bold w-44">氏名（ローマ字）</td>
                       <td className="border border-black p-1.5">{person.fullName}</td>
                       <td className="border border-black bg-slate-100 p-1.5 font-bold w-28">性別</td>
-                      <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : '☑ 男 / ☐ 女'}</td>
+                      <td className="border border-black p-1.5">{/女/.test(person.gender) ? '☐ 男 / ☑ 女' : /男/.test(person.gender) ? '☑ 男 / ☐ 女' : '☐ 男 / ☐ 女（要確認）'}</td>
                     </tr>
                     <tr>
                       <td className="border border-black bg-slate-100 p-1.5 font-bold">生年月日</td>
