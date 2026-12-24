@@ -423,6 +423,7 @@ import {
   normalizeJlptBucket,
 } from './utils/genderInferenceHelpers';
 import { exportCandidatesWithGenderJlptExcel } from './utils/candidateExcelExporter';
+import { exportComprehensiveReportExcel } from './utils/comprehensiveReportExcelExporter';
 
 const MESSENGER_WEBHOOK_URL = 'https://fb-crm.ai.studio/api/webhooks/messenger';
 const FB_PAGE_LINK_STORAGE_KEY = 'tokutei_fb_page_link_v1';
@@ -20335,6 +20336,78 @@ Tên: ${p.name || ''} / FB: ${p.fbName || ''} / Quốc tịch: ${p.nationality |
                             className="inline-flex items-center gap-1 rounded-md bg-[#16A34A] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#15803D] cursor-pointer whitespace-nowrap"
                           >
                             📋 全部まとめコピー（総合）
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const fileName = await exportComprehensiveReportExcel({
+                                  allCandidates: allPeopleCombined,
+                                  periodCandidates,
+                                  periodResignations,
+                                  weeklyFollowups,
+                                  kyujins,
+                                  periodRange,
+                                  multiMetricReport,
+                                  candidateTrends,
+                                  companyTurnoverRanking,
+                                  declineAndLeadTime,
+                                  freeJinzaiRows: activeFreeBreakdownRows,
+                                  resignationAlerts: resignationAlerts.map(({ record, assessment }) => ({
+                                    category: '退職者届出',
+                                    fullName: record.fullName || '',
+                                    companyName: getResignationCompanyLabel(record.previousCompany, 'jp') || '',
+                                    eventDate: record.resignationDate || '',
+                                    paperworkDeadline: record.paperworkDeadline || '',
+                                    daysLeft: assessment.daysLeft ?? null,
+                                    urgency:
+                                      assessment.urgency === 'overdue'
+                                        ? '期限超過'
+                                        : assessment.urgency === 'urgent3'
+                                        ? '至急（3日以内）'
+                                        : '注意（7日以内）',
+                                    status: String(record.paperworkStatus || ''),
+                                    note: record.rcMemo || record.handoverNotes || '',
+                                  })),
+                                  contractChangeAlerts: contractChangeAlerts.map(({ record, assessment }) => ({
+                                    category: '契約変更届出',
+                                    fullName: record.fullName || '',
+                                    companyName: record.companyName || '',
+                                    eventDate: record.changeDate || '',
+                                    paperworkDeadline: record.paperworkDeadline || '',
+                                    daysLeft: assessment.daysUntilInternal ?? null,
+                                    urgency:
+                                      assessment.urgency === 'overdue'
+                                        ? '期限超過'
+                                        : assessment.urgency === 'urgent3'
+                                        ? '至急（3日以内）'
+                                        : '注意（7日以内）',
+                                    status: String(record.paperworkStatus || ''),
+                                    note: record.changeDetails || record.handoverNotes || '',
+                                  })),
+                                  todayYmd,
+                                });
+                                showToast(
+                                  uiLang === 'jp'
+                                    ? `📊 総合分析レポートExcel（7シート・KPI除外）を出力しました: ${fileName}`
+                                    : `📊 Đã xuất báo cáo Excel tổng hợp (7 sheet, không gồm KPI): ${fileName}`
+                                );
+                              } catch (err) {
+                                showToast(
+                                  `⚠️ Excel出力エラー: ${
+                                    err instanceof Error ? err.message : 'Error'
+                                  }`
+                                );
+                              }
+                            }}
+                            title={
+                              uiLang === 'jp'
+                                ? 'KPI除外・7シート構成（数式・判定・棒グラフ付）'
+                                : 'Xuất 7 sheet tiếng Nhật (không gồm KPI, có công thức & biểu đồ cột)'
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-600 bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap shadow-xs"
+                          >
+                            📥 総合分析レポートExcel出力 (.xlsx)
                           </button>
                         </div>
                       </div>
