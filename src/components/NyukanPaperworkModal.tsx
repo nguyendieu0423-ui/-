@@ -74,6 +74,7 @@ import {
   getJstTodayYmd,
   isValidResidenceCardNumber,
   mapIndustryToDefaultJobCategory,
+  normalizeNyukanJobCategoryForExport,
   normalizeResignationNationality,
   NYUKAN_REASON_OPTIONS,
   NYUKAN_SUBMISSION_METHODS,
@@ -195,7 +196,10 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
     visaStatus: '特定技能1号',
     visaPeriod: '',
     industry,
-    jobCategory: stripPlaceholderExampleValue(resig?.jobCategory) || mapIndustryToDefaultJobCategory(industry),
+    jobCategory: normalizeNyukanJobCategoryForExport(
+      stripPlaceholderExampleValue(resig?.jobCategory),
+      industry
+    ),
     resignationDate: resig?.resignationDate || undefined,
     supportEndDate: resig?.supportEndDate || resig?.resignationDate || undefined,
     reasonCode: resig?.resignationReasonCode
@@ -226,7 +230,10 @@ function buildPersonDataFromContractChange(
     visaStatus: stripPlaceholderExampleValue(cc.visaStatus) || '特定技能1号',
     visaPeriod: stripPlaceholderExampleValue(cc.visaPeriod) || '',
     industry,
-    jobCategory: stripPlaceholderExampleValue(cc.jobCategory) || mapIndustryToDefaultJobCategory(industry),
+    jobCategory: normalizeNyukanJobCategoryForExport(
+      stripPlaceholderExampleValue(cc.jobCategory),
+      industry
+    ),
     resignationDate: cc.changeDate || undefined,
   };
 }

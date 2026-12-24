@@ -139,15 +139,31 @@ export function isValidResidenceCardNumber(raw?: unknown): boolean {
 export function mapIndustryToDefaultJobCategory(industry?: string): string {
   const s = String(industry || '').trim();
   if (!s) return '';
-  if (/外食/.test(s)) return '外食全般';
-  if (/ビルクリーニング|ビル/.test(s)) return '建築物内部の清掃';
-  if (/介護/.test(s)) return '身体介護等';
-  if (/宿泊/.test(s)) return '宿泊サービス';
-  if (/飲食料品/.test(s)) return '飲食料品製造全般';
+  if (/宿泊/.test(s)) return '宿泊';
+  if (/外食/.test(s)) return '外食業';
+  if (/飲食料品/.test(s)) return '飲食料品製造業全般';
+  if (/介護/.test(s)) return '介護';
+  if (/ビルクリーニング|ビル/.test(s)) return 'ビルクリーニング';
   if (/建設/.test(s)) return '土木/建築/ライフライン・設備';
   if (/自動車運送/.test(s)) return 'トラック運転者 / タクシー運転者';
   if (/農業/.test(s)) return '耕種農業全般';
   return s;
+}
+
+export function normalizeNyukanJobCategoryForExport(
+  rawJobCategory?: string,
+  rawIndustry?: string
+): string {
+  const jc = String(rawJobCategory || '').replace(/\s+/g, ' ').trim();
+  if (jc) {
+    if (/^宿泊(?:分野|業|サービス|業務|全般)?$/.test(jc)) return '宿泊';
+    if (/^外食(?:業)?(?:分野|全般)?$/.test(jc)) return '外食業';
+    if (/^飲食料品(?:製造)?(?:業)?(?:分野|全般)?$/.test(jc)) return '飲食料品製造業全般';
+    if (/^介護(?:分野|福祉|全般)?$|^身体介護等$/.test(jc)) return '介護';
+    if (/^ビルクリーニング(?:分野|全般)?$|^建築物内部の清掃$/.test(jc)) return 'ビルクリーニング';
+    return jc;
+  }
+  return mapIndustryToDefaultJobCategory(rawIndustry);
 }
 
 export function extractBirthDateFromNotes(notes?: string): string {

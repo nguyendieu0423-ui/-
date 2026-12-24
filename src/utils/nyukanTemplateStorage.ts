@@ -20,6 +20,7 @@ import {
 import {
   abbreviateCompanyKabushiki,
   formatDateSeireki,
+  normalizeNyukanJobCategoryForExport,
   sanitizeResidenceCardNumber,
   toSeirekiParts,
 } from './resignationHelpers';
@@ -713,7 +714,10 @@ function computeLabelBasedPatchesWithPlan(
             stripPlaceholderExampleValue(p.residenceCardNumber)
           );
           const cleanIndustry = stripPlaceholderExampleValue(p.industry);
-          const cleanJobCat = stripPlaceholderExampleValue(p.jobCategory);
+          const cleanJobCat = normalizeNyukanJobCategoryForExport(
+            stripPlaceholderExampleValue(p.jobCategory),
+            cleanIndustry
+          );
           const gLabel = /女/.test(p.gender)
             ? '女'
             : /男/.test(p.gender)
@@ -1059,7 +1063,10 @@ function computeLabelBasedPatchesWithPlan(
           const cleanStatus = stripPlaceholderExampleValue(person.visaStatus);
           const cleanPeriod = stripPlaceholderExampleValue(person.visaPeriod);
           const cleanIndustry = stripPlaceholderExampleValue(person.industry);
-          const cleanJobCat = stripPlaceholderExampleValue(person.jobCategory);
+          const cleanJobCat = normalizeNyukanJobCategoryForExport(
+            stripPlaceholderExampleValue(person.jobCategory),
+            cleanIndustry
+          );
           const markMissing =
             formType === '3-1-2' || formType === '3-4' || formType === '3-1-besshi';
 
@@ -1880,7 +1887,7 @@ export function buildBuiltin312Workbook(form: Nyukan312FormData): XLSX.WorkBook 
     ['生年月日', formatJpDateFields(form.person.birthDate) || NYUKAN_MISSING_FIELD_MARK, '国籍・地域', stripPlaceholderExampleValue(form.person.nationality) || NYUKAN_MISSING_FIELD_MARK],
     ['住居地', stripPlaceholderExampleValue(form.person.address) || NYUKAN_MISSING_FIELD_MARK, '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
     ['在留カード番号', safeCardNo || NYUKAN_MISSING_FIELD_MARK, '在留期間（満了日）', stripPlaceholderExampleValue(form.person.visaPeriod) || formatJpDateFields(form.person.visaExpiry) || ''],
-    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry) || NYUKAN_MISSING_FIELD_MARK, '業務区分', stripPlaceholderExampleValue(form.person.jobCategory) || NYUKAN_MISSING_FIELD_MARK],
+    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry) || NYUKAN_MISSING_FIELD_MARK, '業務区分', normalizeNyukanJobCategoryForExport(stripPlaceholderExampleValue(form.person.jobCategory), stripPlaceholderExampleValue(form.person.industry)) || NYUKAN_MISSING_FIELD_MARK],
     [''],
     ['② 特定技能雇用契約の終了の内容', '', '', ''],
     ['届出区分', '☑ １ 特定技能雇用契約の終了　☐ ２ 特定技能雇用契約の締結　☐ ３ 登録支援機関との委託契約', '', ''],
@@ -1954,7 +1961,7 @@ export function buildBuiltin311Workbook(form: Nyukan311FormData): XLSX.WorkBook 
     ['生年月日', formatJpDateFields(form.person.birthDate), '国籍・地域', stripPlaceholderExampleValue(form.person.nationality)],
     ['住居地', stripPlaceholderExampleValue(form.person.address), '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
     ['在留カード番号', safeCardNo, '特定産業分野', stripPlaceholderExampleValue(form.person.industry)],
-    ['業務区分', stripPlaceholderExampleValue(form.person.jobCategory), '', ''],
+    ['業務区分', normalizeNyukanJobCategoryForExport(stripPlaceholderExampleValue(form.person.jobCategory), stripPlaceholderExampleValue(form.person.industry)), '', ''],
     [''],
     ['② 特定技能雇用契約の変更の内容', '', '', ''],
     ['変更年月日', formatJpDateFields(form.changeDate), '', ''],
@@ -2421,7 +2428,10 @@ export function build31BesshiSheetData(form: Nyukan312FormData): {
         sanitizeResidenceCardNumber(stripPlaceholderExampleValue(p.residenceCardNumber)) ||
           NYUKAN_MISSING_FIELD_MARK,
         stripPlaceholderExampleValue(p.industry) || NYUKAN_MISSING_FIELD_MARK,
-        stripPlaceholderExampleValue(p.jobCategory) || NYUKAN_MISSING_FIELD_MARK,
+        normalizeNyukanJobCategoryForExport(
+          stripPlaceholderExampleValue(p.jobCategory),
+          stripPlaceholderExampleValue(p.industry)
+        ) || NYUKAN_MISSING_FIELD_MARK,
         formatJpDateFields(indTermDate) || NYUKAN_MISSING_FIELD_MARK,
         formatJpDateFields(indSupportEndDate) || NYUKAN_MISSING_FIELD_MARK,
         indReason,
@@ -3544,7 +3554,7 @@ export function buildBuiltin34Workbook(form: Nyukan34FormData): XLSX.WorkBook {
     ['生年月日', formatJpDateFields(form.person.birthDate) || NYUKAN_MISSING_FIELD_MARK, '国籍・地域', stripPlaceholderExampleValue(form.person.nationality) || NYUKAN_MISSING_FIELD_MARK],
     ['住居地', stripPlaceholderExampleValue(form.person.address) || NYUKAN_MISSING_FIELD_MARK, '在留資格', stripPlaceholderExampleValue(form.person.visaStatus) || '特定技能1号'],
     ['在留カード番号', safeCardNo || NYUKAN_MISSING_FIELD_MARK, '在留期限', formatJpDateFields(form.person.visaExpiry) || ''],
-    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry) || NYUKAN_MISSING_FIELD_MARK, '業務区分', stripPlaceholderExampleValue(form.person.jobCategory) || NYUKAN_MISSING_FIELD_MARK],
+    ['特定産業分野', stripPlaceholderExampleValue(form.person.industry) || NYUKAN_MISSING_FIELD_MARK, '業務区分', normalizeNyukanJobCategoryForExport(stripPlaceholderExampleValue(form.person.jobCategory), stripPlaceholderExampleValue(form.person.industry)) || NYUKAN_MISSING_FIELD_MARK],
     [''],
     ['② 受入れが困難となった事由等', '', '', ''],
     ['受入れ困難事由発生年月日', formatJpDateFields(form.occurrenceDate), '事由区分', form.reasonCode],
