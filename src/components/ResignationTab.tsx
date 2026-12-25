@@ -102,9 +102,11 @@ import type { NyukanTemplateMeta } from '../types/crm';
 import {
   buildOnlineBulkExportFileName,
   evaluateResignationsForOnlineBulkExport,
+  exportOnlineBulkFilingByCompany,
   exportOnlineBulkFilingExcel,
   getSavedOnlineBulkTemplateBuffer,
   getSavedOnlineBulkTemplateMeta,
+  groupOnlineBulkItemsByCompany,
   inspectOnlineBulkTemplateBuffer,
   parseOnlineBulkRowTblData,
   removeSavedOnlineBulkTemplate,
@@ -568,24 +570,23 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       records,
       companyMasters,
       supportOrgs,
+      includeCompleted: onlineBulkIncludeCompleted,
     });
-  }, [onlineBulkModalOpen, records, companyMasters, supportOrgs]);
+  }, [onlineBulkModalOpen, records, companyMasters, supportOrgs, onlineBulkIncludeCompleted]);
 
   const handleOpenOnlineBulkModal = () => {
+    // ALWAYS exclude 手続完了 (Hoàn tất) by default unless user checks the box
     const audit = evaluateResignationsForOnlineBulkExport({
       records,
       companyMasters,
       supportOrgs,
+      includeCompleted: false,
     });
-    const hasUncompleted = audit.exportable.some((item) => !item.isCompleted);
-    const defaultIncludeCompleted = !hasUncompleted && audit.exportable.length > 0;
     const initSelected: Record<string, boolean> = {};
     audit.exportable.forEach((item) => {
-      if (defaultIncludeCompleted || !item.isCompleted) {
-        initSelected[item.record.id] = true;
-      }
+      initSelected[item.record.id] = true;
     });
-    setOnlineBulkIncludeCompleted(defaultIncludeCompleted);
+    setOnlineBulkIncludeCompleted(false);
     setOnlineBulkCompanyFilter('ALL');
     setOnlineBulkSelectedIds(initSelected);
     setOnlineBulkReasonOverride('');
@@ -3516,8 +3517,14 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
         ).sort((a, b) => a.localeCompare(b, 'ja'));
 
         const visibleExportable = onlineBulkAudit.exportable.filter((item) => {
-          if (!onlineBulkIncludeCompleted && item.isCompleted) return false;
           if (onlineBulkCompanyFilter !== 'ALL' && item.companyName !== onlineBulkCompanyFilter) {
+            return false;
+          }
+          return true;
+        });
+
+        const visibleExcludedIssues = onlineBulkAudit.excludedIssues.filter((ex) => {
+          if (onlineBulkCompanyFilter !== 'ALL' && ex.companyName !== onlineBulkCompanyFilter) {
             return false;
           }
           return true;
@@ -3526,13 +3533,76 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
         const selectedToExport = visibleExportable.filter(
           (item) => onlineBulkSelectedIds[item.record.id]
         );
+        const selectedCompanyGroups = groupOnlineBulkItemsByCompany(selectedToExport);
+        const isSingleCompanySelected = selectedCompanyGroups.length === 1;
+        const isMultiCompanySelected = selectedCompanyGroups.length > 1;
+        const singleTargetCompanyName = isSingleCompanySelected
+          ? selectedCompanyGroups[0].companyName
+          : onlineBulkCompanyFilter !== 'ALL'
+          ? onlineBulkCompanyFilter
+          : undefined;
 
-        const completedHiddenCount = onlineBulkAudit.exportable.filter((x) => x.isCompleted).length;
+        const completedHiddenCount = onlineBulkAudit.skippedCompletedCount;
 
-        const expectedFileName = buildOnlineBulkExportFileName(onlineBulkAudit.todayYmd);
+        const expectedFileName = buildOnlineBulkExportFileName(
+          onlineBulkAudit.todayYmd,
+          singleTargetCompanyName
+        );
         const hasValidTemplate = Boolean(onlineBulkTemplateMeta && onlineBulkTemplateInfo);
 
-        const handleConfirmOnlineExport = async () => {
+        const handleConfirmOnlineExportSingle = async () => {
+          if (!hasValidTemplate) {
+            onNotify(
+              lang === 'jp'
+                ? '先に公式テンプレート「online taishoku.xlsx」を登録してください'
+                : 'Vui lòng nạp file mẫu gốc「online taishoku.xlsx」trước khi xuất',
+              'error'
+            );
+            return;
+          }
+          if (selectedToExport.length === 0) {
+            onNotify(
+              lang === 'jp'
+                ? '出力対象者を1名以上選択してください'
+                : 'Vui lòng chọn ít nhất 1 hồ sơ hợp lệ để xuất Excel',
+              'error'
+            );
+            return;
+          }
+          if (isMultiCompanySelected) {
+            onNotify(
+              lang === 'jp'
+                ? '複数企業の混在出力は禁止されています。1社に絞るか「🏢 企業ごとに分けてDL」を押してください。'
+                : 'Không được trộn nhiều công ty vào chung 1 file. Vui lòng chọn 1 công ty hoặc bấm「🏢 企業ごとに分けてDL」.',
+              'error'
+            );
+            return;
+          }
+          try {
+            setIsExportingOnlineBulk(true);
+            const fileName = await exportOnlineBulkFilingExcel({
+              selectedItems: selectedToExport,
+              todayYmd: onlineBulkAudit.todayYmd,
+              reasonOverride: onlineBulkReasonOverride || undefined,
+            });
+            onNotify(
+              lang === 'jp'
+                ? `📥 出力完了（${selectedToExport.length}名）: ${fileName}`
+                : `📥 Đã xuất file mẫu gốc (${selectedToExport.length} hồ sơ): ${fileName}`,
+              'success'
+            );
+            setOnlineBulkModalOpen(false);
+          } catch (err) {
+            onNotify(
+              `⚠️ Excel出力エラー: ${err instanceof Error ? err.message : 'Error'}`,
+              'error'
+            );
+          } finally {
+            setIsExportingOnlineBulk(false);
+          }
+        };
+
+        const handleConfirmOnlineExportByCompany = async () => {
           if (!hasValidTemplate) {
             onNotify(
               lang === 'jp'
@@ -3553,21 +3623,22 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           }
           try {
             setIsExportingOnlineBulk(true);
-            const fileName = await exportOnlineBulkFilingExcel({
+            const results = await exportOnlineBulkFilingByCompany({
               selectedItems: selectedToExport,
               todayYmd: onlineBulkAudit.todayYmd,
               reasonOverride: onlineBulkReasonOverride || undefined,
             });
+            const namesSummary = results.map((r) => `${r.companyName}(${r.count}名)`).join('・');
             onNotify(
               lang === 'jp'
-                ? `📥 オンライン一括届出Excel（${selectedToExport.length}名）を出力しました: ${fileName}`
-                : `📥 Đã xuất file mẫu gốc online (${selectedToExport.length} hồ sơ hợp lệ): ${fileName}`,
+                ? `🏢 企業別ファイルを${results.length}件ダウンロードしました: ${namesSummary}`
+                : `🏢 Đã tải riêng ${results.length} file theo từng công ty: ${namesSummary}`,
               'success'
             );
             setOnlineBulkModalOpen(false);
           } catch (err) {
             onNotify(
-              `⚠️ Excel出力エラー: ${err instanceof Error ? err.message : 'Error'}`,
+              `⚠️ 企業別出力エラー: ${err instanceof Error ? err.message : 'Error'}`,
               'error'
             );
           } finally {
@@ -3758,9 +3829,15 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           const next = e.target.checked;
                           setOnlineBulkIncludeCompleted(next);
                           if (next) {
+                            const withCompleted = evaluateResignationsForOnlineBulkExport({
+                              records,
+                              companyMasters,
+                              supportOrgs,
+                              includeCompleted: true,
+                            });
                             setOnlineBulkSelectedIds((prev) => {
                               const copy = { ...prev };
-                              onlineBulkAudit.exportable.forEach((it) => {
+                              withCompleted.exportable.forEach((it) => {
                                 if (it.isCompleted && !(it.record.id in copy)) {
                                   copy[it.record.id] = true;
                                 }
@@ -3773,8 +3850,8 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                       />
                       <span>
                         {lang === 'jp'
-                          ? `手続完了済み（Hoàn tất: ${completedHiddenCount}名）も表示`
-                          : `Hiện cả hồ sơ đã hoàn tất (${completedHiddenCount})`}
+                          ? `手続完了済みも表示（${completedHiddenCount}名）`
+                          : `手続完了済みも表示 (hồ sơ đã hoàn tất: ${completedHiddenCount})`}
                       </span>
                     </label>
                     <select
@@ -3783,11 +3860,11 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                       className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
                     >
                       <option value="ALL">
-                        {lang === 'jp' ? '全企業' : 'Tất cả công ty'} ({onlineBulkAudit.exportable.length})
+                        {lang === 'jp' ? '全企業（企業別に分割出力）' : 'Tất cả công ty (tách file theo công ty)'} ({onlineBulkAudit.exportable.length})
                       </option>
                       {companyOptions.map((cn) => (
                         <option key={cn} value={cn}>
-                          {cn}
+                          {cn} ({onlineBulkAudit.exportable.filter((x) => x.companyName === cn).length})
                         </option>
                       ))}
                     </select>
@@ -3821,6 +3898,34 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Company separation notice when multiple companies are selected */}
+                {isMultiCompanySelected && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                    <div>
+                      <span className="font-bold">
+                        ⚠️ {lang === 'jp'
+                          ? `複数企業（${selectedCompanyGroups.length}社）が選択されています — 1ファイル混在は禁止`
+                          : `Đang chọn ${selectedCompanyGroups.length} công ty — Cấm gộp chung 1 file`}
+                      </span>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {selectedCompanyGroups.map((g) => (
+                          <span
+                            key={g.companyName}
+                            className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-800"
+                          >
+                            {g.companyName}: {g.items.length}名
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <span className="font-semibold text-amber-900">
+                      {lang === 'jp'
+                        ? '右下の「🏢 企業ごとに分けてDL」で個別出力してください'
+                        : 'Hãy bấm「🏢 企業ごとに分けてDL」để xuất từng file riêng'}
+                    </span>
+                  </div>
+                )}
 
                 {/* Section 1: Exportable OK List */}
                 <div className="space-y-1.5">
@@ -3943,15 +4048,15 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                 <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50/40 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-bold text-rose-900">
-                      ⚠️ エラー・警告一覧（UI確認専用・Excel出力ファイルには含まれません：{onlineBulkAudit.excludedIssues.length}名）
+                      ⚠️ エラー・警告一覧（UI確認専用・Excel出力ファイルには含まれません：{visibleExcludedIssues.length}名）
                     </h4>
                     <span className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[10px] font-bold text-rose-700">
                       {lang === 'jp' ? '自動除外済み' : 'Đã tự động loại khỏi file xuất'}
                     </span>
                   </div>
-                  {onlineBulkAudit.excludedIssues.length === 0 ? (
+                  {visibleExcludedIssues.length === 0 ? (
                     <div className="rounded bg-white/80 px-3 py-2 text-[11px] text-emerald-700 font-semibold">
-                      🎉 {lang === 'jp' ? '電子申請対象レコードにエラー・不備はありません。' : 'Không có hồ sơ 電子申請 nào bị lỗi hoặc thiếu thông tin.'}
+                      🎉 {lang === 'jp' ? '対象レコードにエラー・不備はありません。' : 'Không có hồ sơ chưa hoàn tất nào bị lỗi hoặc thiếu thông tin.'}
                     </div>
                   ) : (
                     <div className="max-h-64 overflow-auto rounded-lg border border-rose-200 bg-white">
@@ -3966,7 +4071,7 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-rose-100">
-                          {onlineBulkAudit.excludedIssues.map((ex) => (
+                          {visibleExcludedIssues.map((ex) => (
                             <tr key={ex.record.id} className="hover:bg-rose-50/40">
                               <td className="px-2 py-1.5 font-semibold text-[#0F172A]">
                                 {ex.record.fullName || '（氏名未入力）'}
@@ -4032,8 +4137,33 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleConfirmOnlineExport()}
+                    onClick={() => void handleConfirmOnlineExportByCompany()}
                     disabled={!hasValidTemplate || selectedToExport.length === 0 || isExportingOnlineBulk}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isExportingOnlineBulk ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    🏢 企業ごとに分けてDL ({selectedCompanyGroups.length}社 / {selectedToExport.length}名)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmOnlineExportSingle()}
+                    disabled={
+                      !hasValidTemplate ||
+                      selectedToExport.length === 0 ||
+                      !isSingleCompanySelected ||
+                      isExportingOnlineBulk
+                    }
+                    title={
+                      isMultiCompanySelected
+                        ? lang === 'jp'
+                          ? '複数企業の混在出力は禁止されています。1社に絞るか「🏢 企業ごとに分けてDL」を使用してください。'
+                          : 'Không được trộn nhiều công ty vào chung 1 file.'
+                        : expectedFileName
+                    }
                     className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                   >
                     {isExportingOnlineBulk ? (
@@ -4041,9 +4171,11 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                     ) : (
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    📥 {lang === 'jp'
-                      ? `${expectedFileName} を出力 (${selectedToExport.length}名)`
-                      : `Xuất ${expectedFileName} (${selectedToExport.length} hồ sơ)`}
+                    📥 {isSingleCompanySelected
+                      ? `${expectedFileName} (${selectedToExport.length}名)`
+                      : lang === 'jp'
+                      ? '1社選択時のみ単体出力可'
+                      : 'Chọn 1 công ty để xuất đơn'}
                   </button>
                 </div>
               </div>

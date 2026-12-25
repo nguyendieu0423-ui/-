@@ -76,6 +76,7 @@ export interface OnlineBulkAuditResult {
   exportable: OnlineBulkExportItem[];
   excludedIssues: OnlineBulkExcludedItem[];
   skippedNonOnline: ResignationRecord[];
+  skippedCompletedCount: number;
 }
 
 export interface OnlineBulkTemplateInfo {
@@ -324,21 +325,30 @@ function hasValidAddress(raw?: string): boolean {
   return Array.from(s).length >= 4;
 }
 
+export function isResignationFilingCompleted(status?: string): boolean {
+  const s = String(status || '').trim();
+  return s === 'Hoàn tất' || s === '手続完了' || s === '手続き完了' || s === '完了';
+}
+
 /**
  * Evaluates resignation records for online bulk Excel export (電子申請).
  * Strictly separates valid exportable records from UI-only error/warning records.
+ * By default (`includeCompleted = false`), completed records (手続完了 / Hoàn tất) are
+ * completely excluded from BOTH exportable and error/warning lists.
  */
 export function evaluateResignationsForOnlineBulkExport(params: {
   records: ResignationRecord[];
   companyMasters?: NyukanCompanyMaster[];
   supportOrgs?: RegisteredSupportOrgMaster[];
   todayYmd?: string;
+  includeCompleted?: boolean;
 }): OnlineBulkAuditResult {
   const {
     records,
     companyMasters = [],
     supportOrgs = [],
     todayYmd = getJstTodayYmd(),
+    includeCompleted = false,
   } = params;
 
   const defaultSupportOrgName =
@@ -348,6 +358,7 @@ export function evaluateResignationsForOnlineBulkExport(params: {
   const exportable: OnlineBulkExportItem[] = [];
   const excludedIssues: OnlineBulkExcludedItem[] = [];
   const skippedNonOnline: ResignationRecord[] = [];
+  let skippedCompletedCount = 0;
 
   for (const rawRecord of records) {
     const rec = normalizeAndAutoComputeResignationDates(rawRecord);
@@ -356,6 +367,14 @@ export function evaluateResignationsForOnlineBulkExport(params: {
     if (method !== '電子申請') {
       skippedNonOnline.push(rec);
       continue;
+    }
+
+    const isCompleted = isResignationFilingCompleted(rec.paperworkStatus);
+    if (isCompleted) {
+      skippedCompletedCount += 1;
+      if (!includeCompleted) {
+        continue;
+      }
     }
 
     const matchedMaster = findMatchingCompanyMaster(rec.previousCompany, companyMasters);
@@ -465,7 +484,7 @@ export function evaluateResignationsForOnlineBulkExport(params: {
       visaExpiry: normVisaExpiry,
       visaDaysLeft,
       isVisaExpiringSoon: visaDaysLeft !== null && visaDaysLeft >= 0 && visaDaysLeft <= 60,
-      isCompleted: rec.paperworkStatus === 'Hoàn tất',
+      isCompleted,
       supportOrgName: defaultSupportOrgName,
     });
   }
@@ -486,6 +505,7 @@ export function evaluateResignationsForOnlineBulkExport(params: {
     exportable,
     excludedIssues,
     skippedNonOnline,
+    skippedCompletedCount,
   };
 }
 
@@ -1059,29 +1079,49 @@ export async function buildOnlineBulkTemplateWorkbookBytes(params: {
   return { bytes, info, writtenRows };
 }
 
-export function buildOnlineBulkExportFileName(todayYmd = getJstTodayYmd()): string {
+export interface OnlineBulkCompanyGroup {
+  companyName: string;
+  items: OnlineBulkExportItem[];
+}
+
+export function sanitizeCompanyFileNamePart(companyName: string): string {
+  const cleaned = String(companyName || '')
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '');
+  return cleaned || '受入企業';
+}
+
+export function groupOnlineBulkItemsByCompany(
+  items: OnlineBulkExportItem[]
+): OnlineBulkCompanyGroup[] {
+  const map = new Map<string, OnlineBulkExportItem[]>();
+  for (const item of items) {
+    const key = String(item.companyName || '').trim() || '（企業未設定）';
+    const arr = map.get(key) || [];
+    arr.push(item);
+    map.set(key, arr);
+  }
+  return Array.from(map.entries())
+    .map(([companyName, list]) => ({ companyName, items: list }))
+    .sort((a, b) => a.companyName.localeCompare(b.companyName, 'ja'));
+}
+
+export function buildOnlineBulkExportFileName(
+  todayYmd = getJstTodayYmd(),
+  companyName?: string
+): string {
   const stamp = todayYmd.replace(/-/g, '');
+  if (companyName && companyName.trim()) {
+    const safeComp = sanitizeCompanyFileNamePart(companyName);
+    return `中長期在留者_受入れ届出_一括_${safeComp}_${stamp}.xlsx`;
+  }
   return `中長期在留者_受入れ届出_一括_${stamp}.xlsx`;
 }
 
-export async function exportOnlineBulkFilingExcel(params: {
-  selectedItems: OnlineBulkExportItem[];
-  todayYmd?: string;
-  reasonOverride?: string;
-}): Promise<string> {
-  const { selectedItems, todayYmd = getJstTodayYmd(), reasonOverride } = params;
-  const templateBuffer = await getSavedOnlineBulkTemplateBuffer();
-  if (!templateBuffer) {
-    throw new Error(
-      '公式テンプレート「online taishoku.xlsx」が未登録です。先に「テンプレート選択・登録」から読み込んでください。'
-    );
-  }
-  const { bytes } = await buildOnlineBulkTemplateWorkbookBytes({
-    templateBuffer,
-    selectedItems,
-    reasonOverride,
-  });
-  const fileName = buildOnlineBulkExportFileName(todayYmd);
+function triggerXlsxDownload(bytes: Uint8Array, fileName: string): void {
   const blob = new Blob([bytes.buffer as ArrayBuffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
@@ -1092,6 +1132,82 @@ export async function exportOnlineBulkFilingExcel(params: {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Exports a SINGLE company's valid records into the genuine 「online taishoku.xlsx」 template.
+ * Strictly forbids mixing multiple companies into one file.
+ */
+export async function exportOnlineBulkFilingExcel(params: {
+  selectedItems: OnlineBulkExportItem[];
+  todayYmd?: string;
+  reasonOverride?: string;
+}): Promise<string> {
+  const { selectedItems, todayYmd = getJstTodayYmd(), reasonOverride } = params;
+  if (selectedItems.length === 0) {
+    throw new Error('出力対象者が選択されていません。');
+  }
+  const groups = groupOnlineBulkItemsByCompany(selectedItems);
+  if (groups.length > 1) {
+    throw new Error(
+      `複数企業（${groups.length}社）の混在出力は禁止されています。企業を1社に絞るか、「企業ごとに分けてDL」を使用してください。`
+    );
+  }
+  const templateBuffer = await getSavedOnlineBulkTemplateBuffer();
+  if (!templateBuffer) {
+    throw new Error(
+      '公式テンプレート「online taishoku.xlsx」が未登録です。先に「テンプレート選択・登録」から読み込んでください。'
+    );
+  }
+  const targetGroup = groups[0];
+  const { bytes } = await buildOnlineBulkTemplateWorkbookBytes({
+    templateBuffer,
+    selectedItems: targetGroup.items,
+    reasonOverride,
+  });
+  const fileName = buildOnlineBulkExportFileName(todayYmd, targetGroup.companyName);
+  triggerXlsxDownload(bytes, fileName);
   return fileName;
+}
+
+/**
+ * Exports one separate 「online taishoku.xlsx」-based file per 受入企業.
+ * Filename format: 中長期在留者_受入れ届出_一括_{企業名}_YYYYMMDD.xlsx
+ */
+export async function exportOnlineBulkFilingByCompany(params: {
+  selectedItems: OnlineBulkExportItem[];
+  todayYmd?: string;
+  reasonOverride?: string;
+}): Promise<Array<{ companyName: string; fileName: string; count: number }>> {
+  const { selectedItems, todayYmd = getJstTodayYmd(), reasonOverride } = params;
+  if (selectedItems.length === 0) {
+    throw new Error('出力対象者が選択されていません。');
+  }
+  const templateBuffer = await getSavedOnlineBulkTemplateBuffer();
+  if (!templateBuffer) {
+    throw new Error(
+      '公式テンプレート「online taishoku.xlsx」が未登録です。先に「テンプレート選択・登録」から読み込んでください。'
+    );
+  }
+  const groups = groupOnlineBulkItemsByCompany(selectedItems);
+  const results: Array<{ companyName: string; fileName: string; count: number }> = [];
+
+  for (let i = 0; i < groups.length; i += 1) {
+    const group = groups[i];
+    const { bytes, writtenRows } = await buildOnlineBulkTemplateWorkbookBytes({
+      templateBuffer,
+      selectedItems: group.items,
+      reasonOverride,
+    });
+    const fileName = buildOnlineBulkExportFileName(todayYmd, group.companyName);
+    triggerXlsxDownload(bytes, fileName);
+    results.push({ companyName: group.companyName, fileName, count: writtenRows });
+    // Brief spacing so browsers do not drop sequential file downloads
+    if (i < groups.length - 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 260));
+    }
+  }
+
+  return results;
 }
