@@ -98,6 +98,19 @@ import {
 import { isValidGoogleCalendarUrl } from '../utils/calendarHelpers';
 import { calculateTenureMonthsBetweenYmd } from '../utils/weeklyFollowupHelpers';
 import { getResignationDisplayName, type UiLang } from '../i18n/crmTranslations';
+import type { NyukanTemplateMeta } from '../types/crm';
+import {
+  buildOnlineBulkExportFileName,
+  evaluateResignationsForOnlineBulkExport,
+  exportOnlineBulkFilingExcel,
+  getSavedOnlineBulkTemplateBuffer,
+  getSavedOnlineBulkTemplateMeta,
+  inspectOnlineBulkTemplateBuffer,
+  parseOnlineBulkRowTblData,
+  removeSavedOnlineBulkTemplate,
+  validateAndSaveOnlineBulkTemplate,
+  type OnlineBulkTemplateInfo,
+} from '../utils/onlineBulkFilingExport';
 
 interface ResignationTabProps {
   lang?: UiLang;
@@ -489,6 +502,96 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
   const [dupModalOpen, setDupModalOpen] = useState(false);
   const [dupGroups, setDupGroups] = useState<DuplicateResignationGroup[]>([]);
   const [dupSelectedKeys, setDupSelectedKeys] = useState<Record<string, boolean>>({});
+
+  // Online Bulk Filing (電子申請) Pre-export Audit Modal
+  const [onlineBulkModalOpen, setOnlineBulkModalOpen] = useState(false);
+  const [onlineBulkIncludeCompleted, setOnlineBulkIncludeCompleted] = useState(false);
+  const [onlineBulkCompanyFilter, setOnlineBulkCompanyFilter] = useState('ALL');
+  const [onlineBulkSelectedIds, setOnlineBulkSelectedIds] = useState<Record<string, boolean>>({});
+  const [isExportingOnlineBulk, setIsExportingOnlineBulk] = useState(false);
+  const [onlineBulkTemplateMeta, setOnlineBulkTemplateMeta] = useState<NyukanTemplateMeta | null>(null);
+  const [onlineBulkTemplateInfo, setOnlineBulkTemplateInfo] = useState<OnlineBulkTemplateInfo | null>(null);
+  const [onlineBulkTemplateLoading, setOnlineBulkTemplateLoading] = useState(false);
+  const [onlineBulkReasonOverride, setOnlineBulkReasonOverride] = useState('');
+  const onlineBulkTemplateInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshOnlineBulkTemplateState = async () => {
+    setOnlineBulkTemplateLoading(true);
+    try {
+      const meta = getSavedOnlineBulkTemplateMeta();
+      const buf = await getSavedOnlineBulkTemplateBuffer();
+      if (buf) {
+        const info = await inspectOnlineBulkTemplateBuffer(buf);
+        setOnlineBulkTemplateMeta(meta);
+        setOnlineBulkTemplateInfo(info);
+      } else {
+        setOnlineBulkTemplateMeta(null);
+        setOnlineBulkTemplateInfo(null);
+      }
+    } catch {
+      setOnlineBulkTemplateMeta(null);
+      setOnlineBulkTemplateInfo(null);
+    } finally {
+      setOnlineBulkTemplateLoading(false);
+    }
+  };
+
+  const handleUploadOnlineBulkTemplateFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setOnlineBulkTemplateLoading(true);
+    try {
+      const { meta, info } = await validateAndSaveOnlineBulkTemplate(file);
+      setOnlineBulkTemplateMeta(meta);
+      setOnlineBulkTemplateInfo(info);
+      setOnlineBulkReasonOverride('');
+      onNotify(
+        lang === 'jp'
+          ? `✅ テンプレート「${meta.fileName}」を登録しました（シート: ${info.targetSheetName}）`
+          : `✅ Đã nạp mẫu gốc「${meta.fileName}」(sheet: ${info.targetSheetName})`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(
+        `⚠️ ${err instanceof Error ? err.message : 'テンプレート読込エラー'}`,
+        'error'
+      );
+    } finally {
+      setOnlineBulkTemplateLoading(false);
+    }
+  };
+
+  const onlineBulkAudit = useMemo(() => {
+    if (!onlineBulkModalOpen) return null;
+    return evaluateResignationsForOnlineBulkExport({
+      records,
+      companyMasters,
+      supportOrgs,
+    });
+  }, [onlineBulkModalOpen, records, companyMasters, supportOrgs]);
+
+  const handleOpenOnlineBulkModal = () => {
+    const audit = evaluateResignationsForOnlineBulkExport({
+      records,
+      companyMasters,
+      supportOrgs,
+    });
+    const hasUncompleted = audit.exportable.some((item) => !item.isCompleted);
+    const defaultIncludeCompleted = !hasUncompleted && audit.exportable.length > 0;
+    const initSelected: Record<string, boolean> = {};
+    audit.exportable.forEach((item) => {
+      if (defaultIncludeCompleted || !item.isCompleted) {
+        initSelected[item.record.id] = true;
+      }
+    });
+    setOnlineBulkIncludeCompleted(defaultIncludeCompleted);
+    setOnlineBulkCompanyFilter('ALL');
+    setOnlineBulkSelectedIds(initSelected);
+    setOnlineBulkReasonOverride('');
+    setOnlineBulkModalOpen(true);
+    void refreshOnlineBulkTemplateState();
+  };
 
   const [reminderTarget, setReminderTarget] = useState<ResignationRecord | null>(null);
   const [dateConfirmTarget, setDateConfirmTarget] = useState<ResignationRecord | null>(null);
@@ -1054,6 +1157,19 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             {c.exportExcelBtn}
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenOnlineBulkModal}
+            title={
+              lang === 'jp'
+                ? '電子申請・退職日確定・不備チェック済みの対象者のみを一括Excel出力'
+                : 'Kiểm tra lỗi trước khi xuất Excel hàng loạt cho hồ sơ 電子申請 hợp lệ'
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-600 bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            📥 一括届出Excel出力 (オンライン)
           </button>
           <button
             type="button"
@@ -3392,6 +3508,549 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* ONLINE BULK FILING (電子申請) PRE-EXPORT VALIDATION MODAL */}
+      {onlineBulkModalOpen && onlineBulkAudit && (() => {
+        const companyOptions = Array.from(
+          new Set(onlineBulkAudit.exportable.map((item) => item.companyName))
+        ).sort((a, b) => a.localeCompare(b, 'ja'));
+
+        const visibleExportable = onlineBulkAudit.exportable.filter((item) => {
+          if (!onlineBulkIncludeCompleted && item.isCompleted) return false;
+          if (onlineBulkCompanyFilter !== 'ALL' && item.companyName !== onlineBulkCompanyFilter) {
+            return false;
+          }
+          return true;
+        });
+
+        const selectedToExport = visibleExportable.filter(
+          (item) => onlineBulkSelectedIds[item.record.id]
+        );
+
+        const completedHiddenCount = onlineBulkAudit.exportable.filter((x) => x.isCompleted).length;
+
+        const expectedFileName = buildOnlineBulkExportFileName(onlineBulkAudit.todayYmd);
+        const hasValidTemplate = Boolean(onlineBulkTemplateMeta && onlineBulkTemplateInfo);
+
+        const handleConfirmOnlineExport = async () => {
+          if (!hasValidTemplate) {
+            onNotify(
+              lang === 'jp'
+                ? '先に公式テンプレート「online taishoku.xlsx」を登録してください'
+                : 'Vui lòng nạp file mẫu gốc「online taishoku.xlsx」trước khi xuất',
+              'error'
+            );
+            return;
+          }
+          if (selectedToExport.length === 0) {
+            onNotify(
+              lang === 'jp'
+                ? '出力対象者を1名以上選択してください'
+                : 'Vui lòng chọn ít nhất 1 hồ sơ hợp lệ để xuất Excel',
+              'error'
+            );
+            return;
+          }
+          try {
+            setIsExportingOnlineBulk(true);
+            const fileName = await exportOnlineBulkFilingExcel({
+              selectedItems: selectedToExport,
+              todayYmd: onlineBulkAudit.todayYmd,
+              reasonOverride: onlineBulkReasonOverride || undefined,
+            });
+            onNotify(
+              lang === 'jp'
+                ? `📥 オンライン一括届出Excel（${selectedToExport.length}名）を出力しました: ${fileName}`
+                : `📥 Đã xuất file mẫu gốc online (${selectedToExport.length} hồ sơ hợp lệ): ${fileName}`,
+              'success'
+            );
+            setOnlineBulkModalOpen(false);
+          } catch (err) {
+            onNotify(
+              `⚠️ Excel出力エラー: ${err instanceof Error ? err.message : 'Error'}`,
+              'error'
+            );
+          } finally {
+            setIsExportingOnlineBulk(false);
+          }
+        };
+
+        return (
+          <div className="print:hidden fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]">
+            <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white text-xs text-[#0F172A] shadow-2xl">
+              {/* Hidden file input for online taishoku.xlsx */}
+              <input
+                ref={onlineBulkTemplateInputRef}
+                type="file"
+                accept=".xlsx,.xlsm"
+                onChange={(e) => void handleUploadOnlineBulkTemplateFile(e)}
+                className="hidden"
+              />
+
+              {/* Header */}
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+                <div>
+                  <h3 className="text-base font-bold text-[#0F172A]">
+                    📥 一括届出Excel出力 (オンライン・電子申請) — 事前チェック
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[#475569]">
+                    {lang === 'jp'
+                      ? `公式テンプレート「online taishoku.xlsx」のシート「届出(一括)」21行目から直接流し込みます（全シート・結合・罫線・入力規則・C列VLOOKUP・マスタ100%保持）。出力ファイル名: ${expectedFileName}`
+                      : `Đổ trực tiếp từ dòng 21 sheet「届出(一括)」của file mẫu gốc「online taishoku.xlsx」(giữ nguyên 100% sheet, merge, border, validation, master & công thức VLOOKUP cột C). Tên file: ${expectedFileName}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlineBulkModalOpen(false)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#475569] hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  {lang === 'jp' ? '閉じる' : 'Đóng'}
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                {/* Template Status & Upload Bar (Strict: never generate fake fallback tables) */}
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${
+                    hasValidTemplate
+                      ? 'border-sky-200 bg-sky-50/70'
+                      : 'border-amber-300 bg-amber-50'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 font-bold text-[#0F172A]">
+                      <span>
+                        {hasValidTemplate
+                          ? `📄 テンプレート登録済: ${onlineBulkTemplateMeta?.fileName}`
+                          : '⚠️ 公式テンプレート「online taishoku.xlsx」が未登録です'}
+                      </span>
+                      {onlineBulkTemplateLoading && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-700" aria-hidden="true" />
+                      )}
+                    </div>
+                    {hasValidTemplate && onlineBulkTemplateInfo ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-sky-900">
+                        <span>シート: <b>{onlineBulkTemplateInfo.targetSheetName}</b>（21行目〜）</span>
+                        <span>
+                          全シート保持: <b>{onlineBulkTemplateInfo.sheetNames.length}枚</b>
+                        </span>
+                        <span>
+                          C列VLOOKUP:{' '}
+                          <b>{onlineBulkTemplateInfo.hasColCVlookup ? '✅ 検出・そのまま保持' : '原本をそのまま保持'}</b>
+                        </span>
+                        <span>
+                          事由マスタ: <b>{onlineBulkTemplateInfo.reasonOptions.length}件</b>
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-amber-900">
+                        {lang === 'jp'
+                          ? '独自表の作成やシート追加は行わないため、必ずお手元の「online taishoku.xlsx」（中長期在留者の受入れに関する届出(一括)(2026/06/04版)）を登録してください。一度登録すればブラウザに保存されます。'
+                          : 'Hệ thống không tự kẻ bảng hoặc thêm sheet phụ. Vui lòng nạp file gốc「online taishoku.xlsx」(中長期在留者の受入れに関する届出(一括)(2026/06/04版)) một lần để lưu sẵn trên trình duyệt.'}
+                      </p>
+                    )}
+                    {hasValidTemplate && onlineBulkTemplateInfo && onlineBulkTemplateInfo.reasonOptions.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                        <span className="font-semibold text-sky-900">
+                          {lang === 'jp' ? 'B列（事由）指定:' : 'Cột B (事由):'}
+                        </span>
+                        <select
+                          value={onlineBulkReasonOverride}
+                          onChange={(e) => setOnlineBulkReasonOverride(e.target.value)}
+                          className="rounded border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#0F172A]"
+                        >
+                          <option value="">
+                            {lang === 'jp' ? '各レコードから自動判定（マスタ一致）' : 'Tự động khớp từ hồ sơ (theo master)'}
+                          </option>
+                          {onlineBulkTemplateInfo.reasonOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={onlineBulkTemplateLoading}
+                      onClick={() => onlineBulkTemplateInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-[11px] font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      {hasValidTemplate
+                        ? lang === 'jp'
+                          ? 'テンプレート差し替え'
+                          : 'Đổi file mẫu'
+                        : lang === 'jp'
+                        ? 'online taishoku.xlsx を登録'
+                        : 'Nạp online taishoku.xlsx'}
+                    </button>
+                    {hasValidTemplate && (
+                      <button
+                        type="button"
+                        title={lang === 'jp' ? '登録テンプレートを削除' : 'Xóa file mẫu đã lưu'}
+                        onClick={async () => {
+                          await removeSavedOnlineBulkTemplate();
+                          setOnlineBulkTemplateMeta(null);
+                          setOnlineBulkTemplateInfo(null);
+                          setOnlineBulkReasonOverride('');
+                        }}
+                        className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Summary Strip */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5">
+                    <div className="text-[11px] font-semibold text-emerald-800">
+                      ✅ {lang === 'jp' ? '出力可能（検証OK）' : 'Hợp lệ để xuất'}
+                    </div>
+                    <div className="mt-0.5 font-mono text-lg font-bold text-emerald-900">
+                      {onlineBulkAudit.exportable.length}
+                      <span className="ml-1 text-xs font-semibold">{lang === 'jp' ? '名' : 'người'}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5">
+                    <div className="text-[11px] font-semibold text-rose-800">
+                      ⚠️ {lang === 'jp' ? '除外（エラー・不備）' : 'Loại trừ (Lỗi/Thiếu)'}
+                    </div>
+                    <div className="mt-0.5 font-mono text-lg font-bold text-rose-900">
+                      {onlineBulkAudit.excludedIssues.length}
+                      <span className="ml-1 text-xs font-semibold">{lang === 'jp' ? '名' : 'người'}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="text-[11px] font-semibold text-slate-700">
+                      📮 {lang === 'jp' ? '窓口・郵送（対象外）' : 'Không phải 電子申請'}
+                    </div>
+                    <div className="mt-0.5 font-mono text-lg font-bold text-slate-800">
+                      {onlineBulkAudit.skippedNonOnline.length}
+                      <span className="ml-1 text-xs font-semibold">{lang === 'jp' ? '名' : 'người'}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5">
+                    <div className="text-[11px] font-semibold text-indigo-800">
+                      📥 {lang === 'jp' ? '今回の出力選択' : 'Đang chọn xuất'}
+                    </div>
+                    <div className="mt-0.5 font-mono text-lg font-bold text-indigo-900">
+                      {selectedToExport.length}
+                      <span className="ml-1 text-xs font-semibold">{lang === 'jp' ? '名' : 'người'}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-[#334155] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlineBulkIncludeCompleted}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setOnlineBulkIncludeCompleted(next);
+                          if (next) {
+                            setOnlineBulkSelectedIds((prev) => {
+                              const copy = { ...prev };
+                              onlineBulkAudit.exportable.forEach((it) => {
+                                if (it.isCompleted && !(it.record.id in copy)) {
+                                  copy[it.record.id] = true;
+                                }
+                              });
+                              return copy;
+                            });
+                          }
+                        }}
+                        className="h-3.5 w-3.5 accent-indigo-600 cursor-pointer"
+                      />
+                      <span>
+                        {lang === 'jp'
+                          ? `手続完了済み（Hoàn tất: ${completedHiddenCount}名）も表示`
+                          : `Hiện cả hồ sơ đã hoàn tất (${completedHiddenCount})`}
+                      </span>
+                    </label>
+                    <select
+                      value={onlineBulkCompanyFilter}
+                      onChange={(e) => setOnlineBulkCompanyFilter(e.target.value)}
+                      className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A]"
+                    >
+                      <option value="ALL">
+                        {lang === 'jp' ? '全企業' : 'Tất cả công ty'} ({onlineBulkAudit.exportable.length})
+                      </option>
+                      {companyOptions.map((cn) => (
+                        <option key={cn} value={cn}>
+                          {cn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, boolean> = { ...onlineBulkSelectedIds };
+                        visibleExportable.forEach((it) => {
+                          next[it.record.id] = true;
+                        });
+                        setOnlineBulkSelectedIds(next);
+                      }}
+                      className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#334155] hover:bg-slate-100 cursor-pointer"
+                    >
+                      {lang === 'jp' ? '表示中を全選択' : 'Chọn tất cả'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, boolean> = { ...onlineBulkSelectedIds };
+                        visibleExportable.forEach((it) => {
+                          next[it.record.id] = false;
+                        });
+                        setOnlineBulkSelectedIds(next);
+                      }}
+                      className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#334155] hover:bg-slate-100 cursor-pointer"
+                    >
+                      {lang === 'jp' ? '選択解除' : 'Bỏ chọn'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Section 1: Exportable OK List */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-emerald-900">
+                      ✅ 出力対象一覧（電子申請・検証OK — Excelに出力されます：{visibleExportable.length}名）
+                    </h4>
+                  </div>
+                  {visibleExportable.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-emerald-300 bg-emerald-50/40 px-4 py-5 text-center text-[11px] text-emerald-800">
+                      {lang === 'jp'
+                        ? '条件に一致する出力可能なレコードはありません。下のエラー一覧を確認・修正してください（または「手続完了済みも表示」をオンにしてください）。'
+                        : 'Không có hồ sơ hợp lệ nào khớp bộ lọc hiện tại. Vui lòng kiểm tra danh sách lỗi bên dưới (hoặc bật "Hiện cả hồ sơ đã hoàn tất").'}
+                    </div>
+                  ) : (
+                    <div className="max-h-60 overflow-auto rounded-lg border border-emerald-200">
+                      <table className="w-full min-w-[920px] border-collapse text-left text-[11px]">
+                        <thead className="sticky top-0 bg-emerald-100/90 text-emerald-950">
+                          <tr>
+                            <th className="w-8 px-2 py-1.5 text-center">選</th>
+                            <th className="px-2 py-1.5">氏名（O列英大文字）</th>
+                            <th className="px-2 py-1.5">受入企業名（L列全角）</th>
+                            <th className="px-2 py-1.5">番地等（AA列全角≤80）</th>
+                            <th className="px-2 py-1.5 text-center">X列</th>
+                            <th className="px-2 py-1.5">B列（事由）</th>
+                            <th className="px-2 py-1.5">在留カード（AB列12桁）</th>
+                            <th className="px-2 py-1.5">退職日（D/F/H）</th>
+                            <th className="px-2 py-1.5 text-center">状態</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-emerald-100 bg-white">
+                          {visibleExportable.map((item) => {
+                            const checked = Boolean(onlineBulkSelectedIds[item.record.id]);
+                            const parsed = parseOnlineBulkRowTblData(
+                              item,
+                              onlineBulkTemplateInfo?.reasonOptions || [],
+                              onlineBulkReasonOverride || undefined
+                            );
+                            const colO = parsed?.colO || String(item.record.fullName || '').toUpperCase();
+                            const colL = parsed?.colL || item.companyName;
+                            const colAA = parsed?.colAA || '';
+                            const aaLen = parsed?.meta.address.length ?? 0;
+                            const aaTruncated = Boolean(parsed?.meta.address.truncated);
+                            const aaPostalStripped = Boolean(parsed?.meta.address.postalPrefixStripped);
+                            const colAB = parsed?.colAB || item.cardNumberNormalized;
+                            const colB = parsed?.colB || '';
+                            return (
+                              <tr key={item.record.id} className="hover:bg-emerald-50/40">
+                                <td className="px-2 py-1.5 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setOnlineBulkSelectedIds((prev) => ({
+                                        ...prev,
+                                        [item.record.id]: e.target.checked,
+                                      }))
+                                    }
+                                    className="h-3.5 w-3.5 accent-indigo-600 cursor-pointer"
+                                  />
+                                </td>
+                                <td className="px-2 py-1.5 font-mono font-semibold text-[#0F172A]">
+                                  {colO}
+                                </td>
+                                <td className="px-2 py-1.5 text-[#334155]">{colL}</td>
+                                <td className="max-w-[230px] px-2 py-1.5 text-[#334155]">
+                                  <div className="truncate" title={colAA}>
+                                    {colAA}
+                                  </div>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
+                                    <span className="font-mono text-slate-500">{aaLen}/80</span>
+                                    {aaPostalStripped && (
+                                      <span className="rounded bg-sky-100 px-1 py-0.5 font-semibold text-sky-800">
+                                        〒除去済
+                                      </span>
+                                    )}
+                                    {aaTruncated && (
+                                      <span className="rounded bg-amber-100 px-1 py-0.5 font-bold text-amber-800">
+                                        80文字切詰
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-2 py-1.5 text-center font-mono text-[10px] text-slate-400">
+                                  空欄
+                                </td>
+                                <td className="px-2 py-1.5 text-[#334155]">{colB}</td>
+                                <td className="px-2 py-1.5 font-mono text-[#0F172A]">
+                                  {colAB}
+                                </td>
+                                <td className="px-2 py-1.5 whitespace-nowrap">
+                                  <div className="font-mono text-indigo-800">{item.resignationDate}</div>
+                                  {item.isVisaExpiringSoon && (
+                                    <span className="rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-800">
+                                      在留期限 残{item.visaDaysLeft}日
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2 py-1.5 text-center">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      item.isCompleted
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-sky-100 text-sky-800'
+                                    }`}
+                                  >
+                                    {getResignationStatusLabel(item.record.paperworkStatus, lang)}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 2: Excluded Error/Warning List (UI ONLY — NOT EXPORTED) */}
+                <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50/40 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-bold text-rose-900">
+                      ⚠️ エラー・警告一覧（UI確認専用・Excel出力ファイルには含まれません：{onlineBulkAudit.excludedIssues.length}名）
+                    </h4>
+                    <span className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                      {lang === 'jp' ? '自動除外済み' : 'Đã tự động loại khỏi file xuất'}
+                    </span>
+                  </div>
+                  {onlineBulkAudit.excludedIssues.length === 0 ? (
+                    <div className="rounded bg-white/80 px-3 py-2 text-[11px] text-emerald-700 font-semibold">
+                      🎉 {lang === 'jp' ? '電子申請対象レコードにエラー・不備はありません。' : 'Không có hồ sơ 電子申請 nào bị lỗi hoặc thiếu thông tin.'}
+                    </div>
+                  ) : (
+                    <div className="max-h-64 overflow-auto rounded-lg border border-rose-200 bg-white">
+                      <table className="w-full min-w-[740px] border-collapse text-left text-[11px]">
+                        <thead className="sticky top-0 bg-rose-100 text-rose-950">
+                          <tr>
+                            <th className="px-2 py-1.5">氏名</th>
+                            <th className="px-2 py-1.5">受入企業名</th>
+                            <th className="px-2 py-1.5">検出されたエラー・不足項目</th>
+                            <th className="px-2 py-1.5 text-center">状態</th>
+                            <th className="w-20 px-2 py-1.5 text-center">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-rose-100">
+                          {onlineBulkAudit.excludedIssues.map((ex) => (
+                            <tr key={ex.record.id} className="hover:bg-rose-50/40">
+                              <td className="px-2 py-1.5 font-semibold text-[#0F172A]">
+                                {ex.record.fullName || '（氏名未入力）'}
+                              </td>
+                              <td className="px-2 py-1.5 text-[#334155]">{ex.companyName}</td>
+                              <td className="px-2 py-1.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {ex.reasons.map((rs) => (
+                                    <span
+                                      key={rs.key}
+                                      title={rs.detail}
+                                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                        rs.key === 'missing_resignation_date' ||
+                                        rs.key === 'visa_expired'
+                                          ? 'border-rose-300 bg-rose-100 text-rose-900'
+                                          : 'border-amber-300 bg-amber-100 text-amber-900'
+                                      }`}
+                                    >
+                                      {lang === 'jp' ? rs.labelJa : `${rs.labelJa} (${rs.labelVi})`}
+                                      <span className="font-normal opacity-80">[{rs.detail}]</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="px-2 py-1.5 text-center text-[10px] text-[#475569]">
+                                {getResignationStatusLabel(ex.record.paperworkStatus, lang)}
+                              </td>
+                              <td className="px-2 py-1.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOnlineBulkModalOpen(false);
+                                    openEditModal(ex.record);
+                                  }}
+                                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  ✏️ {lang === 'jp' ? '修正' : 'Sửa'}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+                <span className="text-[11px] font-semibold text-rose-700">
+                  ※ {lang === 'jp'
+                    ? 'エラー・警告のレコードはExcelファイルに一切含まれません。'
+                    : 'Hồ sơ lỗi/cảnh báo tuyệt đối KHÔNG được đưa vào file Excel xuất ra.'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOnlineBulkModalOpen(false)}
+                    className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-50 cursor-pointer"
+                  >
+                    {c.cancelBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmOnlineExport()}
+                    disabled={!hasValidTemplate || selectedToExport.length === 0 || isExportingOnlineBulk}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isExportingOnlineBulk ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    📥 {lang === 'jp'
+                      ? `${expectedFileName} を出力 (${selectedToExport.length}名)`
+                      : `Xuất ${expectedFileName} (${selectedToExport.length} hồ sơ)`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

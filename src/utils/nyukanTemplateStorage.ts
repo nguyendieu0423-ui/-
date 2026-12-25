@@ -72,6 +72,11 @@ export const NYUKAN_TEMPLATE_LABELS: Record<
     titleJa: '受入れ困難に係る届出書',
     titleVi: 'Thông báo khó tiếp nhận tiếp khi nghỉ trước hạn (Mẫu 3-4)',
   },
+  'online-bulk': {
+    code: 'online taishoku.xlsx',
+    titleJa: '中長期在留者の受入れに関する届出(一括)(2026/06/04版)',
+    titleVi: 'Mẫu gốc báo cáo tiếp nhận/nghỉ việc hàng loạt online (電子申請)',
+  },
 };
 
 export interface NyukanPersonData {

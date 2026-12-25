@@ -482,7 +482,13 @@ export interface RegisteredSupportOrgMaster {
   updatedAt?: string;
 }
 
-export type NyukanTemplateType = '3-1-2' | '3-1-1' | '3-1-besshi' | '1-6-besshi' | '3-4';
+export type NyukanTemplateType =
+  | '3-1-2'
+  | '3-1-1'
+  | '3-1-besshi'
+  | '1-6-besshi'
+  | '3-4'
+  | 'online-bulk';
 
 export interface NyukanTemplateMeta {
   type: NyukanTemplateType;
