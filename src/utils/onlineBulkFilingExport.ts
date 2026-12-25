@@ -1005,6 +1005,12 @@ export async function buildOnlineBulkTemplateWorkbookBytes(params: {
   reasonOverride?: string;
 }): Promise<{ bytes: Uint8Array; info: OnlineBulkTemplateInfo; writtenRows: number }> {
   const { templateBuffer, selectedItems, reasonOverride } = params;
+  const companyGroups = groupOnlineBulkItemsByCompany(selectedItems);
+  if (companyGroups.length > 1) {
+    throw new Error(
+      `複数企業（${companyGroups.length}社）のデータを1つのテンプレートに混在出力することは禁止されています。`
+    );
+  }
   const info = await inspectOnlineBulkTemplateBuffer(templateBuffer);
   const zip = await JSZip.loadAsync(templateBuffer);
   const sheetPath = await resolveSheetXmlPath(zip, info.targetSheetName);
