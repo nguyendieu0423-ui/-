@@ -26,6 +26,7 @@ import {
   saveUserFileSnapshot,
 } from './src/db/fileSnapshotStore.ts';
 import type { Candidate, ResignationRecord, WeeklyFollowupRecord } from './src/types/crm.ts';
+import { sanitizeEigyoShareMessage } from './src/utils/eigyoMessageSanitizer.ts';
 import {
   extractAnnualSalaryText,
   extractEstimatedNetSalaryText,
@@ -2552,7 +2553,7 @@ Tuyệt đối KHÔNG dùng ví dụ mẫu của Bộ Tư pháp (như 株式会�
 1. 現在の文面に含まれる会社名・候補者名・人数・日付などの固有情報は、ユーザーが変更または省略を明示的に指示しない限り正確に保持してください。
 2. ユーザーの指示がベトナム語・日本語のどちらであっても意図を正確に汲み取り、基本的には自然で丁寧な日本のビジネスチャット文面（Slack / LINE WORKS / メール用）で作成してください（ユーザーが「ベトナム語で」「viết bằng tiếng Việt」等と指示した場合のみベトナム語で作成）。
 3. 入管届出書類（コンテキスト: nyukan）の場合は、先方への共有・署名記入・提出の要点が明確に伝わる簡潔な構成を維持し、ユーザーが日付の追記を求めない限り不要な推測日付を入れないでください。
-4. 挨拶や解説・前置き・引用符（「」や\`\`\`）は一切出力せず、そのままコピー＆送信できる「書き換え後の文面本体」のみを JSON の rewrittenText に返してください。
+4. 挨拶や解説・前置き・引用符（「」や\`\`\`）・\`・[cite]等の参照タグ・**等のMarkdown記号・重複する経歴や資格表記は一切出力せず、簡潔でそのままコピー＆送信できる「書き換え後の文面本体」のみを JSON の rewrittenText に返してください。
 
 【対象コンテキスト】${contextType === 'nyukan' ? '入管届出書類（退職届・変更届等）の営業共有メッセージ' : '営業推薦・選考進捗フォローの営業確認メッセージ'}
 ${contextMetaSummary ? `【参考メタ情報】\n${contextMetaSummary}\n` : ''}
@@ -2582,7 +2583,8 @@ ${instruction}`;
       });
 
       const parsed = safeParseGeminiJson<{ rewrittenText?: string }>(response.text, {});
-      const rewrittenText = String(parsed.rewrittenText || response.text || '').trim();
+      const rawRewrittenText = String(parsed.rewrittenText || response.text || '').trim();
+      const rewrittenText = sanitizeEigyoShareMessage(rawRewrittenText);
       if (!rewrittenText) {
         res.status(502).json({ error: 'AI không trả về nội dung chỉnh sửa.' });
         return;

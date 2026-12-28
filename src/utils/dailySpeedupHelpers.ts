@@ -9,6 +9,11 @@ import type {
 } from '../types/crm';
 import { getCandidateDisplayName } from '../i18n/crmTranslations';
 import {
+  dedupeCareerTokens,
+  sanitizeEigyoShareMessage,
+  stripAiFormattingNoise,
+} from './eigyoMessageSanitizer';
+import {
   calcJapaneseAgeFromBirthDate,
   evaluateCandidateKyujinMatches,
   extractNormalizedMendanInfo,
@@ -1224,7 +1229,7 @@ const VI_ASCII_WORDS_RX =
   /\b(?:muon|luong|khu vuc|tim viec|chuyen viec|nhan viec|cong ty|da nghi|tot nghiep|hien tai|mong muon|ung vien|kinh nghiem|du hoc sinh|thuc tap sinh|chua co|thang \d+)\b/i;
 
 export function sanitizeEigyoJapaneseText(raw = '', fallback = ''): string {
-  const s = String(raw || '').trim();
+  const s = stripAiFormattingNoise(String(raw || ''));
   if (!s) return fallback;
 
   // Replace common mixed Vietnamese terms before filtering
@@ -1246,7 +1251,7 @@ export function sanitizeEigyoJapaneseText(raw = '', fallback = ''): string {
       return true;
     });
 
-  const joined = normalizedParts.join('・').replace(/[・]{2,}/g, '・').trim();
+  const joined = dedupeCareerTokens(normalizedParts.join('・'), '・');
   return joined || fallback;
 }
 
@@ -1285,22 +1290,31 @@ export function buildInitialEigyoProposalDraft(
     String(getCandidateDisplayName(person, 'jp') || '').trim();
   const upperName = toUppercaseUnaccentedName(rawLegalOrDisplay) || rawLegalOrDisplay || '-';
 
-  const rawQualTokens = [person.passedExam, person.japanExperience]
-    .map((s) => String(s || '').trim())
-    .filter(Boolean)
-    .join('・');
+  const rawQualTokens = dedupeCareerTokens(
+    [person.passedExam, person.japanExperience]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join('・'),
+    '・'
+  );
   const hasKaigoLicense =
     hasCandidateKaigoFukushishi(person) || textMentionsKaigoFukushishiLicense(rawQualTokens);
   const cleanQualificationsBase = sanitizeEigyoJapaneseText(rawQualTokens, '');
   const dedupedQualParts = cleanQualificationsBase
-    ? cleanQualificationsBase
-        .split('・')
-        .map((p) => p.trim())
-        .filter((p) => p && (!hasKaigoLicense || !/^(?:【国家資格：介護福祉士保有】|介護福祉士)$/.test(p)))
-    : [];
+    ? dedupeCareerTokens(
+        cleanQualificationsBase
+          .split('・')
+          .map((p) => p.trim())
+          .filter((p) => p && (!hasKaigoLicense || !/^(?:【国家資格：介護福祉士保有】|介護福祉士)$/.test(p)))
+          .join('・'),
+        '・'
+      )
+    : '';
   const cleanQualifications = hasKaigoLicense
-    ? ['【国家資格：介護福祉士保有】', ...dedupedQualParts].join('・')
-    : dedupedQualParts.join('・');
+    ? dedupedQualParts
+      ? `【国家資格：介護福祉士保有】・${dedupedQualParts}`
+      : '【国家資格：介護福祉士保有】'
+    : dedupedQualParts;
 
   const cleanJoinDate = sanitizeEigyoJapaneseText(
     person.startDate || '',
@@ -1451,7 +1465,7 @@ export function buildEigyoProposalMessage(draft: EigyoProposalDraft): string {
     lines.push(`補足タグ：${tag}`);
   }
 
-  return lines.join('\n');
+  return sanitizeEigyoShareMessage(lines.join('\n'));
 }
 
 const EMPTY_FREE_COMPANY_RX = /^(?:-|—|ー|－|なし|無|未設定|未定|不明|n\/a|none|null)$/i;

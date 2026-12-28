@@ -38,6 +38,11 @@ import {
   normalizeResignationNationality,
   suggestNationalityFromName,
 } from './resignationHelpers';
+import {
+  dedupeCareerTokens,
+  sanitizeEigyoShareMessage,
+  stripAiFormattingNoise,
+} from './eigyoMessageSanitizer';
 import { isInvalidDisplayName } from '../i18n/crmTranslations';
 import {
   extractGraduationDateFromText,
@@ -2384,29 +2389,35 @@ export const buildEigyoFollowUpCopyText = (
   person: Partial<Candidate> = {},
   lang: 'vi' | 'jp' = 'jp'
 ): string => {
-  const name = !isInvalidDisplayName(person.name)
-    ? String(person.name).trim()
-    : !isInvalidDisplayName(person.fbName)
-    ? String(person.fbName).trim()
-    : '候補者';
-  const company = getEffectiveProposedCompany(person) || 'ご提案企業';
-  const status = String(person.progressStatus || '企業提案中').trim();
+  const name = stripAiFormattingNoise(
+    !isInvalidDisplayName(person.name)
+      ? String(person.name).trim()
+      : !isInvalidDisplayName(person.fbName)
+      ? String(person.fbName).trim()
+      : '候補者'
+  );
+  const company = stripAiFormattingNoise(getEffectiveProposedCompany(person) || 'ご提案企業');
+  const status = stripAiFormattingNoise(String(person.progressStatus || '企業提案中').trim());
   const days = getEigyoProposalFollowUpDays(person);
   const dateStr = person.proposalDate || person.interviewDate || person.lastContactDate || '';
 
   if (lang === 'vi') {
-    return `Nhờ team Eigyo kiểm tra giúp tiến độ hồ sơ bạn ${name} tại công ty ${company} (trạng thái hiện tại: ${status}${
-      dateStr ? `, ngày đề xuất/cập nhật: ${dateStr}` : ''
-    }${days > 0 ? `, đã qua ${days} ngày` : ''}). Có phản hồi mới từ công ty nhờ báo lại giúp mình nhé!`;
+    return sanitizeEigyoShareMessage(
+      `Nhờ team Eigyo kiểm tra tiến độ ứng viên ${name} tại ${company} (${status}${
+        dateStr ? `, ${dateStr}` : ''
+      }${days > 0 ? `, ${days} ngày` : ''}). Có phản hồi mới báo lại giúp mình nhé!`
+    );
   }
-  return [
-    'お疲れ様です。',
-    `下記の候補者について、企業様からの選考進捗をご確認いただけますでしょうか。`,
-    `・候補者名：${name} さん`,
-    `・推薦先企業：${company}`,
-    `・現在ステータス：${status}${dateStr ? `（更新日：${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`,
-    'ご確認のほどよろしくお願いいたします。',
-  ].join('\n');
+  return sanitizeEigyoShareMessage(
+    [
+      'お疲れ様です。',
+      `下記候補者の選考進捗をご確認お願いします。`,
+      `・氏名：${name} さん`,
+      `・企業：${company}`,
+      `・状況：${status}${dateStr ? `（${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`,
+      'よろしくお願いいたします。',
+    ].join('\n')
+  );
 };
 
 export type EigyoFollowUpPresetId =
@@ -2440,183 +2451,226 @@ export const buildEigyoFollowUpPresetMessage = (
   presetId: EigyoFollowUpPresetId,
   lang: 'vi' | 'jp' = 'jp'
 ): string => {
-  const name = !isInvalidDisplayName(person.name)
-    ? String(person.name).trim()
-    : !isInvalidDisplayName(person.fbName)
-    ? String(person.fbName).trim()
-    : '候補者';
-  const entryNo = String(person.kintoneId || person.id || '').trim() || '未採番';
-  const company = String(person.naiteiCompany || getEffectiveProposedCompany(person) || '').trim() || '未定（案件開拓中）';
-  const status = String(person.progressStatus || 'フリー人材').trim();
+  const name = stripAiFormattingNoise(
+    !isInvalidDisplayName(person.name)
+      ? String(person.name).trim()
+      : !isInvalidDisplayName(person.fbName)
+      ? String(person.fbName).trim()
+      : '候補者'
+  );
+  const entryNo = stripAiFormattingNoise(String(person.kintoneId || person.id || '').trim() || '未採番');
+  const company = stripAiFormattingNoise(
+    String(person.naiteiCompany || getEffectiveProposedCompany(person) || '').trim() ||
+      '未定（案件開拓中）'
+  );
+  const status = stripAiFormattingNoise(String(person.progressStatus || 'フリー人材').trim());
   const days = getEigyoProposalFollowUpDays(person);
   const dateStr = person.proposalDate || person.interviewDate || person.lastContactDate || '';
-  const desiredIndustry = String(person.desiredIndustry || '').trim() || 'ご希望職種（相談可）';
-  const desiredArea = String(person.desiredArea || '').trim() || 'ご希望エリア（全国調整可）';
+  const desiredIndustry =
+    dedupeCareerTokens(String(person.desiredIndustry || '').trim(), '・') || '職種相談可';
+  const desiredArea =
+    dedupeCareerTokens(String(person.desiredArea || '').trim(), '・') || 'エリア相談可';
   const desiredSummary = `${desiredIndustry} ／ ${desiredArea}`;
-  const nationalityStr = String(person.nationality || '').trim() || '要確認';
+  const nationalityStr = stripAiFormattingNoise(String(person.nationality || '').trim()) || '要確認';
   const jobChangeReasonStr =
-    normalizeJobChangeReason(person.jobChangeReason || '') || '要確認（キャリア・待遇向上希望）';
+    stripAiFormattingNoise(normalizeJobChangeReason(person.jobChangeReason || '')) || '要確認';
+  const cleanDeclineReason =
+    stripAiFormattingNoise(String(person.declineReason || '').trim()) ||
+    '他社内定／ご本人都合';
+
+  const cleanPassedExam = dedupeCareerTokens(String(person.passedExam || '').trim(), '・');
+  const rawJapanExpClean = dedupeCareerTokens(String(person.japanExperience || '').trim(), '・');
+  const passedKeySet = new Set(
+    cleanPassedExam
+      .split('・')
+      .map((s) => s.normalize('NFKC').toLowerCase().replace(/[\s・、,。./／\-()（）【】\[\]]+/g, ''))
+      .filter(Boolean)
+  );
+  const cleanJapanExp = rawJapanExpClean
+    .split('・')
+    .filter((tok) => {
+      const k = tok.normalize('NFKC').toLowerCase().replace(/[\s・、,。./／\-()（）【】\[\]]+/g, '');
+      return k && !passedKeySet.has(k);
+    })
+    .join('・');
+  const cleanJlpt = stripAiFormattingNoise(String(person.jlpt || '').trim());
+  const cleanVisa = stripAiFormattingNoise(String(person.visaStatus || '').trim());
 
   const appealParts = [
-    person.jlpt ? `日本語:${person.jlpt}` : '',
-    person.passedExam ? `試験合格:${person.passedExam}` : '',
-    person.visaStatus ? `在留資格:${person.visaStatus}` : '',
-    person.japanExperience ? `経験:${person.japanExperience}` : '',
+    cleanJlpt ? `日本語:${cleanJlpt}` : '',
+    cleanPassedExam ? `試験:${cleanPassedExam}` : '',
+    cleanVisa ? `在留資格:${cleanVisa}` : '',
+    cleanJapanExp ? `経験:${cleanJapanExp}` : '',
   ].filter(Boolean);
   const appealSummary =
-    appealParts.length > 0 ? appealParts.join(' ／ ') : 'コミュニケーション良好・特定技能就労意欲高い';
+    appealParts.join(' ／ ') || '就労意欲高・調整可';
 
   const headerLinesJp = [
-    `・エントリーNO：${entryNo}`,
-    `・氏名：${name} さん`,
-    `・国籍：${nationalityStr}`,
-    `・企業名：${company}`,
-    `・希望職種・エリア：${desiredSummary}`,
+    `・NO：${entryNo}`,
+    `・氏名：${name} さん（${nationalityStr}）`,
+    `・企業：${company}`,
+    `・希望：${desiredSummary}`,
     `・転職理由：${jobChangeReasonStr}`,
-    `・アピールポイント：${appealSummary}`,
+    `・強み/経験：${appealSummary}`,
   ];
   const headerLinesVi = [
-    `・Entry NO: ${entryNo}`,
-    `・Họ tên: ${name}`,
-    `・Quốc tịch: ${nationalityStr}`,
+    `・NO: ${entryNo}`,
+    `・Họ tên: ${name} (${nationalityStr})`,
     `・Công ty: ${company}`,
-    `・Ngành/Khu vực mong muốn: ${desiredSummary}`,
-    `・Lý do chuyển việc: ${jobChangeReasonStr}`,
-    `・Điểm mạnh: ${appealSummary}`,
+    `・Nguyện vọng: ${desiredSummary}`,
+    `・Lý do: ${jobChangeReasonStr}`,
+    `・Điểm mạnh/KN: ${appealSummary}`,
   ];
 
   const isDeclined =
     /辞退/.test(status) || Boolean(String(person.declineReason || '').trim());
-  const isNaitei = /内定承諾|内定獲得|入社/.test(status) || Boolean(String(person.naiteiCompany || '').trim());
+  const isNaitei =
+    /内定承諾|内定獲得|入社/.test(status) || Boolean(String(person.naiteiCompany || '').trim());
 
   if (lang === 'vi') {
     if (presetId === 'eigyo_free_progress') {
-      return [
-        'Chào team Eigyo, đây là ứng viên フリー人材 **hiện chưa có công ty đề xuất cụ thể (まだ推薦先企業が決まっていない)**, nhờ team kiểm tra tiến độ tìm đơn / mở job mới phù hợp giúp mình nhé:',
-        ...headerLinesVi,
-        'Ứng viên có điểm mạnh về tiếng Nhật / chứng chỉ và sẵn sàng linh hoạt mở rộng khu vực hoặc ngành nghề phù hợp nếu có đơn tốt và phỏng vấn sớm. Có đơn phù hợp nhờ team chia sẻ giúp mình ạ!',
-      ].join('\n');
+      return sanitizeEigyoShareMessage(
+        [
+          'Chào team Eigyo, nhờ check tiến độ tìm đơn cho ứng viên フリー人材 dưới đây nhé:',
+          ...headerLinesVi,
+          'Ứng viên linh hoạt khu vực/ngành nếu có đơn tốt. Nhờ team chia sẻ giúp ạ!',
+        ].join('\n')
+      );
     }
     if (presetId === 'eigyo_screening_reply') {
-      return [
-        'Chào team Eigyo, nhờ team check giúp phản hồi duyệt hồ sơ (書類選考) từ phía công ty nhé:',
-        ...headerLinesVi,
-        `・Trạng thái hiện tại: ${status}${dateStr ? ` (ngày đề xuất: ${dateStr})` : ''}${days > 0 ? ` [${days} ngày]` : ''}`,
-        'Hiện ứng viên cũng đang có nguyện vọng xem xét song song thêm một số đơn khác để kịp tiến độ chuyển việc, nên nhờ team hỏi giúp phía công ty thời gian dự kiến có kết quả để mình giữ ứng viên nhé!',
-      ].join('\n');
+      return sanitizeEigyoShareMessage(
+        [
+          'Chào team Eigyo, nhờ hỏi giúp kết quả duyệt hồ sơ (書類選考) ứng viên dưới đây:',
+          ...headerLinesVi,
+          `・Trạng thái: ${status}${dateStr ? ` (${dateStr})` : ''}${days > 0 ? ` [${days} ngày]` : ''}`,
+          'Nhờ team xác nhận thời gian dự kiến có kết quả giúp mình nhé!',
+        ].join('\n')
+      );
     }
     if (presetId === 'eigyo_interview_schedule') {
-      return [
-        'Chào team Eigyo, cảm ơn team đã báo tin bạn vượt qua vòng hồ sơ! Mình gửi thông tin để chốt lịch phỏng vấn với công ty:',
-        ...headerLinesVi,
-        '・Hình thức phỏng vấn mong muốn xác nhận: WEB (Online) / Trực tiếp (対面)',
-        '・3 khung giờ rảnh của ứng viên:\n  ① [Ngày ... / Giờ ...]\n  ② [Ngày ... / Giờ ...]\n  ③ [Ngày ... / Giờ ...]',
-        'Nhờ team xác nhận lại với phía công ty khung giờ phù hợp và gửi giúp link/địa điểm phỏng vấn nhé!',
-      ].join('\n');
+      return sanitizeEigyoShareMessage(
+        [
+          'Chào team Eigyo, gửi thông tin chốt lịch phỏng vấn cho ứng viên đã qua vòng hồ sơ:',
+          ...headerLinesVi,
+          '・Hình thức: WEB / 対面',
+          '・Khung giờ rảnh:\n  ① ○/○ ○○:○○〜\n  ② ○/○ ○○:○○〜\n  ③ ○/○ ○○:○○〜',
+          'Nhờ team chốt giờ và gửi link/địa điểm giúp mình nhé!',
+        ].join('\n')
+      );
     }
     if (presetId === 'eigyo_reject_reason') {
-      return [
-        'Chào team Eigyo, về kết quả không đạt (不合格) của ứng viên dưới đây, nhờ team hỏi giúp lý do cụ thể từ phía công ty nhé:',
-        ...headerLinesVi,
-        'Nhờ team chia sẻ phản hồi chi tiết (tiếng Nhật, kinh nghiệm, độ tuổi hay tiêu chí riêng của công ty) để bên mình rút kinh nghiệm và chọn công ty tiếp theo chuẩn xác hơn cho ứng viên ạ!',
-      ].join('\n');
+      return sanitizeEigyoShareMessage(
+        [
+          'Chào team Eigyo, nhờ hỏi giúp lý do Không đạt (不合格) để mình rút kinh nghiệm cho đơn sau:',
+          ...headerLinesVi,
+          'Có phản hồi từ công ty nhờ chia sẻ giúp mình ạ!',
+        ].join('\n')
+      );
     }
-    // eigyo_decline_or_naitei
     if (isDeclined) {
-      return [
-        '【BÁO CÁO KHẨN - ỨNG VIÊN XIN RÚT / TỪ CHỐI (辞退報告)】',
-        ...headerLinesVi,
-        `・Lý do từ chối: ${String(person.declineReason || '').trim() || 'Đã nhận Naitei nơi khác / Thay đổi kế hoạch cá nhân'}`,
-        'Nhờ team Eigyo báo lại khẩn cấp với phía công ty để xin lỗi và hủy lịch/quy trình tiếp theo giúp mình nhé. Xin lỗi đã làm phiền team!',
-      ].join('\n');
+      return sanitizeEigyoShareMessage(
+        [
+          '【辞退報告 - Báo khẩn ứng viên xin rút】',
+          ...headerLinesVi,
+          `・Lý do: ${cleanDeclineReason}`,
+          'Nhờ team báo công ty dừng quy trình giúp mình nhé!',
+        ].join('\n')
+      );
     }
     if (isNaitei) {
-      return [
-        '【XÁC NHẬN THỦ TỤC VISA SAU NAITEI (内定後ビザ手続き確認)】',
-        ...headerLinesVi,
-        `・Hạn nộp hồ sơ visa: ${person.visaSubmissionDeadline || 'Cần xác nhận'} | Ngày dự kiến vào làm: ${person.expectedJoinDate || 'Cần xác nhận'}`,
-        'Ứng viên đã xác nhận nhận Naitei (内定承諾). Nhờ team gửi giúp danh sách giấy tờ visa công ty yêu cầu và lịch bàn giao sang bộ phận Shien để mình hướng dẫn ứng viên chuẩn bị đầy đủ đúng hạn nhé!',
-      ].join('\n');
+      return sanitizeEigyoShareMessage(
+        [
+          '【内定後ビザ手続き確認】',
+          ...headerLinesVi,
+          `・Hạn visa: ${person.visaSubmissionDeadline || 'Cần xác nhận'} / Vào làm: ${person.expectedJoinDate || 'Cần xác nhận'}`,
+          'Nhờ team gửi list giấy tờ visa và lịch bàn giao Shien ạ!',
+        ].join('\n')
+      );
     }
-    return [
-      '【XÁC NHẬN RÚT HỒ SƠ HOẶC THỦ TỤC VISA SAU NAITEI】',
-      ...headerLinesVi,
-      `・Trạng thái hiện tại: ${status}`,
-      '・Nếu ứng viên xin rút (辞退): Nhờ team báo khẩn với công ty để dừng quy trình.\n・Nếu ứng viên chốt Naitei (内定承諾): Nhờ team gửi danh sách giấy tờ visa cần chuẩn bị và lịch bàn giao Shien ạ!',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        '【Xác nhận 辞退 / 内定後ビザ】',
+        ...headerLinesVi,
+        `・Trạng thái: ${status}`,
+        'Nhờ team hỗ trợ báo công ty (nếu rút) hoặc gửi list giấy tờ visa (nếu chốt Naitei) ạ!',
+      ].join('\n')
+    );
   }
 
   // Japanese (default)
   if (presetId === 'eigyo_free_progress') {
-    return [
-      'お疲れ様です。',
-      '下記【フリー人材】（まだ推薦先企業が決まっていない登録候補者）につきまして、現在進行中の案件開拓やご紹介可能な求人の進捗状況はいかがでしょうか。',
-      ...headerLinesJp,
-      'ご本人様は日本語力（N2相当・資格保有等）や実務面の強みがあり、早期のご就業に向けてご希望エリア・職種の拡大も柔軟に検討可能です。新規開拓先やマッチしそうな求人がございましたら、ぜひご提案・ご共有いただけますと幸いです。よろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。フリー人材の案件開拓状況をご確認お願いします。',
+        ...headerLinesJp,
+        'エリア・職種も柔軟に調整可能です。マッチ求人があればご共有お願いします。',
+      ].join('\n')
+    );
   }
 
   if (presetId === 'eigyo_screening_reply') {
-    return [
-      'お疲れ様です。',
-      '下記候補者の書類選考につきまして、先方企業様からのご返答状況をご確認いただけますでしょうか。',
-      ...headerLinesJp,
-      `・現在ステータス：${status}${dateStr ? `（提案日：${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`,
-      'ご本人様は現在他社求人の検討も並行して進めている状況のため、辞退防止・歩留まり向上のためにも、おおよその結果回答予定日をご確認いただけますと大変助かります。よろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。下記候補者の書類選考状況をご確認お願いします。',
+        ...headerLinesJp,
+        `・状況：${status}${dateStr ? `（${dateStr}）` : ''}${days > 0 ? `【${days}日経過】` : ''}`,
+        '結果回答の目安が分かり次第ご共有お願いいたします。',
+      ].join('\n')
+    );
   }
 
   if (presetId === 'eigyo_interview_schedule') {
-    return [
-      'お疲れ様です。',
-      '下記候補者の書類通過のご連絡ありがとうございます！面接日程調整のため、以下の通りご連絡いたします。',
-      ...headerLinesJp,
-      '・ご希望の実施形式の確認：WEB面接 ／ 対面面接（いずれかご教示ください）',
-      '・候補者の面接可能日時（第1〜第3希望）：\n  ① ○月○日（○）○○:○○〜○○:○○\n  ② ○月○日（○）○○:○○〜○○:○○\n  ③ ○月○日（○）○○:○○〜○○:○○',
-      '先方企業様のご都合に合う日時および面接URL（または実施場所）がお決まり次第、ご共有いただけますと幸いです。よろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。書類通過ありがとうございます。面接日程調整お願いします。',
+        ...headerLinesJp,
+        '・形式：WEB ／ 対面',
+        '・希望日時：\n  ① ○/○ ○○:○○〜\n  ② ○/○ ○○:○○〜\n  ③ ○/○ ○○:○○〜',
+        '確定日時とURL（または場所）をご共有お願いします。',
+      ].join('\n')
+    );
   }
 
   if (presetId === 'eigyo_reject_reason') {
-    return [
-      'お疲れ様です。',
-      '下記候補者の先方企業様での不合格結果につきまして、今後の推薦精度向上と別求人への再提案のため、差し支えない範囲で不合格理由（フィードバック）をご確認いただけますでしょうか。',
-      ...headerLinesJp,
-      '（例：日本語会話力・職歴要件・年齢・シフト条件・採用枠充足など）',
-      '先方からのご所見が分かりましたら、ご共有のほどよろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。下記候補者の不合格理由をご確認いただけますでしょうか。',
+        ...headerLinesJp,
+        '再提案の参考にしたく、ご共有よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
-  // eigyo_decline_or_naitei
   if (isDeclined) {
-    return [
-      'お疲れ様です。【至急・辞退のご報告】',
-      '大変恐縮ですが、下記候補者より辞退の申し出がございましたため、至急ご報告いたします。',
-      ...headerLinesJp,
-      `・辞退理由：${String(person.declineReason || '').trim() || '他社内定承諾／ご本人都合により検討終了'}`,
-      '先方企業様へのご連絡および選考キャンセルのお手続きにつきまして、大変お手数をおかけいたしますがご対応のほどよろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。【至急・辞退報告】',
+        ...headerLinesJp,
+        `・理由：${cleanDeclineReason}`,
+        '先方へ選考中止のご連絡をお願いいたします。',
+      ].join('\n')
+    );
   }
 
   if (isNaitei) {
-    return [
-      'お疲れ様です。【内定承諾・ビザ手続き確認】',
-      '下記候補者が正式に内定承諾いたしましたので、今後のビザ手続きおよび支援引継ぎについてご確認をお願いいたします。',
-      ...headerLinesJp,
-      `・ビザ書類提出期限目安：${person.visaSubmissionDeadline || '未定（ご確認希望）'}`,
-      `・入社予定日：${person.expectedJoinDate || '未定（ご確認希望）'}`,
-      'ご本人様へスムーズに案内できるよう、必要書類一式リスト（追加書類の有無）および登録支援機関（Shien担当）への引継ぎスケジュールをご共有いただけますと幸いです。よろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。【内定承諾・ビザ手続き確認】',
+        ...headerLinesJp,
+        `・提出期限：${person.visaSubmissionDeadline || '未定'} ／ 入社予定：${person.expectedJoinDate || '未定'}`,
+        '必要書類リストと支援引継ぎ日程をご共有お願いいたします。',
+      ].join('\n')
+    );
   }
 
-  return [
-    'お疲れ様です。【辞退報告 ／ 内定後ビザ手続き確認】',
-    '下記候補者の今後の対応につきましてご連絡いたします。',
-    ...headerLinesJp,
-    `・現在ステータス：${status}`,
-    '【辞退の場合】大変恐れ入りますが先方企業様へ辞退連絡・選考中止のお手続きをお願いいたします。',
-    '【内定承諾の場合】ビザ申請に必要な書類リストおよび支援部門（Shien）への引継ぎスケジュールをご共有いただけますと幸いです。よろしくお願いいたします。',
-  ].join('\n');
+  return sanitizeEigyoShareMessage(
+    [
+      'お疲れ様です。【辞退 ／ 内定後手続き確認】',
+      ...headerLinesJp,
+      `・状況：${status}`,
+      '辞退時は選考中止連絡、内定時は必要書類リストのご共有をお願いいたします。',
+    ].join('\n')
+  );
 };
 
 export const detectKyujinShiftType = (shiftText = '', fullText = ''): string => {

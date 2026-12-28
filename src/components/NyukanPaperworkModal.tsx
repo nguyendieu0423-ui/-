@@ -75,6 +75,7 @@ import {
   isValidResidenceCardNumber,
   mapIndustryToDefaultJobCategory,
   normalizeNyukanJobCategoryForExport,
+  normalizePaperworkStatus,
   normalizeResignationNationality,
   NYUKAN_REASON_OPTIONS,
   NYUKAN_SUBMISSION_METHODS,
@@ -274,6 +275,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
   // Person & Batch state
   const [selectedPersonSelectValue, setSelectedPersonSelectValue] = useState<string>('');
   const [selectedResigIds, setSelectedResigIds] = useState<string[]>([]);
+  const [showCompletedSameCompanyResig, setShowCompletedSameCompanyResig] = useState<boolean>(false);
   const [selectedCcIds, setSelectedCcIds] = useState<string[]>([]);
   const [markCompleteOnExport, setMarkCompleteOnExport] = useState<boolean>(false);
   const [completedStatusNotice, setCompletedStatusNotice] = useState<string>('');
@@ -391,6 +393,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setForm16PrintModel(null);
     setForm16Data(createDefaultForm16Data({ industry: '', jobCategory: '' }, {}, []));
     setCompletedStatusNotice('');
+    setShowCompletedSameCompanyResig(false);
     setEigyoShareText('');
     setEigyoShareEdited(false);
     setActiveEigyoPreset(
@@ -625,6 +628,24 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       return Boolean(matched && normalizeCompanyMatchKey(matched.companyName) === targetNorm);
     });
   }, [resignations, companyFields.companyName, companies]);
+
+  const completedSameCompanyResigCount = useMemo(
+    () =>
+      sameCompanyResignations.filter(
+        (r) => normalizePaperworkStatus(r.paperworkStatus) === 'Hoàn tất'
+      ).length,
+    [sameCompanyResignations]
+  );
+
+  const visibleSameCompanyResignations = useMemo(
+    () =>
+      showCompletedSameCompanyResig
+        ? sameCompanyResignations
+        : sameCompanyResignations.filter(
+            (r) => normalizePaperworkStatus(r.paperworkStatus) !== 'Hoàn tất'
+          ),
+    [sameCompanyResignations, showCompletedSameCompanyResig]
+  );
 
   const sameCompanyContractChanges = useMemo(() => {
     const targetComp = String(companyFields.companyName || '').trim();
@@ -1998,43 +2019,74 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
 
               {mode === '3-1-2' && sameCompanyResignations.length >= 2 && (
                 <div className="rounded-lg border border-sky-200 bg-sky-50/80 p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-sky-900">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-sky-900">
                     <span className="inline-flex items-center gap-1">
                       <Users className="h-3.5 w-3.5" aria-hidden="true" />
                       {isJp
                         ? `同一企業（${companyFields.companyName}）の退職者を複数選択（3-1号別紙自動作成）`
                         : `Chọn nhiều người cùng công ty (${companyFields.companyName}) để tạo 3-1号別紙`}
                     </span>
-                    <span className="text-[10px] font-semibold text-sky-700">
-                      {selectedResigIds.length}名選択中
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-800 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={showCompletedSameCompanyResig}
+                          onChange={(e) => setShowCompletedSameCompanyResig(e.target.checked)}
+                          className="h-3 w-3 accent-sky-700 cursor-pointer"
+                        />
+                        <span>
+                          完了済みも表示
+                          {completedSameCompanyResigCount > 0
+                            ? `（${completedSameCompanyResigCount}名）`
+                            : ''}
+                        </span>
+                      </label>
+                      <span className="text-[10px] font-semibold text-sky-700">
+                        {selectedResigIds.length}名選択中
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {sameCompanyResignations.map((r) => {
-                      const checked = selectedResigIds.includes(r.id);
-                      return (
-                        <label
-                          key={r.id}
-                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] cursor-pointer ${
-                            checked
-                              ? 'border-emerald-400 bg-emerald-50 font-semibold text-emerald-900'
-                              : 'border-slate-300 bg-white text-[#334155]'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => handleToggleBatchResignation(r, e.target.checked)}
-                            className="accent-[#16A34A]"
-                          />
-                          <span>{r.fullName}</span>
-                          {r.resignationDate && (
-                            <span className="text-[10px] text-[#64748B]">({r.resignationDate})</span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
+                  {visibleSameCompanyResignations.length === 0 ? (
+                    <div className="rounded border border-sky-200 bg-white/80 px-2.5 py-1.5 text-[11px] text-[#64748B]">
+                      {isJp
+                        ? '未完了の退職者はいません（「完了済みも表示」をONにすると過去の退職者を確認できます）'
+                        : 'Không có người chưa hoàn tất giấy tờ (bật「完了済みも表示」để xem lại người cũ).'}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {visibleSameCompanyResignations.map((r) => {
+                        const checked = selectedResigIds.includes(r.id);
+                        const isCompleted =
+                          normalizePaperworkStatus(r.paperworkStatus) === 'Hoàn tất';
+                        return (
+                          <label
+                            key={r.id}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] cursor-pointer ${
+                              checked
+                                ? 'border-emerald-400 bg-emerald-50 font-semibold text-emerald-900'
+                                : isCompleted
+                                ? 'border-slate-200 bg-slate-50 text-[#64748B]'
+                                : 'border-slate-300 bg-white text-[#334155]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => handleToggleBatchResignation(r, e.target.checked)}
+                              className="accent-[#16A34A]"
+                            />
+                            <span>{r.fullName}</span>
+                            {r.resignationDate && (
+                              <span className="text-[10px] text-[#64748B]">({r.resignationDate})</span>
+                            )}
+                            {isCompleted && (
+                              <span className="text-[10px] text-emerald-700">完了済</span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 

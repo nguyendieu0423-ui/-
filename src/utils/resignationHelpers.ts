@@ -8,6 +8,7 @@ import type {
   ResignationRecord,
   ResignationTurnoverReasonCategory,
 } from '../types/crm';
+import { sanitizeEigyoShareMessage } from './eigyoMessageSanitizer';
 
 export const RESIGNATION_PROTECTED_FIELDS: ResignationProtectedField[] = [
   'nationality',
@@ -833,23 +834,18 @@ export function buildEigyoResignationShareMessage(params: {
   isUrgent?: boolean;
 }): string {
   const comp = abbreviateCompanyKabushiki(String(params.companyName || '').trim()) || '貴社';
-  const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
+  const names = Array.from(
+    new Set((params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean))
+  );
   const rawForm = String(params.formTypeLabel || '').trim();
   const isChange =
     Boolean(params.isChangeNotice) || /3-1-1|変更|1-6|就業場所/.test(rawForm);
 
   const normResigYmd = normalizeFlexibleDateToYmd(params.resignationDate || '');
   const deadlineYmd = normResigYmd ? addDaysToYmd(normResigYmd, 14) : '';
-  const dateLines = normResigYmd
-    ? [
-        `・${isChange ? '変更年月日' : '退職日'}：${normResigYmd}`,
-        `・入管提出期限：${deadlineYmd}（2週間以内）`,
-      ]
-    : ['・入管提出期限：退職日／変更日から2週間以内'];
-
-  const deadlineStep = deadlineYmd
-    ? `③所管の入管へ2週間以内（${deadlineYmd}まで）に提出`
-    : '③所管の入管へ2週間以内に提出';
+  const dateLine = normResigYmd
+    ? `・${isChange ? '変更日' : '退職日'}：${normResigYmd}（提出期限：${deadlineYmd}）`
+    : '・提出期限：2週間以内';
 
   if (isChange) {
     const count = names.length || 1;
@@ -859,48 +855,52 @@ export function buildEigyoResignationShareMessage(params: {
         : `【${comp}】${names[0] ? `${names[0]}様` : '対象者様'}の事業所変更書類${params.isUrgent ? '（至急）' : ''}お願いいたします。`;
     const batchLine =
       count > 1 && names.length > 0 ? `（対象：${names.map((n) => `${n}様`).join('、')}）` : '';
-    return [
-      'お疲れ様です。',
-      targetLine,
-      ...(batchLine ? [batchLine] : []),
-      '①こちらの書類を先方へ共有',
-      '②ご担当者・署名・署名日をご記入',
-      deadlineStep,
-      'こちらお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        targetLine,
+        ...(batchLine ? [batchLine] : []),
+        ...(normResigYmd ? [dateLine] : []),
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        '③所管の入管へ2週間以内に提出',
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
-  const urgentLines = params.isUrgent
-    ? ['※提出期限が迫っておりますため、恐れ入りますがお早めにご対応いただけますと幸いです。']
-    : [];
+  const urgentLine = params.isUrgent
+    ? '※期限が迫っておりますため、お早めにご対応お願いいたします。'
+    : '';
 
   const steps = [
-    ...dateLines,
-    '①こちらの書類を先方へ共有',
+    dateLine,
+    '①書類を先方へ共有',
     '②ご担当者・署名・署名日をご記入',
-    deadlineStep,
-    '',
-    ...urgentLines,
-    'こちらお願いいたします。',
+    '③所管の入管へ2週間以内に提出',
+    ...(urgentLine ? [urgentLine] : []),
+    'よろしくお願いいたします。',
   ];
 
   if (names.length <= 1) {
     const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
-    return [
-      'お疲れ様です。',
-      `${comp} ${personLabel}、退職となりますので、`,
-      ...steps,
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      ['お疲れ様です。', `${comp} ${personLabel}の退職書類お願いいたします。`, ...steps].join('\n')
+    );
   }
 
   const count = Math.max(names.length, 1);
   const docKind = /3-4|受入れ困難/.test(rawForm) ? '退職・受入れ困難' : '退職';
+  const batchLine = `（対象：${names.map((n) => `${n}様`).join('、')}）`;
 
-  return [
-    'お疲れ様です。',
-    `${comp} ${count}名の${docKind}書類お願いいたします。`,
-    ...steps,
-  ].join('\n');
+  return sanitizeEigyoShareMessage(
+    [
+      'お疲れ様です。',
+      `${comp} ${count}名の${docKind}書類お願いいたします。`,
+      batchLine,
+      ...steps,
+    ].join('\n')
+  );
 }
 
 export function buildNyukanEigyoPresetMessage(
@@ -914,81 +914,88 @@ export function buildNyukanEigyoPresetMessage(
   }
 ): string {
   const comp = abbreviateCompanyKabushiki(String(params.companyName || '').trim()) || '貴社';
-  const names = (params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean);
+  const names = Array.from(
+    new Set((params.peopleNames || []).map((n) => String(n || '').trim()).filter(Boolean))
+  );
   const normResigYmd = normalizeFlexibleDateToYmd(params.resignationDate || '');
   const deadlineYmd = normResigYmd ? addDaysToYmd(normResigYmd, 14) : '';
-  const dateLines = normResigYmd
-    ? [
-        `・${presetId === 'nyukan_change' ? '変更年月日' : '退職日'}：${normResigYmd}`,
-        `・入管提出期限：${deadlineYmd}（2週間以内）`,
-      ]
-    : [];
+  const dateLine = normResigYmd
+    ? `・${presetId === 'nyukan_change' ? '変更日' : '退職日'}：${normResigYmd}（提出期限：${deadlineYmd}）`
+    : '';
 
   if (presetId === 'nyukan_single') {
     const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
-    return [
-      'お疲れ様です。',
-      `${comp} ${personLabel}、退職となりますので、`,
-      ...dateLines,
-      '①こちらの書類を先方へ共有',
-      '②ご担当者・署名・署名日をご記入',
-      '③所管の入管へ2週間以内に提出',
-      '',
-      'こちらお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        `${comp} ${personLabel}の退職書類お願いいたします。`,
+        ...(dateLine ? [dateLine] : []),
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        '③所管の入管へ2週間以内に提出',
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
   if (presetId === 'nyukan_batch') {
     const count = Math.max(names.length, 2);
-    return [
-      'お疲れ様です。',
-      `${comp} ${count}名の退職書類お願いいたします。`,
-      ...dateLines,
-      '①こちらの書類を先方へ共有',
-      '②ご担当者・署名・署名日をご記入',
-      '③所管の入管へ2週間以内に提出',
-      '',
-      'こちらお願いいたします。',
-    ].join('\n');
+    const batchLine =
+      names.length > 0 ? `（対象：${names.map((n) => `${n}様`).join('、')}）` : '';
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        `${comp} ${count}名の退職書類お願いいたします。`,
+        ...(batchLine ? [batchLine] : []),
+        ...(dateLine ? [dateLine] : []),
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        '③所管の入管へ2週間以内に提出',
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
   if (presetId === 'nyukan_change') {
     const count = names.length || 1;
-    const deadlineStep = deadlineYmd
-      ? `③所管の入管へ2週間以内（${deadlineYmd}まで）に提出`
-      : '③所管の入管へ2週間以内に提出';
     const targetLine =
       count > 1
         ? `【${comp}】${count}名の事業所変更書類お願いいたします。`
         : `【${comp}】${names[0] ? `${names[0]}様` : '対象者様'}の事業所変更書類お願いいたします。`;
     const batchLine =
       count > 1 && names.length > 0 ? `（対象：${names.map((n) => `${n}様`).join('、')}）` : '';
-    return [
-      'お疲れ様です。',
-      targetLine,
-      ...(batchLine ? [batchLine] : []),
-      '①こちらの書類を先方へ共有',
-      '②ご担当者・署名・署名日をご記入',
-      deadlineStep,
-      'こちらお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        targetLine,
+        ...(batchLine ? [batchLine] : []),
+        ...(dateLine ? [dateLine] : []),
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        '③所管の入管へ2週間以内に提出',
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
-  // nyukan_urgent: preserve current message core (or build default) and add polite urgent request
-  const urgentSentence =
-    '※提出期限が迫っておりますため、恐れ入りますがお早めにご対応いただけますと幸いです。';
-  const baseText = String(params.currentText || '').trim();
+  // nyukan_urgent: preserve current message core and add concise urgent request
+  const urgentSentence = '※期限が迫っておりますため、お早めにご対応お願いいたします。';
+  const baseText = sanitizeEigyoShareMessage(String(params.currentText || ''));
   if (baseText) {
-    if (baseText.includes('提出期限が迫っておりますため')) {
+    if (baseText.includes('期限が迫っておりますため')) {
       return baseText;
     }
-    if (baseText.includes('こちらお願いいたします。')) {
-      return baseText.replace(
-        'こちらお願いいたします。',
-        `${urgentSentence}\nこちらお願いいたします。`
+    if (baseText.includes('よろしくお願いいたします。')) {
+      return sanitizeEigyoShareMessage(
+        baseText.replace('よろしくお願いいたします。', `${urgentSentence}\nよろしくお願いいたします。`)
       );
     }
-    return `${baseText}\n\n${urgentSentence}\nよろしくお願いいたします。`;
+    if (baseText.includes('こちらお願いいたします。')) {
+      return sanitizeEigyoShareMessage(
+        baseText.replace('こちらお願いいたします。', `${urgentSentence}\nよろしくお願いいたします。`)
+      );
+    }
+    return sanitizeEigyoShareMessage(`${baseText}\n${urgentSentence}\nよろしくお願いいたします。`);
   }
 
   return buildEigyoResignationShareMessage({

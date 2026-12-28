@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import { copyTextSafely } from '../utils/crmHelpers';
+import { sanitizeEigyoShareMessage } from '../utils/eigyoMessageSanitizer';
 
 export interface EigyoPresetOption {
   id: string;
@@ -149,7 +150,8 @@ export const EigyoMessageComposer: React.FC<EigyoMessageComposerProps> = ({
           isJp ? 'AIから有効な文面が返されませんでした。' : 'AI không trả về nội dung mới.'
         );
       }
-      onChange(payload.rewrittenText.trim());
+      const cleanedRewritten = sanitizeEigyoShareMessage(payload.rewrittenText);
+      onChange(cleanedRewritten || payload.rewrittenText.trim());
       onNotify?.(
         isJp
           ? '✨ ご要望に合わせて文面を書き換えました！内容をご確認のうえコピーしてください。'

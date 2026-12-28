@@ -19,6 +19,7 @@ import {
   subtractDaysFromYmd,
   type ResignationDeadlineAssessment,
 } from './resignationHelpers';
+import { sanitizeEigyoShareMessage } from './eigyoMessageSanitizer';
 import {
   assessBusinessPermitExpiry,
   findMatchingCandidateForResignation,
@@ -278,7 +279,9 @@ export function buildContractChangeEigyoMessage(params: {
       .replace(/^\[?\s*\d+\s*\]?\s*/, '')
       .trim() || '受入企業';
   const comp = rawComp.replace(/\s*株式会社\s*/g, '（株）').replace(/\s*\(株\)\s*/g, '（株）').trim();
-  const cleanNames = params.peopleNames.map((n) => n.trim()).filter(Boolean);
+  const cleanNames = Array.from(
+    new Set(params.peopleNames.map((n) => n.trim()).filter(Boolean))
+  );
   const count = cleanNames.length || 1;
   const singlePersonLabel = cleanNames[0] ? `${cleanNames[0]}様` : '対象者様';
   const batchTargetLine =
@@ -292,7 +295,7 @@ export function buildContractChangeEigyoMessage(params: {
     (normChange ? addDaysToYmd(normChange, 14) : '');
 
   const standardDeadlineStep = legalNorm
-    ? `③所管の入管へ2週間以内（${legalNorm}まで）に提出`
+    ? `③所管の入管へ提出（期限：${legalNorm}）`
     : '③所管の入管へ2週間以内に提出';
 
   if (params.mode === 'cc_expired_permit_collect') {
@@ -308,60 +311,60 @@ export function buildContractChangeEigyoMessage(params: {
       expiredWorkplaces.length > 0
         ? expiredWorkplaces.map(
             (wp, idx) =>
-              `  ${idx + 1}. ${wp.storeNameJa || '事業所名未入力'}（記載有効期限：${wp.validUntil} 切れ）`
+              `・${wp.storeNameJa || '事業所名未入力'}（期限切れ：${wp.validUntil}）`
           )
-        : [
-            '  ※現在1-6別紙一覧にて有効期限切れが確認された店舗（例：〇〇店）の最新版写しをご確認ください。',
-            '  （※集団給食施設等の「営業届出済（無期限）」店舗は除外しております）',
-          ];
+        : ['・有効期限切れ店舗の最新営業許可証をご確認願います。'];
 
-    return [
-      '営業担当者様（営業許可証の最新版回収依頼）',
-      '',
-      'お疲れ様です。書類担当です。',
-      `【${comp}】様の「参考様式第1-6号別紙（就業の場所の一覧）」作成・確認にあたり、以下の店舗にて営業許可証の有効期限切れが確認されました。`,
-      '',
-      '■ 最新版 営業許可証のご回収をお願いしたい店舗',
-      ...expiredStoreLines,
-      '',
-      '恐れ入りますが、先方企業様へ更新済みの【最新営業許可証（写し・PDFまたは写真）】をご依頼・回収のうえご共有いただけますでしょうか。よろしくお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        `【${comp}】1-6別紙作成のため、下記店舗の最新営業許可証（写し）をご回収お願いいたします。`,
+        ...expiredStoreLines,
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
   if (params.mode === 'cc_urgent' || params.mode === 'cc_internal_overdue_legal_ok') {
     const targetPrefix = count > 1 ? `${count}名` : cleanNames[0] ? `${cleanNames[0]}様` : '1名';
     const urgencyTag = params.mode === 'cc_urgent' ? '（至急）' : '（期限間近）';
-    return [
-      'お疲れ様です。',
-      `【${comp}】${targetPrefix}の事業所変更書類${urgencyTag}お願いいたします。`,
-      ...(count > 1 && batchTargetLine ? [batchTargetLine] : []),
-      '①こちらの書類を先方へ共有',
-      '②ご担当者・署名・署名日をご記入',
-      standardDeadlineStep,
-      'こちらお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        `【${comp}】${targetPrefix}の事業所変更書類${urgencyTag}お願いいたします。`,
+        ...(count > 1 && batchTargetLine ? [batchTargetLine] : []),
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        standardDeadlineStep,
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
   if (params.mode === 'cc_batch' || count > 1) {
-    return [
-      'お疲れ様です。',
-      `【${comp}】${count}名の事業所変更書類お願いいたします。`,
-      ...(batchTargetLine ? [batchTargetLine] : []),
-      '①こちらの書類を先方へ共有',
-      '②ご担当者・署名・署名日をご記入',
-      standardDeadlineStep,
-      'こちらお願いいたします。',
-    ].join('\n');
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        `【${comp}】${count}名の事業所変更書類お願いいたします。`,
+        ...(batchTargetLine ? [batchTargetLine] : []),
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        standardDeadlineStep,
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
   }
 
-  return [
-    'お疲れ様です。',
-    `【${comp}】${singlePersonLabel}の事業所変更書類お願いいたします。`,
-    '①こちらの書類を先方へ共有',
-    '②ご担当者・署名・署名日をご記入',
-    standardDeadlineStep,
-    'こちらお願いいたします。',
-  ].join('\n');
+  return sanitizeEigyoShareMessage(
+    [
+      'お疲れ様です。',
+      `【${comp}】${singlePersonLabel}の事業所変更書類お願いいたします。`,
+      '①書類を先方へ共有',
+      '②ご担当者・署名・署名日をご記入',
+      standardDeadlineStep,
+      'よろしくお願いいたします。',
+    ].join('\n')
+  );
 }
 
 export function buildContractChangeEigyoPresetMessage(
