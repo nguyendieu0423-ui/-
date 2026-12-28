@@ -23,6 +23,7 @@ import {
   MessageSquare,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -63,6 +64,7 @@ import {
   hasUnconfirmedResignationDate,
   inferTurnoverReasonCategory,
   mapIndustryToDefaultJobCategory,
+  syncResignationDatesInMemo,
   normalizeAndAutoComputeResignationDates,
   normalizeResignationNationality,
   NYUKAN_REASON_OPTIONS,
@@ -496,6 +498,11 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
     companyName: string;
     peopleNames: string[];
     formTypeLabel: string;
+    resignationDate?: string;
+    lastWorkDate?: string;
+    dormitoryMoveOutDate?: string;
+    paperworkDeadline?: string;
+    notes?: string;
     initialText: string;
     text: string;
     activePresetId: NyukanEigyoPresetId;
@@ -926,9 +933,15 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
       formState.nationality === 'その他' && customNationalityInput.trim()
         ? customNationalityInput.trim()
         : normalizeResignationNationality(formState.nationality);
+    const memoSync = syncResignationDatesInMemo(formState.handoverNotes, {
+      lastWorkDate: formState.lastWorkDate,
+      dormitoryMoveOutDate: formState.dormitoryMoveOutDate,
+      resignationDate: formState.resignationDate,
+    });
     const rawSaved = normalizeAndAutoComputeResignationDates({
       id: editingRecord?.id || `resig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       ...formState,
+      handoverNotes: memoSync.text,
       nationality: resolvedNat,
       fullName: formState.fullName.trim(),
       previousCompany: formState.previousCompany.trim(),
@@ -937,6 +950,14 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
     const saved = applyManualProtectionOnResignationSave(editingRecord, rawSaved);
     setIsModalOpen(false);
     await onSaveRecord(saved, isNew);
+    if (memoSync.updatedLabels.length > 0) {
+      onNotify(
+        lang === 'jp'
+          ? `🔄 メモ内の日付を最新化しました（${memoSync.updatedLabels.join('・')}）`
+          : `🔄 Đã cập nhật ngày trong ghi chú (${memoSync.updatedLabels.join(' / ')})`,
+        'info'
+      );
+    }
   };
 
   const handleSpreadsheetUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1985,12 +2006,21 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
                           companyName: compName,
                           peopleNames: [rec.fullName],
                           resignationDate: rec.resignationDate,
+                          lastWorkDate: rec.lastWorkDate,
+                          dormitoryMoveOutDate: rec.dormitoryMoveOutDate,
+                          paperworkDeadline: rec.paperworkDeadline,
+                          notes: rec.handoverNotes,
                           formTypeLabel: formLabel,
                         });
                         setEigyoPreviewModal({
                           companyName: compName,
                           peopleNames: [rec.fullName],
                           formTypeLabel: formLabel,
+                          resignationDate: rec.resignationDate,
+                          lastWorkDate: rec.lastWorkDate,
+                          dormitoryMoveOutDate: rec.dormitoryMoveOutDate,
+                          paperworkDeadline: rec.paperworkDeadline,
+                          notes: rec.handoverNotes,
                           initialText: msg,
                           text: msg,
                           activePresetId: 'nyukan_single',
@@ -2617,32 +2647,67 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                   <label className="block font-semibold text-[#475569]">
                     {c.handoverNotesLabel}
                   </label>
-                  {(() => {
-                    const detected = extractResignationDateFromText(formState.handoverNotes);
-                    if (detected && detected !== formState.resignationDate) {
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(() => {
+                      const memoSyncPreview = syncResignationDatesInMemo(formState.handoverNotes, {
+                        lastWorkDate: formState.lastWorkDate,
+                        dormitoryMoveOutDate: formState.dormitoryMoveOutDate,
+                        resignationDate: formState.resignationDate,
+                      });
+                      if (memoSyncPreview.updatedLabels.length === 0) return null;
                       return (
                         <button
                           type="button"
-                          onClick={() =>
-                            setFormState((s) => ({
-                              ...s,
-                              resignationDate: detected,
-                              paperworkDeadline: subtractDaysFromYmd(detected, 3),
-                            }))
-                          }
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                          onClick={() => {
+                            setFormState((s) => {
+                              const synced = syncResignationDatesInMemo(s.handoverNotes, {
+                                lastWorkDate: s.lastWorkDate,
+                                dormitoryMoveOutDate: s.dormitoryMoveOutDate,
+                                resignationDate: s.resignationDate,
+                              });
+                              return { ...s, handoverNotes: synced.text };
+                            });
+                            onNotify(
+                              lang === 'jp'
+                                ? `🔄 メモの日付を最新化しました（${memoSyncPreview.updatedLabels.join('・')}）`
+                                : `🔄 Đã cập nhật ngày trong ghi chú (${memoSyncPreview.updatedLabels.join(' / ')})`,
+                              'info'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
                         >
-                          <Sparkles className="h-3 w-3" aria-hidden="true" />
-                          {c.detectedDateBtn(detected, subtractDaysFromYmd(detected, 3))}
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                          メモの日付を最新化（{memoSyncPreview.updatedLabels.join('・')}）
                         </button>
                       );
-                    }
-                    return null;
-                  })()}
+                    })()}
+                    {(() => {
+                      const detected = extractResignationDateFromText(formState.handoverNotes);
+                      if (detected && detected !== formState.resignationDate) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormState((s) => ({
+                                ...s,
+                                resignationDate: detected,
+                                paperworkDeadline: subtractDaysFromYmd(detected, 3),
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                          >
+                            <Sparkles className="h-3 w-3" aria-hidden="true" />
+                            {c.detectedDateBtn(detected, subtractDaysFromYmd(detected, 3))}
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
+                  </div>
                 </div>
                 <textarea
                   rows={3}
@@ -3213,6 +3278,11 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
               const nextMsg = buildNyukanEigyoPresetMessage(typedId, {
                 companyName: prev.companyName,
                 peopleNames: prev.peopleNames,
+                resignationDate: prev.resignationDate,
+                lastWorkDate: prev.lastWorkDate,
+                dormitoryMoveOutDate: prev.dormitoryMoveOutDate,
+                paperworkDeadline: prev.paperworkDeadline,
+                notes: prev.notes,
                 formTypeLabel: prev.formTypeLabel,
                 currentText: prev.text,
               });

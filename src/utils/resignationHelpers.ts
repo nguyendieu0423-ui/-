@@ -8,7 +8,10 @@ import type {
   ResignationRecord,
   ResignationTurnoverReasonCategory,
 } from '../types/crm';
-import { sanitizeEigyoShareMessage } from './eigyoMessageSanitizer';
+import {
+  sanitizeEigyoShareMessage,
+  stripAiFormattingNoise,
+} from './eigyoMessageSanitizer';
 
 export const RESIGNATION_PROTECTED_FIELDS: ResignationProtectedField[] = [
   'nationality',
@@ -824,10 +827,22 @@ export function abbreviateCompanyKabushiki(name = ''): string {
     .trim();
 }
 
+function formatYmdToJapaneseShort(raw?: string): string {
+  const norm = normalizeFlexibleDateToYmd(raw || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(norm)) return '';
+  const [y, m, d] = norm.split('-').map(Number);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  return `${y}年${m}月${d}日`;
+}
+
 export function buildEigyoResignationShareMessage(params: {
   companyName?: string;
   peopleNames: string[];
   resignationDate?: string;
+  lastWorkDate?: string;
+  dormitoryMoveOutDate?: string;
+  paperworkDeadline?: string;
+  notes?: string;
   formTypeLabel?: string; // e.g. '第3-1-2号（雇用契約終了届）'
   isChangeNotice?: boolean;
   extraNotes?: string;
@@ -869,38 +884,106 @@ export function buildEigyoResignationShareMessage(params: {
     );
   }
 
+  const targetLabel =
+    names.length > 1
+      ? `${names.join('、')}（${names.length}名）（前職：${comp}）`
+      : `${names[0] || '対象者'}（前職：${comp}）`;
+  const lastWorkLabel = formatYmdToJapaneseShort(params.lastWorkDate) || '未定';
+  const dormLabel = formatYmdToJapaneseShort(params.dormitoryMoveOutDate) || 'なし';
+  const resigLabel = formatYmdToJapaneseShort(normResigYmd) || '未定';
+  const resolvedDeadlineYmd =
+    normalizeFlexibleDateToYmd(params.paperworkDeadline || '') || deadlineYmd;
+  const deadlineLabel = formatYmdToJapaneseShort(resolvedDeadlineYmd) || '未定';
+  const rawNotes = cleanResignationScheduleRemarks(
+    String(params.notes ?? params.extraNotes ?? '')
+  );
+  const notesLabel = rawNotes || 'なし';
   const urgentLine = params.isUrgent
     ? '※期限が迫っておりますため、お早めにご対応お願いいたします。'
     : '';
 
-  const steps = [
-    dateLine,
-    '①書類を先方へ共有',
-    '②ご担当者・署名・署名日をご記入',
-    '③所管の入管へ2週間以内に提出',
-    ...(urgentLine ? [urgentLine] : []),
-    'よろしくお願いいたします。',
-  ];
-
-  if (names.length <= 1) {
-    const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
-    return sanitizeEigyoShareMessage(
-      ['お疲れ様です。', `${comp} ${personLabel}の退職書類お願いいたします。`, ...steps].join('\n')
-    );
-  }
-
-  const count = Math.max(names.length, 1);
-  const docKind = /3-4|受入れ困難/.test(rawForm) ? '退職・受入れ困難' : '退職';
-  const batchLine = `（対象：${names.map((n) => `${n}様`).join('、')}）`;
-
   return sanitizeEigyoShareMessage(
     [
-      'お疲れ様です。',
-      `${comp} ${count}名の${docKind}書類お願いいたします。`,
-      batchLine,
-      ...steps,
+      'お疲れ様です。退職・退去スケジュールの共有です。',
+      '',
+      `・対象者：${targetLabel}`,
+      `・最終出社日：${lastWorkLabel}`,
+      `・寮退去日：${dormLabel}`,
+      `・正式な退職日：${resigLabel}`,
+      `・書類提出期限：${deadlineLabel}`,
+      `・備考：${notesLabel}`,
+      ...(urgentLine ? ['', urgentLine] : []),
     ].join('\n')
   );
+}
+
+const REDUNDANT_IDENTITY_CLAUSE_RX =
+  /^(?:対象者|氏名|前職|会社名?)\s*[:：].+$/;
+
+const REDUNDANT_SCHEDULE_CLAUSE_RX =
+  /^(?:[・\-]\s*)?(?:最終出社日?|寮退去日?|正式な退職日|予定退職日|旧退職日|元退職日|退職予定日?|退職日|入管提出期限|書類提出期限|提出期限|期限)\s*[:：]?\s*(?:(?:\d{4}\s*[年\/.\-]\s*\d{1,2}\s*[月\/.\-]\s*\d{1,2}(?:\s*日)?|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}\s*[\/.\-]\s*\d{1,2}|未定|未確定|なし|無|確認中|要確認|\?|？)\s*(?:[（(](?:予定|仮|頃|まで|2週間以内|未定|要確認)[)）])?\s*)/;
+
+const BOILERPLATE_SHARE_LINE_RX =
+  /^(?:お疲れ様です[。！!]*|よろしくお願いいたします[。！!]*|こちらお願いいたします[。！!]*|退職[・\/]退去スケジュールの共有です[。！!]*|[①②③④⑤]\s*(?:(?:こちらの)?書類を先方へ共有|ご担当者[・、]署名[・、]署名日をご記入|所管の入管へ.*提出).*)$/;
+
+function normalizeMemoClauseKey(value: string): string {
+  return String(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s・、,。./／\\\-‐–—:：()（）【】\[\]「」『』!！?？]+/g, '')
+    .trim();
+}
+
+export function cleanResignationScheduleRemarks(raw?: string): string {
+  const cleaned = stripAiFormattingNoise(String(raw ?? ''));
+  if (!cleaned) return '';
+
+  const rawClauses = cleaned
+    .split(/\r?\n|\s+(?:\/|／|｜|\|)\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const seenKeys = new Set<string>();
+  const kept: string[] = [];
+
+  for (let clause of rawClauses) {
+    // Strip leading bullet or repeated "備考：" label
+    clause = clause.replace(/^[・\-]\s*/, '').replace(/^備考\s*[:：]\s*/, '').trim();
+    if (!clause) continue;
+    if (BOILERPLATE_SHARE_LINE_RX.test(clause)) continue;
+    if (REDUNDANT_IDENTITY_CLAUSE_RX.test(clause)) continue;
+
+    // Strip redundant schedule/date prefix if present (keep meaningful trailing note e.g. 有給消化あり)
+    while (REDUNDANT_SCHEDULE_CLAUSE_RX.test(clause)) {
+      const stripped = clause
+        .replace(REDUNDANT_SCHEDULE_CLAUSE_RX, '')
+        .replace(/^[\s、,・\/／;；\-–—]+/, '')
+        .trim();
+      // Unwrap standalone parentheses when only trailing note remains, e.g. （有給消化あり） -> 有給消化あり
+      const unwrapped = stripped.match(/^[（(]([^()（）]+)[)）]$/)
+        ? stripped.slice(1, -1).trim()
+        : stripped;
+      if (unwrapped === clause) break;
+      clause = unwrapped;
+    }
+
+    if (!clause) continue;
+    // Skip clauses that became purely label-only stubs (e.g. "最終出社日", "退職日:", "なし")
+    if (
+      /^(?:対象者|最終出社日?|寮退去日?|正式な退職日|予定退職日|旧退職日|元退職日|退職日|書類提出期限|提出期限|入管提出期限|備考|なし|無|未定|[\d\/.\-年月日?？]+)\s*[:：]?\s*$/.test(
+        clause
+      )
+    ) {
+      continue;
+    }
+
+    const key = normalizeMemoClauseKey(clause);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    kept.push(clause);
+  }
+
+  return kept.join(' / ');
 }
 
 export function buildNyukanEigyoPresetMessage(
@@ -909,6 +992,10 @@ export function buildNyukanEigyoPresetMessage(
     companyName?: string;
     peopleNames: string[];
     resignationDate?: string;
+    lastWorkDate?: string;
+    dormitoryMoveOutDate?: string;
+    paperworkDeadline?: string;
+    notes?: string;
     formTypeLabel?: string;
     currentText?: string;
   }
@@ -924,36 +1011,31 @@ export function buildNyukanEigyoPresetMessage(
     : '';
 
   if (presetId === 'nyukan_single') {
-    const personLabel = names[0] ? `${names[0]}さん` : '対象者様';
-    return sanitizeEigyoShareMessage(
-      [
-        'お疲れ様です。',
-        `${comp} ${personLabel}の退職書類お願いいたします。`,
-        ...(dateLine ? [dateLine] : []),
-        '①書類を先方へ共有',
-        '②ご担当者・署名・署名日をご記入',
-        '③所管の入管へ2週間以内に提出',
-        'よろしくお願いいたします。',
-      ].join('\n')
-    );
+    return buildEigyoResignationShareMessage({
+      companyName: params.companyName,
+      peopleNames: names.length > 0 ? [names[0]] : [],
+      resignationDate: params.resignationDate,
+      lastWorkDate: params.lastWorkDate,
+      dormitoryMoveOutDate: params.dormitoryMoveOutDate,
+      paperworkDeadline: params.paperworkDeadline,
+      notes: params.notes,
+      formTypeLabel: params.formTypeLabel,
+      isChangeNotice: false,
+    });
   }
 
   if (presetId === 'nyukan_batch') {
-    const count = Math.max(names.length, 2);
-    const batchLine =
-      names.length > 0 ? `（対象：${names.map((n) => `${n}様`).join('、')}）` : '';
-    return sanitizeEigyoShareMessage(
-      [
-        'お疲れ様です。',
-        `${comp} ${count}名の退職書類お願いいたします。`,
-        ...(batchLine ? [batchLine] : []),
-        ...(dateLine ? [dateLine] : []),
-        '①書類を先方へ共有',
-        '②ご担当者・署名・署名日をご記入',
-        '③所管の入管へ2週間以内に提出',
-        'よろしくお願いいたします。',
-      ].join('\n')
-    );
+    return buildEigyoResignationShareMessage({
+      companyName: params.companyName,
+      peopleNames: names,
+      resignationDate: params.resignationDate,
+      lastWorkDate: params.lastWorkDate,
+      dormitoryMoveOutDate: params.dormitoryMoveOutDate,
+      paperworkDeadline: params.paperworkDeadline,
+      notes: params.notes,
+      formTypeLabel: params.formTypeLabel,
+      isChangeNotice: false,
+    });
   }
 
   if (presetId === 'nyukan_change') {
@@ -995,13 +1077,17 @@ export function buildNyukanEigyoPresetMessage(
         baseText.replace('こちらお願いいたします。', `${urgentSentence}\nよろしくお願いいたします。`)
       );
     }
-    return sanitizeEigyoShareMessage(`${baseText}\n${urgentSentence}\nよろしくお願いいたします。`);
+    return sanitizeEigyoShareMessage(`${baseText}\n\n${urgentSentence}`);
   }
 
   return buildEigyoResignationShareMessage({
     companyName: params.companyName,
     peopleNames: params.peopleNames,
     resignationDate: params.resignationDate,
+    lastWorkDate: params.lastWorkDate,
+    dormitoryMoveOutDate: params.dormitoryMoveOutDate,
+    paperworkDeadline: params.paperworkDeadline,
+    notes: params.notes,
     formTypeLabel: params.formTypeLabel,
     isUrgent: true,
   });
@@ -1927,3 +2013,84 @@ export function mergeResignationIntoExistingCandidate(
     lifecycleTimeline: [...baseTimeline, reemploymentEvent].slice(-20),
   };
 }
+
+/**
+ * Safely updates existing date mentions for 最終出社日 / 寮退去日 / 退職日 inside
+ * 引継ぎ・書類メモ (handoverNotes) to match the record's latest YYYY-MM-DD values.
+ * Never deletes unrelated text, never wipes a memo date when the target field is empty,
+ * and skips historical prefixes like 予定退職日 / 旧退職日 / 元退職日.
+ */
+export function syncResignationDatesInMemo(
+  memo: string | undefined,
+  dates: {
+    lastWorkDate?: string;
+    dormitoryMoveOutDate?: string;
+    resignationDate?: string;
+  }
+): { text: string; updatedLabels: string[] } {
+  const original = String(memo ?? '');
+  if (!original.trim()) return { text: original, updatedLabels: [] };
+
+  const DATE_TOKEN_PATTERN =
+    '(\\d{4}\\s*[年\\/.\\-]\\s*\\d{1,2}\\s*[月\\/.\\-]\\s*\\d{1,2}(?:\\s*日)?|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日)';
+
+  const rules: Array<{ label: string; value: string; pattern: RegExp }> = [
+    {
+      label: '最終出社日',
+      value: normalizeFlexibleDateToYmd(dates.lastWorkDate),
+      pattern: new RegExp(`(最終出社日\\s*[:：]?\\s*)${DATE_TOKEN_PATTERN}`, 'g'),
+    },
+    {
+      label: '寮退去日',
+      value: normalizeFlexibleDateToYmd(dates.dormitoryMoveOutDate),
+      pattern: new RegExp(`(寮退去日\\s*[:：]?\\s*)${DATE_TOKEN_PATTERN}`, 'g'),
+    },
+    {
+      label: '退職日',
+      value: normalizeFlexibleDateToYmd(dates.resignationDate),
+      pattern: new RegExp(`(予定|旧|元)?(正式な)?(退職日\\s*[:：]?\\s*)${DATE_TOKEN_PATTERN}`, 'g'),
+    },
+  ];
+
+  let nextText = original;
+  const updatedLabels: string[] = [];
+
+  for (const rule of rules) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rule.value)) continue;
+    let changedThisLabel = false;
+
+    if (rule.label === '退職日') {
+      nextText = nextText.replace(
+        rule.pattern,
+        (fullMatch, skipPrefix: string | undefined, formalPrefix: string | undefined, labelSep: string, oldDateRaw: string) => {
+          if (skipPrefix) return fullMatch;
+          const oldNorm =
+            normalizeFlexibleDateToYmd(oldDateRaw) ||
+            extractResignationDateFromText(oldDateRaw);
+          if (oldNorm === rule.value) return fullMatch;
+          changedThisLabel = true;
+          return `${formalPrefix || ''}${labelSep}${rule.value}`;
+        }
+      );
+    } else {
+      nextText = nextText.replace(
+        rule.pattern,
+        (fullMatch, labelSep: string, oldDateRaw: string) => {
+          const oldNorm =
+            normalizeFlexibleDateToYmd(oldDateRaw) ||
+            extractResignationDateFromText(oldDateRaw);
+          if (oldNorm === rule.value) return fullMatch;
+          changedThisLabel = true;
+          return `${labelSep}${rule.value}`;
+        }
+      );
+    }
+
+    if (changedThisLabel && !updatedLabels.includes(rule.label)) {
+      updatedLabels.push(rule.label);
+    }
+  }
+
+  return { text: nextText, updatedLabels };
+}
+

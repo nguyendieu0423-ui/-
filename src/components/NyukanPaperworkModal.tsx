@@ -737,6 +737,14 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     return 'nyukan_single';
   }, [mode, targetNamesList.length]);
 
+  const primarySelectedResig = useMemo(
+    () =>
+      selectedResigIds.length > 0
+        ? resignations.find((r) => r.id === selectedResigIds[0]) || initialResignations[0] || null
+        : initialResignations[0] || null,
+    [selectedResigIds, resignations, initialResignations]
+  );
+
   const defaultEigyoShareText = useMemo(
     () =>
       mode === '3-1-1-and-1-6'
@@ -753,7 +761,11 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         : buildEigyoResignationShareMessage({
             companyName: companyFields.companyName,
             peopleNames: targetNamesList,
-            resignationDate: terminationDate,
+            resignationDate: terminationDate || primarySelectedResig?.resignationDate,
+            lastWorkDate: primarySelectedResig?.lastWorkDate,
+            dormitoryMoveOutDate: primarySelectedResig?.dormitoryMoveOutDate,
+            paperworkDeadline: primarySelectedResig?.paperworkDeadline,
+            notes: primarySelectedResig?.handoverNotes,
             isChangeNotice: false,
             formTypeLabel: '参考様式第3-1-2号',
           }),
@@ -762,6 +774,7 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       targetNamesList,
       mode,
       terminationDate,
+      primarySelectedResig,
       changeDate,
       initialContractChanges,
       person.visaExpiry,
@@ -1267,7 +1280,12 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
           : buildEigyoResignationShareMessage({
               companyName: companyFields.companyName,
               peopleNames: names,
-              resignationDate: refDate || terminationDate || changeDate,
+              resignationDate:
+                refDate || terminationDate || primarySelectedResig?.resignationDate || changeDate,
+              lastWorkDate: primarySelectedResig?.lastWorkDate,
+              dormitoryMoveOutDate: primarySelectedResig?.dormitoryMoveOutDate,
+              paperworkDeadline: primarySelectedResig?.paperworkDeadline,
+              notes: primarySelectedResig?.handoverNotes,
               formTypeLabel,
               isChangeNotice: isChange,
             });
@@ -3961,7 +3979,11 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                   const nextMsg = buildNyukanEigyoPresetMessage(typedId, {
                     companyName: companyFields.companyName,
                     peopleNames: targetNamesList,
-                    resignationDate: terminationDate,
+                    resignationDate: terminationDate || primarySelectedResig?.resignationDate,
+                    lastWorkDate: primarySelectedResig?.lastWorkDate,
+                    dormitoryMoveOutDate: primarySelectedResig?.dormitoryMoveOutDate,
+                    paperworkDeadline: primarySelectedResig?.paperworkDeadline,
+                    notes: primarySelectedResig?.handoverNotes,
                     formTypeLabel: '参考様式第3-1-2号',
                     currentText: eigyoShareText,
                   });
