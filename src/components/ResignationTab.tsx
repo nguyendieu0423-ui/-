@@ -3265,7 +3265,8 @@ export const ResignationTab: React.FC<ResignationTabProps> = ({
             )
           }
           presets={[
-            { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
+            { id: 'nyukan_single', label: '📋 退職スケジュール報告' },
+            { id: 'nyukan_doc_request_short', label: '📄 書類依頼（短縮）' },
             { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
             { id: 'nyukan_change', label: '🏢 事業所変更' },
             { id: 'nyukan_urgent', label: '⚡ 至急・早め対応依頼' },

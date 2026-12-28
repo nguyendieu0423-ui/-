@@ -3941,7 +3941,8 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                         { id: 'nyukan_cc_expired_permit', label: '📄 営業許可証の最新版回収依頼' },
                       ]
                     : [
-                        { id: 'nyukan_single', label: '📄 退職届（1名・標準）' },
+                        { id: 'nyukan_single', label: '📋 退職スケジュール報告' },
+                        { id: 'nyukan_doc_request_short', label: '📄 書類依頼（短縮）' },
                         { id: 'nyukan_batch', label: '👥 複数名まとめ連絡' },
                         { id: 'nyukan_change', label: '🏢 事業所変更' },
                         { id: 'nyukan_urgent', label: '⚡ 至急・早め対応依頼' },
@@ -3984,7 +3985,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
                     dormitoryMoveOutDate: primarySelectedResig?.dormitoryMoveOutDate,
                     paperworkDeadline: primarySelectedResig?.paperworkDeadline,
                     notes: primarySelectedResig?.handoverNotes,
-                    formTypeLabel: '参考様式第3-1-2号',
+                    formTypeLabel: requiresForm34ForReason(reasonCode)
+                      ? '参考様式第3-1-2号・第3-4号'
+                      : '参考様式第3-1-2号',
+                    includeForm34Note: requiresForm34ForReason(reasonCode),
                     currentText: eigyoShareText,
                   });
                   setEigyoShareText(nextMsg);

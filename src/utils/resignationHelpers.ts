@@ -813,6 +813,7 @@ export function diffDaysFromYmd(fromYmd?: string, toYmd?: string): number {
 
 export type NyukanEigyoPresetId =
   | 'nyukan_single'
+  | 'nyukan_doc_request_short'
   | 'nyukan_batch'
   | 'nyukan_change'
   | 'nyukan_urgent'
@@ -997,6 +998,7 @@ export function buildNyukanEigyoPresetMessage(
     paperworkDeadline?: string;
     notes?: string;
     formTypeLabel?: string;
+    includeForm34Note?: boolean;
     currentText?: string;
   }
 ): string {
@@ -1009,6 +1011,37 @@ export function buildNyukanEigyoPresetMessage(
   const dateLine = normResigYmd
     ? `・${presetId === 'nyukan_change' ? '変更日' : '退職日'}：${normResigYmd}（提出期限：${deadlineYmd}）`
     : '';
+
+  if (presetId === 'nyukan_doc_request_short') {
+    const isForm34 =
+      Boolean(params.includeForm34Note) ||
+      /3-4|受入れ困難/.test(String(params.formTypeLabel || ''));
+    const target =
+      names.length > 1
+        ? `${comp} ${names.length}名（${names.join('、')}）`
+        : `${comp} ${names[0] ? `${names[0]}さん` : '対象者様'}`;
+    const resolvedDeadlineYmd =
+      normalizeFlexibleDateToYmd(params.paperworkDeadline || '') || deadlineYmd;
+    const deadlineShort = formatYmdToJapaneseShort(resolvedDeadlineYmd);
+    const deadlineStep = deadlineShort
+      ? `③所管の入管へ提出（提出期限：${deadlineShort}）`
+      : '③所管の入管へ2週間以内に提出';
+    const form34Line = isForm34
+      ? '※参考様式第3-4号（受入れ困難届）もあわせてご提出お願いします。'
+      : '';
+
+    return sanitizeEigyoShareMessage(
+      [
+        'お疲れ様です。',
+        `${target}の${isForm34 ? '退職・受入れ困難' : '退職'}書類お願いいたします。`,
+        '①書類を先方へ共有',
+        '②ご担当者・署名・署名日をご記入',
+        deadlineStep,
+        ...(form34Line ? [form34Line] : []),
+        'よろしくお願いいたします。',
+      ].join('\n')
+    );
+  }
 
   if (presetId === 'nyukan_single') {
     return buildEigyoResignationShareMessage({
