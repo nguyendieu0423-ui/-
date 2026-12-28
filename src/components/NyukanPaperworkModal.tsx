@@ -70,10 +70,12 @@ import {
   buildEigyoResignationShareMessage,
   buildNyukanEigyoPresetMessage,
   DEFAULT_NYUKAN_REASON_CODE,
+  extractResignationDateFromText,
   formatDateSeireki,
   getJstTodayYmd,
   isValidResidenceCardNumber,
   mapIndustryToDefaultJobCategory,
+  normalizeFlexibleDateToYmd,
   normalizeNyukanJobCategoryForExport,
   normalizePaperworkStatus,
   normalizeResignationNationality,
@@ -178,6 +180,59 @@ function buildDefaultReason34Text(reasonCode: string): string {
   return '本人からの自己都合退職の申出により、特定技能雇用契約の継続が困難となったため。';
 }
 
+function toValidIsoDateOrEmpty(raw: unknown): string {
+  const norm = normalizeFlexibleDateToYmd(raw);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(norm)) return '';
+  const [y, m, d] = norm.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return '';
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return '';
+  }
+  return norm;
+}
+
+/**
+ * Priority order for 3-1-2号・3-4号 autofill:
+ * 1. 正式な退職日 (resignationDate)
+ * 2. 支援委託契約終了日 (supportEndDate)
+ * 3. 予定退職日 (resignationDateRaw or explicit 予定退職日/退職予定 line in notes)
+ * Normalized to strict YYYY-MM-DD (supporting YYYY/MM/DD, YYYY.MM.DD, YYYY年M月D日, etc.).
+ */
+function resolveResignationAutofillDates(
+  resig?: ResignationRecord | null
+): { terminationDate: string; supportEndDate: string } {
+  if (!resig) return { terminationDate: '', supportEndDate: '' };
+
+  const officialDate = toValidIsoDateOrEmpty(resig.resignationDate);
+  const supportDate = toValidIsoDateOrEmpty(resig.supportEndDate);
+
+  let plannedDate =
+    toValidIsoDateOrEmpty(resig.resignationDateRaw) ||
+    toValidIsoDateOrEmpty(extractResignationDateFromText(resig.resignationDateRaw));
+
+  if (!plannedDate) {
+    const noteLines = [resig.handoverNotes, resig.rcMemo]
+      .filter(Boolean)
+      .flatMap((t) => String(t).split(/\r?\n/));
+    for (const line of noteLines) {
+      if (/(?:予定退職日|退職予定|最終予定|退社予定)/.test(line)) {
+        const extracted =
+          toValidIsoDateOrEmpty(line) ||
+          toValidIsoDateOrEmpty(extractResignationDateFromText(line));
+        if (extracted) {
+          plannedDate = extracted;
+          break;
+        }
+      }
+    }
+  }
+
+  const terminationDate = officialDate || supportDate || plannedDate || '';
+  const supportEndDate = supportDate || terminationDate;
+  return { terminationDate, supportEndDate };
+}
+
 function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord): NyukanPersonData {
   const draft = c?.savedRirekisho?.draft;
   const fullName = stripPlaceholderExampleValue(resig?.fullName || draft?.fullName || c?.name || '');
@@ -186,6 +241,8 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
   );
   const industry = stripPlaceholderExampleValue(resig?.industry || c?.desiredIndustry || '');
   const rawCard = stripPlaceholderExampleValue(resig?.residenceCardNumber || c?.residenceCardNumber || '');
+  const { terminationDate: resolvedResigDate, supportEndDate: resolvedSupportEndDate } =
+    resolveResignationAutofillDates(resig);
   return {
     fullName,
     gender: resig?.gender || draft?.gender || c?.gender || '',
@@ -201,8 +258,8 @@ function buildPersonDataFromCandidate(c?: Candidate, resig?: ResignationRecord):
       stripPlaceholderExampleValue(resig?.jobCategory),
       industry
     ),
-    resignationDate: resig?.resignationDate || undefined,
-    supportEndDate: resig?.supportEndDate || resig?.resignationDate || undefined,
+    resignationDate: resolvedResigDate || undefined,
+    supportEndDate: resolvedSupportEndDate || undefined,
     reasonCode: resig?.resignationReasonCode
       ? resolveCanonicalNyukanReason(resig.resignationReasonCode)
       : undefined,
@@ -477,9 +534,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       }
 
       const resolvedReason = resolveCanonicalNyukanReason(primary.resignationReasonCode);
-      const tDate = primary.resignationDate || '';
+      const { terminationDate: tDate, supportEndDate: sDate } =
+        resolveResignationAutofillDates(primary);
       setTerminationDate(tDate);
-      setSupportEndDate(primary.supportEndDate || tDate);
+      setSupportEndDate(sDate);
       setSubmissionMethod(primary.submissionMethod || '電子申請');
       setReasonCode(resolvedReason);
       setReasonCategory(/^02/.test(resolvedReason) ? 'employer' : 'foreigner');
@@ -521,9 +579,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
         setPerson(pData);
         setBatchPeople([]);
         setBilingualLang(getBilingualLangForNationality(pData.nationality));
-        const tDate = fallbackResig.resignationDate || '';
+        const { terminationDate: tDate, supportEndDate: sDate } =
+          resolveResignationAutofillDates(fallbackResig);
         setTerminationDate(tDate);
-        setSupportEndDate(fallbackResig.supportEndDate || tDate);
+        setSupportEndDate(sDate);
         const resolvedReason = resolveCanonicalNyukanReason(fallbackResig.resignationReasonCode);
         setReasonCode(resolvedReason);
         setReasonCategory(/^02/.test(resolvedReason) ? 'employer' : 'foreigner');
@@ -727,9 +786,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
     setPerson(pData);
     setBilingualLang(getBilingualLangForNationality(pData.nationality));
     const resolvedReason = resolveCanonicalNyukanReason(resig.resignationReasonCode);
-    const tDate = resig.resignationDate || '';
+    const { terminationDate: tDate, supportEndDate: sDate } =
+      resolveResignationAutofillDates(resig);
     setTerminationDate(tDate);
-    setSupportEndDate(resig.supportEndDate || tDate);
+    setSupportEndDate(sDate);
     setSubmissionMethod(resig.submissionMethod || '電子申請');
     setReasonCode(resolvedReason);
     setReasonCategory(/^02/.test(resolvedReason) ? 'employer' : 'foreigner');
@@ -830,9 +890,10 @@ export const NyukanPaperworkModal: React.FC<NyukanPaperworkModalProps> = ({
       setSelectedPersonSelectValue(`resig:${primary.id}`);
       const mc0 = findMatchingCandidateForResignation(primary, candidates);
       setPerson(buildPersonDataFromCandidate(mc0, primary));
-      const pDate = primary.resignationDate || '';
+      const { terminationDate: pDate, supportEndDate: pSupportDate } =
+        resolveResignationAutofillDates(primary);
       setTerminationDate(pDate);
-      setSupportEndDate(primary.supportEndDate || pDate);
+      setSupportEndDate(pSupportDate);
       setOccurrenceDate34(pDate || getJstTodayYmd());
     }
     if (chosenRecords.length > 1) {
